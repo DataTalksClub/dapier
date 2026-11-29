@@ -1,6 +1,6 @@
 id: freelancer-mailbox
 enabled: true
-description: Freelancer mailbox freelancer@dtcdev.click -> Freelancer Grok bot webhook, or Freelancer sticky Hub session when GrokBot remaining usage < 1%
+description: Freelancer mailbox freelancer@dtcdev.click, and marketplace mail in Alexey's personal Gmail via the readonly freelancer-gmail poll, -> Freelancer Grok bot webhook, or Freelancer sticky Hub session when GrokBot remaining usage < 1%
 triggers:
   - connector: email
     event: message.received
@@ -12,6 +12,11 @@ triggers:
     filters:
       hook:
         equals: freelancer
+  - connector: gmail
+    event: message.received
+    filters:
+      poll:
+        equals: freelancer-gmail
 actions:
   - id: get-url
     type: storage_get
@@ -91,7 +96,7 @@ actions:
 
       subject = input.get("subject") or hook_body.get("subject") or ""
       date = input.get("date") or hook_body.get("date") or ""
-      message_id = input.get("message_id") or hook_body.get("message_id") or ""
+      message_id = input.get("message_id") or hook_body.get("message_id") or input.get("id") or ""
 
       body = input.get("body") or {}
       text = ""
@@ -107,6 +112,8 @@ actions:
           text = input.get("text").get("value") or input.get("text").get("text") or ""
       if not text and hook_body.get("text"):
           text = str(hook_body.get("text"))
+      if not text and input.get("snippet"):
+          text = str(input.get("snippet"))
 
       snippet = " ".join(str(text).split())
       snippet = snippet[:200]
@@ -125,7 +132,7 @@ actions:
               if any(host == h or host.endswith("." + h) for h in PLATFORM_HOSTS):
                   return url.rstrip(").,];>")
           return ""
-      thread_link = _thread_link(text)
+      thread_link = _thread_link(text) or _thread_link(input.get("snippet"))
 
       attachments = []
       for att in (input.get("attachments") or hook_body.get("attachments") or []):

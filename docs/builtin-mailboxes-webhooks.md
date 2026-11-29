@@ -174,6 +174,32 @@ trigger:
 | `orin@dtcdev.click` | `/hooks/webhook/orin` | `orin-mailbox` | Orin Grok bot webhook (or Orin sticky Hub session when GrokBot usage < 1%) |
 | `freelancer@dtcdev.click` | `/hooks/webhook/freelancer` | `freelancer-mailbox` | Freelancer Grok bot webhook (or Freelancer sticky Hub session when GrokBot usage < 1%). Sender policy is `anyone` so Gmail-forwarded marketplace mail (Upwork, Fiverr, Contra, Malt, Freelancer.com) is accepted; wildcards are not supported on allowlists. |
 
+### Personal Gmail marketplace watch (`freelancer-gmail`)
+
+A second, read-only path covers the same marketplace mail without Gmail
+forwarding or `gmail.settings.*` scopes. Poll trigger `freelancer-gmail`
+(`polls/freelancer-gmail.json`) watches Alexey's personal Gmail through the
+existing `google-calendar` connection (`gmail.readonly`). The query is:
+
+```
+from:(upwork.com OR fiverr.com OR contra.com OR malt.com OR malt.de OR freelancer.com)
+```
+
+`gmail.messages` already seeds its `internalDate` watermark on the first
+fire (existing mail is history, not news) and dedupes by message id. The
+poll only lists and reads messages; it never changes labels, archives,
+deletes, or sends. `freelancer-mailbox` also triggers on
+`gmail` / `message.received` with `poll: { equals: freelancer-gmail }` and
+posts the same webhook payload (`from`, `subject`, `body` / `snippet` /
+`text`, `thread_link`).
+
+```bash
+dapier polls save polls/freelancer-gmail.json
+dapier polls check freelancer-gmail   # first check seeds the watermark
+dapier polls show freelancer-gmail    # expect starts: freelancer-mailbox
+```
+
+
 Notify path: `dev-mailbox` classifies every dev@ mail and always posts it to
 the direct oncall ingest at `https://hub.dtcdev.click/webhooks/oncall`. The
 direct receiver is Hub2, a Node server on the GCP VM with a durable SQLite
