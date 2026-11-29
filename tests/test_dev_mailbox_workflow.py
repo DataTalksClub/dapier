@@ -288,6 +288,93 @@ def test_freelancer_mailbox_extracts_platform_thread_link():
     assert result["thread_link"] == "https://www.upwork.com/ab/messages/rooms/room_123"
 
 
+def test_freelancer_mailbox_has_scoped_gmail_poll_trigger():
+    _, wf = _load("freelancer-mailbox")
+    gmail = next((tr for tr in wf["triggers"] if tr.get("connector") == "gmail"), None)
+    assert gmail is not None
+    assert gmail["event"] == "message.received"
+    assert gmail["filters"]["poll"]["equals"] == "freelancer-gmail"
+    # Must not accept every gmail poll: bound_workflows treats a missing
+    # poll filter as "all polls of this connector".
+    assert list(gmail["filters"]) == ["poll"]
+    types = [a.get("type") for a in _iter_steps(wf)]
+    assert "gmail_send" not in types
+    assert not any(t.startswith("gmail_") and t != "gmail_send" for t in types if t)
+
+
+def test_freelancer_mailbox_matches_gmail_poll_event():
+    _, wf = _load("freelancer-mailbox")
+    event = {
+        "connector": "gmail",
+        "event": "message.received",
+        "source": "freelancer-gmail",
+        "data": {
+            "poll": "freelancer-gmail",
+            "id": "msg-abc",
+            "item_id": "msg-abc",
+            "from": "notifications@upwork.com",
+            "to": "alexey.s.grigoriev@gmail.com",
+            "subject": "You have a new offer",
+            "text": "See https://www.upwork.com/ab/messages/rooms/room_9",
+            "snippet": "See https://www.upwork.com/ab/messages/rooms/room_9",
+        },
+    }
+    assert matching.matches(wf, event) is True
+    other = dict(event, data={**event["data"], "poll": "some-other-gmail-poll"})
+    assert matching.matches(wf, other) is False
+
+
+def test_freelancer_mailbox_formats_gmail_poll_payload():
+    _, wf = _load("freelancer-mailbox")
+    code_action = next(a for a in wf["actions"] if a.get("type") == "code")
+    text = "New offer: https://www.fiverr.com/inbox/thread/42 please review."
+    event = {
+        "connector": "gmail",
+        "data": {
+            "id": "18f00gmailid",
+            "thread_id": "18f00thread",
+            "from": "Fiverr <noreply@fiverr.com>",
+            "to": "alexey.s.grigoriev@gmail.com",
+            "subject": "You have a new message",
+            "date": "Sun, 29 Nov 2026 11:00:00 +0100",
+            "snippet": "New offer: https://www.fiverr.com/inbox/thread/42",
+            "text": text,
+            "poll": "freelancer-gmail",
+        },
+    }
+    result = run_code(code_action, event)["result"]
+    assert result["from"] == "Fiverr <noreply@fiverr.com>"
+    assert result["to"] == "alexey.s.grigoriev@gmail.com"
+    assert result["subject"] == "You have a new message"
+    assert result["message_id"] == "18f00gmailid"
+    assert result["text"] == text
+    assert result["body"] == text
+    assert result["thread_link"] == "https://www.fiverr.com/inbox/thread/42"
+    assert result["snippet"] == " ".join(text.split())[:200]
+
+
+def test_freelancer_gmail_poll_definition():
+    import json
+    from src.dapier.triggers import poll_triggers, poll_sources
+    body = json.loads((Path(__file__).parent.parent / "polls/freelancer-gmail.json").read_text())
+    assert body["name"] == "freelancer-gmail"
+    assert body["source"] == "gmail.messages"
+    assert body["connection_id"] == "google-calendar"
+    assert body["expression"] == "rate(1 minute)"
+    assert "upwork.com" in body["query"]
+    assert "fiverr.com" in body["query"]
+    assert "contra.com" in body["query"]
+    assert "malt.com" in body["query"]
+    assert "malt.de" in body["query"]
+    assert "freelancer.com" in body["query"]
+    assert "actions" not in body
+    item = poll_triggers.build_item(body, "op@example.test")
+    assert item["poll_id"] == "freelancer-gmail"
+    assert item["source"] == "gmail.messages"
+    spec = poll_sources.resolve(item["source"])
+    assert (spec.connector, spec.event) == ("gmail", "message.received")
+
+
 def test_dev_mailbox_code_action_payload_formatting():
     wf_path = Path(__file__).parent.parent / "workflows/dev-mailbox.yaml"
     wf = yaml.safe_load(wf_path.read_text())

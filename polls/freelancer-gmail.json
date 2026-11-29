@@ -1,0 +1,8 @@
+{
+  "name": "freelancer-gmail",
+  "description": "Readonly watch of marketplace mail in Alexey's personal Gmail (connection google-calendar = alexey.s.grigoriev@gmail.com). First fire seeds the watermark at now and emits nothing (no backfill). Later fires emit messages delivered after that watermark; the seen store dedupes by Gmail message id. messages.list/get only — no labels, deletes, archives, or sends. Starts freelancer-mailbox.",
+  "expression": "rate(1 minute)",
+  "source": "gmail.messages",
+  "connection_id": "google-calendar",
+  "query": "from:(upwork.com OR fiverr.com OR contra.com OR malt.com OR malt.de OR freelancer.com)"
+}
