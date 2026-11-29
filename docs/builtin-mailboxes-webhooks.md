@@ -1,4 +1,4 @@
-# Built-in per-bot mailboxes + webhooks (dev / tofu / orin)
+# Built-in per-bot mailboxes + webhooks (dev / tofu / orin / freelancer)
 
 Alexey (t526u–t527u): create addresses and connect webhooks through **dapier
 built-ins**, not terraform SES / shared aws-infra.
@@ -32,7 +32,7 @@ dapier emails from add alerts@dtcdev.click --route dev
 dapier emails from add noreply@datatalks.club --route dev
 dapier emails from add no-reply@dtcdev.click --route dev
 dapier emails from list --route dev
-# repeat for --route tofu and --route orin
+# repeat for --route tofu, --route orin, and --route freelancer
 ```
 
 Expected per-route allowlist (each of dev / tofu / orin):
@@ -47,6 +47,18 @@ A new allowlist copies the default senders. Add all five required addresses
 explicitly when provisioning each bot mailbox. The bot's own outgoing/notification senders are never added to
 these allowlists, and the mailbox workflows send no email, so a bot reply
 cannot re-trigger its own mailbox.
+
+`freelancer@dtcdev.click` is the exception: it receives third-party marketplace
+mail forwarded from Alexey's personal Gmail, whose From headers are not a
+fixed set of addresses (and sender-policy wildcards are rejected). Set this
+route to `anyone` after publishing the workflow:
+
+```bash
+dapier emails from anyone freelancer
+dapier emails from list --route freelancer
+```
+
+Do not switch the dev / tofu / orin alert mailboxes to `anyone`.
 
 The `dev` oncall mailbox also allows `no-reply@sns.amazonaws.com` for SNS
 subscription confirmations and alerts. Add it only to `dev`, preserving the
@@ -160,6 +172,7 @@ trigger:
 | `dev@dtcdev.click` | `/hooks/webhook/dev` | `dev-mailbox` | Direct oncall ingest always; Developer bot webhook (or Dev sticky Hub session when GrokBot usage < 1%) only for `[principal-ping]`, `[bot-msg]` and user-facing outage mail |
 | `tofu@dtcdev.click` | `/hooks/webhook/tofu` | `tofu-mailbox` | Tofu Grok bot webhook (or Tofu sticky Hub session when GrokBot usage < 1%) |
 | `orin@dtcdev.click` | `/hooks/webhook/orin` | `orin-mailbox` | Orin Grok bot webhook (or Orin sticky Hub session when GrokBot usage < 1%) |
+| `freelancer@dtcdev.click` | `/hooks/webhook/freelancer` | `freelancer-mailbox` | Freelancer Grok bot webhook (or Freelancer sticky Hub session when GrokBot usage < 1%). Sender policy is `anyone` so Gmail-forwarded marketplace mail (Upwork, Fiverr, Contra, Malt, Freelancer.com) is accepted; wildcards are not supported on allowlists. |
 
 Notify path: `dev-mailbox` classifies every dev@ mail and always posts it to
 the direct oncall ingest at `https://hub.dtcdev.click/webhooks/oncall`. The
@@ -267,7 +280,7 @@ dapier storage set <wf> hub_messages_url "https://hub.dtcdev.click/api/messages"
 dapier storage set <wf> hub_api_token "<Hub-bearer-token>"
 dapier storage set <wf> hub_refresh_token "<Hub-refresh-token>"
 dapier storage set <wf> hub_refresh_url "https://hub.dtcdev.click/api/token/refresh"
-dapier storage set <wf> hub_recipient "agent:orin"   # agent:tofu / agent:dev
+dapier storage set <wf> hub_recipient "agent:orin"   # agent:tofu / agent:dev / agent:freelancer
 ```
 
 The bearer is the human device login (`client_kind: human`,
@@ -301,7 +314,10 @@ dapier workflows save workflows/tofu-mailbox.yaml
 dapier workflows publish tofu-mailbox.yaml
 dapier workflows save workflows/orin-mailbox.yaml
 dapier workflows publish orin-mailbox.yaml
-dapier emails list          # expect dev@, tofu@, orin@
+dapier workflows save workflows/freelancer-mailbox.yaml
+dapier workflows publish freelancer-mailbox.yaml
+dapier emails list          # expect dev@, tofu@, orin@, freelancer@
+dapier emails from anyone freelancer
 
 # 2b) Provision each bot's webhook config in its own mailbox workflow storage.
 # The console designer "Stored data" panel edits the same per-workflow keys
@@ -324,6 +340,8 @@ dapier storage set tofu-mailbox webhook_url "<tofu-bot-webhook-url>"
 dapier storage set tofu-mailbox webhook_token "<tofu-bot-bearer-token>"
 dapier storage set orin-mailbox webhook_url "<orin-bot-webhook-url>"
 dapier storage set orin-mailbox webhook_token "<orin-bot-bearer-token>"
+dapier storage set freelancer-mailbox webhook_url "<freelancer-bot-webhook-url>"
+dapier storage set freelancer-mailbox webhook_token "<freelancer-bot-bearer-token>"
 # 2c) Arm the GrokBot <1% quota fallback per mailbox (see the section above).
 # Without these keys the fallback stays disarmed and mail goes to the bot
 # webhook exactly as before. hub_api_token is masked in run history (key
@@ -332,7 +350,7 @@ dapier storage set dev-mailbox hub_usage_url "https://hub.dtcdev.click/api/quota
 dapier storage set dev-mailbox hub_messages_url "https://hub.dtcdev.click/api/messages"
 dapier storage set dev-mailbox hub_api_token "<Hub-bearer-token>"
 dapier storage set dev-mailbox hub_recipient "agent:dev"
-# repeat for tofu-mailbox (agent:tofu) and orin-mailbox (agent:orin)
+# repeat for tofu-mailbox (agent:tofu), orin-mailbox (agent:orin), and freelancer-mailbox (agent:freelancer)
 
 # 3) Verify an existing mail delivery through its workflow run.
 dapier runs list --workflow dev-mailbox
