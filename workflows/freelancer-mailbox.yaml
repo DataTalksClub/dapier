@@ -1,0 +1,292 @@
+id: freelancer-mailbox
+enabled: true
+description: Freelancer mailbox freelancer@dtcdev.click -> Freelancer Grok bot webhook, or Freelancer sticky Hub session when GrokBot remaining usage < 1%
+triggers:
+  - connector: email
+    event: message.received
+    filters:
+      route:
+        equals: freelancer
+  - connector: webhook
+    event: request.received
+    filters:
+      hook:
+        equals: freelancer
+actions:
+  - id: get-url
+    type: storage_get
+    key: webhook_url
+    secret: true
+  - id: get-token
+    type: storage_get
+    key: webhook_token
+  - id: get-hub-usage-url
+    type: storage_get
+    key: hub_usage_url
+  - id: get-hub-messages-url
+    type: storage_get
+    key: hub_messages_url
+  - id: get-hub-api-token
+    type: storage_get
+    key: hub_api_token
+    secret: true
+  - id: get-hub-recipient
+    type: storage_get
+    key: hub_recipient
+  - id: get-hub-refresh-url
+    type: storage_get
+    key: hub_refresh_url
+  - id: get-hub-refresh-token
+    type: storage_get
+    key: hub_refresh_token
+    secret: true
+  - id: format-email
+    type: code
+    code: |
+      # The Freelancer bot webhook URL/token live in this workflow's storage
+      # (keys webhook_url / webhook_token, set once by the operator). A
+      # storage_get for a never-provisioned key returns an empty value, and
+      # POSTing to an empty URL would fail every freelancer@ email through five
+      # queue redeliveries into the dead-letter queue. Fail here instead,
+      # naming the missing keys, so the failure notice says what to fix.
+      if isinstance(steps, dict):
+          _missing_keys = []
+          for _step_id, _key in (("get-url", "webhook_url"), ("get-token", "webhook_token")):
+              if _step_id in steps:
+                  _output = ((steps.get(_step_id) or {}).get("output") or {})
+                  if not str(_output.get("value") or "").strip():
+                      _missing_keys.append(_key)
+          if _missing_keys:
+              raise ValueError(
+                  "freelancer-mailbox is not configured: storage key(s) "
+                  + ", ".join(_missing_keys)
+                  + " are empty. Set them with: dapier storage set"
+                    " freelancer-mailbox <name> <value>"
+              )
+          _url_output = ((steps.get("get-url") or {}).get("output") or {})
+          _webhook_url = str(_url_output.get("value") or "").strip()
+          if _webhook_url and not _webhook_url.lower().startswith(("http://", "https://")):
+              raise ValueError(
+                  "freelancer-mailbox is misconfigured: storage key webhook_url must be "
+                  "an http:// or https:// URL (check that webhook_url and "
+                  "webhook_token are not swapped). Correct it with: dapier storage "
+                  "set freelancer-mailbox webhook_url <http(s)-URL>"
+              )
+
+      sender = input.get("sender") or {}
+      from_addr = input.get("from") or (sender.get("header") if isinstance(sender, dict) else str(sender))
+
+      recipients = input.get("recipients") or {}
+      to_addr = input.get("to") or (recipients.get("to") if isinstance(recipients, dict) else "")
+      if not to_addr and isinstance(recipients, dict) and recipients.get("addresses"):
+          to_addr = recipients["addresses"][0]
+      if not to_addr:
+          to_addr = input.get("route_address") or "freelancer@dtcdev.click"
+
+      hook_body = input.get("body") if isinstance(input.get("body"), dict) else {}
+      if not from_addr and hook_body.get("from"):
+          from_addr = hook_body.get("from")
+      if not to_addr and hook_body.get("to"):
+          to_addr = hook_body.get("to")
+
+      subject = input.get("subject") or hook_body.get("subject") or ""
+      date = input.get("date") or hook_body.get("date") or ""
+      message_id = input.get("message_id") or hook_body.get("message_id") or ""
+
+      body = input.get("body") or {}
+      text = ""
+      if isinstance(body, dict):
+          t = body.get("text")
+          if isinstance(t, dict):
+              text = t.get("value") or t.get("text") or ""
+          elif isinstance(t, str):
+              text = t
+      if not text and isinstance(input.get("text"), str):
+          text = input.get("text")
+      elif not text and isinstance(input.get("text"), dict):
+          text = input.get("text").get("value") or input.get("text").get("text") or ""
+      if not text and hook_body.get("text"):
+          text = str(hook_body.get("text"))
+
+      snippet = " ".join(str(text).split())
+      snippet = snippet[:200]
+
+      import re
+      PLATFORM_HOSTS = (
+          "upwork.com", "fiverr.com", "contra.com",
+          "malt.com", "malt.de", "freelancer.com",
+      )
+      def _thread_link(raw):
+          urls = re.findall(r"https?://[^\s<>\"']+", str(raw or ""))
+          for url in urls:
+              host = url.split("/")[2].lower()
+              if host.startswith("www."):
+                  host = host[4:]
+              if any(host == h or host.endswith("." + h) for h in PLATFORM_HOSTS):
+                  return url.rstrip(").,];>")
+          return ""
+      thread_link = _thread_link(text)
+
+      attachments = []
+      for att in (input.get("attachments") or hook_body.get("attachments") or []):
+          if isinstance(att, dict):
+              meta = {
+                  "filename": att.get("filename") or "attachment",
+                  "content_type": att.get("content_type") or "application/octet-stream",
+                  "size": att.get("size") or 0,
+              }
+              if att.get("checksum"):
+                  meta["checksum"] = att["checksum"]
+              if att.get("content_id"):
+                  meta["content_id"] = att["content_id"]
+              attachments.append(meta)
+
+      output = {
+          "from": from_addr,
+          "to": to_addr,
+          "subject": subject,
+          "snippet": snippet,
+          "date": date,
+          "message_id": message_id,
+          "message-id": message_id,
+          "text": text,
+          "text_body": text,
+          "body": text,
+          "thread_link": thread_link,
+          "attachments": attachments,
+      }
+  - id: hub-delivery-id
+    type: code
+    code: |
+      import hashlib
+      import json
+
+      _payload = ((steps.get("format-email") or {}).get("output") or {}).get("result") or {}
+      _identity = str(_payload.get("message_id") or "").strip()
+      if not _identity:
+          _identity = json.dumps(_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+      output = hashlib.sha256(_identity.encode("utf-8")).hexdigest()
+  - id: grok-fallback-armed
+    type: condition
+    when:
+      steps.get-hub-usage-url.output.value:
+        prefix: "http"
+      steps.get-hub-messages-url.output.value:
+        prefix: "http"
+      steps.get-hub-api-token.output.value:
+        exists: true
+      steps.get-hub-recipient.output.value:
+        exists: true
+      steps.get-hub-refresh-url.output.value:
+        prefix: "http"
+      steps.get-hub-refresh-token.output.value:
+        exists: true
+    then:
+      - id: check-grokbot-usage
+        type: http_request
+        method: GET
+        url: "{steps.get-hub-usage-url.output.value}"
+        auth_type: bearer
+        auth_token: "{steps.get-hub-api-token.output.value}"
+        on_fail: continue
+    else: []
+  - id: decide-grok-route
+    type: code
+    code: |
+      # Route the formatted email: the GrokBot webhook by default; this
+      # role's sticky Hub session (named agent recipient via Hub's
+      # POST /api/messages) when Hub's GrokBot usage export reports
+      # below_threshold on fresh evidence. Fail-safe: missing hub config,
+      # a skipped/failed usage check, or stale evidence keeps the
+      # historical webhook delivery, so a Hub outage or a half-provisioned
+      # fallback can never divert mailbox mail into the void.
+      def _out(step_id):
+          return ((steps.get(step_id) or {}).get("output") or {})
+
+      usage_url = str(_out("get-hub-usage-url").get("value") or "").strip()
+      messages_url = str(_out("get-hub-messages-url").get("value") or "").strip()
+      recipient = str(_out("get-hub-recipient").get("value") or "").strip()
+      # The usage check runs inside the armed condition's then-branch,
+      # so its run-history id nests under that branch.
+      check = steps.get("grok-fallback-armed.then.check-grokbot-usage") or {}
+
+      divert = False
+      if not (usage_url and messages_url and recipient):
+          reason = "hub_fallback_not_configured"
+      elif check.get("status") != "completed":
+          reason = "grokbot_usage_unavailable"
+      else:
+          data = check.get("output") or {}
+          data = data.get("body") if isinstance(data.get("body"), dict) else {}
+          fresh = data.get("fresh") is True
+          if data.get("below_threshold") is True and fresh:
+              divert = True
+              reason = "grokbot_below_threshold"
+          elif not fresh:
+              reason = "grokbot_usage_not_fresh"
+          else:
+              reason = "grokbot_above_threshold"
+      # An HTTP 401 from the usage check means the stored Hub bearer
+      # expired (they rotate hourly). Report it so the rotate branch can
+      # trade the stored refresh token for a fresh pair; this run still
+      # delivers via the webhook (fail-safe) and the next email uses the
+      # fresh token.
+      expired = check.get("status") == "skipped" and "HTTP 401" in str(check.get("error") or "")
+      output = {
+          "route": "hub_session" if divert else "webhook",
+          "reason": reason,
+          "recipient": recipient if divert else "",
+          "refresh_needed": expired,
+      }
+  - id: hub-token-rotate
+    type: condition
+    when:
+      steps.decide-grok-route.output.result.refresh_needed:
+        equals: true
+    then:
+      - id: refresh-hub-token
+        type: http_request
+        method: POST
+        url: "{steps.get-hub-refresh-url.output.value}"
+        content_type: application/json
+        body: '{"grant_type": "refresh_token", "refresh_token": "{steps.get-hub-refresh-token.output.value}"}'
+        on_fail: continue
+      - id: store-hub-tokens
+        type: condition
+        when:
+          steps.hub-token-rotate.then.refresh-hub-token.output.body.access_token:
+            exists: true
+        then:
+          - id: store-hub-api-token
+            type: storage_set
+            key: hub_api_token
+            value: "{steps.hub-token-rotate.then.refresh-hub-token.output.body.access_token}"
+          - id: store-hub-refresh-token
+            type: storage_set
+            key: hub_refresh_token
+            value: "{steps.hub-token-rotate.then.refresh-hub-token.output.body.refresh_token}"
+        else: []
+    else: []
+  - id: route
+    type: condition
+    when:
+      steps.decide-grok-route.output.result.route:
+        equals: hub_session
+    then:
+      - id: notify-hub-session
+        type: http_request
+        method: POST
+        url: "{steps.get-hub-messages-url.output.value}"
+        auth_type: bearer
+        auth_token: "{steps.get-hub-api-token.output.value}"
+        content_type: application/json
+        body: '{"recipient": "{steps.get-hub-recipient.output.value}", "body": "Hey, check your emails.", "key": "dapier-freelancer-{steps.hub-delivery-id.output.result}"}'
+    else:
+      - id: post-webhook
+        type: http_request
+        method: POST
+        url: "{steps.get-url.output.value}"
+        auth_type: bearer
+        auth_token: "{steps.get-token.output.value}"
+        content_type: application/json
+        body: "{steps.format-email.output.result}"

@@ -1,6 +1,6 @@
 """Tests verifying per-bot mailbox workflows and dev dual delivery.
 
-Acceptance criteria (dev / tofu / orin):
+Acceptance criteria (dev / tofu / orin / freelancer):
 - mail to <bot>@dtcdev.click triggers <bot>-mailbox workflow, enabled
 - <bot>-mailbox does NOT run an agent step, sends no email, and has no
   auto-reply (loop-safe: only storage_get / code / http_request / condition)
@@ -30,6 +30,7 @@ MAILBOXES = (
     ("dev-mailbox", "dev", "dev@dtcdev.click"),
     ("tofu-mailbox", "tofu", "tofu@dtcdev.click"),
     ("orin-mailbox", "orin", "orin@dtcdev.click"),
+    ("freelancer-mailbox", "freelancer", "freelancer@dtcdev.click"),
 )
 
 
@@ -259,6 +260,32 @@ def test_bot_mailbox_payload_shape(workflow_id, route, address):
     assert len(result["snippet"]) <= 200
     assert len(result["attachments"]) == 1
     assert result["attachments"][0]["filename"] == "a.txt"
+    if workflow_id == "freelancer-mailbox":
+        assert result["body"] == long_text
+        assert result["thread_link"] == ""
+
+
+def test_freelancer_mailbox_extracts_platform_thread_link():
+    _, wf = _load("freelancer-mailbox")
+    code_action = next(a for a in wf["actions"] if a.get("type") == "code")
+    body = (
+        "New Upwork offer: review the thread at "
+        "https://www.upwork.com/ab/messages/rooms/room_123 "
+        "and reply when you can."
+    )
+    event = {
+        "connector": "email",
+        "data": {
+            "from": "notifications@upwork.com",
+            "to": "freelancer@dtcdev.click",
+            "subject": "[TEST] Upwork offer",
+            "body": {"text": body},
+        },
+    }
+    result = run_code(code_action, event)["result"]
+    assert result["body"] == body
+    assert result["text"] == body
+    assert result["thread_link"] == "https://www.upwork.com/ab/messages/rooms/room_123"
 
 
 def test_dev_mailbox_code_action_payload_formatting():
@@ -352,7 +379,7 @@ def test_dev_mailbox_code_action_with_s3_body_pointer():
     assert result["text"] == "Materialized text content from S3"
 
 
-@pytest.mark.parametrize("workflow_id", ["dev-mailbox", "tofu-mailbox", "orin-mailbox"])
+@pytest.mark.parametrize("workflow_id", ["dev-mailbox", "tofu-mailbox", "orin-mailbox", "freelancer-mailbox"])
 def test_bot_mailbox_http_request_delivery(workflow_id):
     _, wf = _load(workflow_id)
     http_action = next(a for a in _iter_steps(wf) if a.get("id") == "post-webhook")
@@ -670,6 +697,7 @@ def test_http_request_bearer_accepts_optional_bearer_prefix(token_value):
     ("dev-mailbox", "dev"),
     ("tofu-mailbox", "tofu"),
     ("orin-mailbox", "orin"),
+    ("freelancer-mailbox", "freelancer"),
 ])
 def test_bot_mailbox_guard_missing_storage_keys(workflow_id, route):
     """Unprovisioned webhook_url/webhook_token fail fast with a clear error.
@@ -704,6 +732,7 @@ def test_bot_mailbox_guard_missing_storage_keys(workflow_id, route):
     ("dev-mailbox", "dev"),
     ("tofu-mailbox", "tofu"),
     ("orin-mailbox", "orin"),
+    ("freelancer-mailbox", "freelancer"),
 ])
 @pytest.mark.parametrize("bad_url", ["crsr_test-not-a-real-secret", "ftp://example.invalid/hook"])
 def test_bot_mailbox_guard_rejects_non_http_webhook_url(workflow_id, route, bad_url):

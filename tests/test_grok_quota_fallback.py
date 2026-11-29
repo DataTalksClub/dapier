@@ -1,7 +1,7 @@
 """GrokBot <1% quota fallback: mailbox workflows divert to sticky Hub sessions.
 
 Contract (Hub intake 408b585e, Dapier intake f28baca0):
-- Each mailbox workflow (orin / tofu / dev) checks Hub's GrokBot usage export
+- Each mailbox workflow (orin / tofu / dev / freelancer) checks Hub's GrokBot usage export
   (GET /api/quota/grokbot) only when the hub_* storage keys are armed.
 - The route diverts to the role's sticky Hub session (POST /api/messages,
   recipient agent:<role>, body "Hey, check your emails.") only when the
@@ -34,6 +34,7 @@ MAILBOXES = (
     ("orin-mailbox", "orin", "agent:orin"),
     ("tofu-mailbox", "tofu", "agent:tofu"),
     ("dev-mailbox", "dev", "agent:dev"),
+    ("freelancer-mailbox", "freelancer", "agent:freelancer"),
 )
 USAGE_BODY_BELOW = {
     "account": "grokbot", "provider": "grok", "remaining_percent": 0.7,
@@ -460,7 +461,7 @@ def _usage_ok(body):
     return transport
 
 
-@pytest.mark.parametrize("workflow_id", ["orin-mailbox", "tofu-mailbox"])
+@pytest.mark.parametrize("workflow_id", ["orin-mailbox", "tofu-mailbox", "freelancer-mailbox"])
 def test_chain_diverts_to_sticky_session_when_below_threshold(workflow_id):
     storage = {**FULL_STORAGE, "hub_recipient": f"agent:{workflow_id.split('-')[0]}"}
     stop, step_outputs, calls, store = _run_chain(workflow_id, storage, _usage_ok(USAGE_BODY_BELOW))
@@ -481,7 +482,7 @@ def test_chain_diverts_to_sticky_session_when_below_threshold(workflow_id):
     assert notify_entry["status"] == "completed"
 
 
-@pytest.mark.parametrize("workflow_id", ["orin-mailbox", "tofu-mailbox"])
+@pytest.mark.parametrize("workflow_id", ["orin-mailbox", "tofu-mailbox", "freelancer-mailbox"])
 def test_chain_posts_webhook_when_usage_fine(workflow_id):
     stop, step_outputs, calls, store = _run_chain(workflow_id, FULL_STORAGE, _usage_ok(USAGE_BODY_ABOVE))
     assert stop is None
@@ -496,7 +497,7 @@ def test_chain_posts_webhook_when_usage_fine(workflow_id):
     assert hooks[0]["headers"]["authorization"] == "Bearer bot-token"
 
 
-@pytest.mark.parametrize("workflow_id", ["orin-mailbox", "tofu-mailbox"])
+@pytest.mark.parametrize("workflow_id", ["orin-mailbox", "tofu-mailbox", "freelancer-mailbox"])
 def test_chain_falls_back_to_webhook_when_hub_unreachable(workflow_id):
     """A Hub outage (usage check skipped) keeps the historical webhook route."""
     wf = _load(workflow_id)
@@ -530,7 +531,7 @@ def test_chain_falls_back_to_webhook_when_hub_unreachable(workflow_id):
     assert step_outputs["decide-grok-route"]["output"]["result"]["reason"] == "grokbot_usage_unavailable"
 
 
-@pytest.mark.parametrize("workflow_id", ["orin-mailbox", "tofu-mailbox"])
+@pytest.mark.parametrize("workflow_id", ["orin-mailbox", "tofu-mailbox", "freelancer-mailbox"])
 def test_chain_skips_hub_entirely_when_not_armed(workflow_id):
     storage = {k: v for k, v in FULL_STORAGE.items() if not k.startswith("hub_")}
     stop, step_outputs, calls, store = _run_chain(workflow_id, storage, _usage_ok(USAGE_BODY_BELOW))
@@ -544,7 +545,7 @@ def test_chain_skips_hub_entirely_when_not_armed(workflow_id):
 REFRESH_RESPONSE = {"access_token": "fresh-access", "refresh_token": "fresh-refresh"}
 
 
-@pytest.mark.parametrize("workflow_id", ["orin-mailbox", "tofu-mailbox"])
+@pytest.mark.parametrize("workflow_id", ["orin-mailbox", "tofu-mailbox", "freelancer-mailbox"])
 def test_chain_rotates_expired_bearer_and_self_heals(workflow_id):
     """HTTP 401 on the usage check rotates the stored tokens in the same
     run; the current email fails safe to the webhook and the next run uses
@@ -586,7 +587,7 @@ def test_chain_rotates_expired_bearer_and_self_heals(workflow_id):
     assert usage_calls[0]["headers"]["authorization"] == "Bearer fresh-access"
 
 
-@pytest.mark.parametrize("workflow_id", ["orin-mailbox", "tofu-mailbox"])
+@pytest.mark.parametrize("workflow_id", ["orin-mailbox", "tofu-mailbox", "freelancer-mailbox"])
 def test_chain_refresh_failure_keeps_webhook_and_old_tokens(workflow_id):
     """A failed refresh (invalid_grant etc.) is absorbed; tokens stay."""
     storage = {**FULL_STORAGE, "hub_recipient": f"agent:{workflow_id.split('-')[0]}"}

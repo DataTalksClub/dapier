@@ -53,6 +53,7 @@ Then `hub intake assign <id> …` to queue a Developer session.
 | `dev@dtcdev.click` | SES route `dev` → Dapier `dev-mailbox` → direct Hub2 oncall ingest always; Developer bot webhook only for `[principal-ping]` / user-facing outage mail |
 | `tofu@dtcdev.click` | SES route `tofu` → dapier email event → `tofu-mailbox` workflow → Tofu Grok bot webhook |
 | `orin@dtcdev.click` | SES route `orin` → dapier email event → `orin-mailbox` workflow → Orin Grok bot webhook |
+| `freelancer@dtcdev.click` | SES route `freelancer` → dapier email event → `freelancer-mailbox` workflow → Freelancer Grok bot webhook |
 
 Existing shared routes (`newsletter@`, `invoice@`, `todo@`, `agents@`) are unchanged.
 
@@ -63,6 +64,7 @@ Existing shared routes (`newsletter@`, `invoice@`, `todo@`, `agents@`) are uncha
 | `dev@dtcdev.click` | `dev` | Hub2 oncall inbox always; Developer bot webhook for `[principal-ping]` / user-facing outage mail (`dev-mailbox`) | MX → SES main → S3 → processor → SNS → Dapier EventQueue → `dev-mailbox` → classifier picks the wake legs |
 | `tofu@dtcdev.click` | `tofu` | Tofu Grok bot webhook (`tofu-mailbox`) | same chain → `tofu-mailbox` → Tofu Grok bot webhook |
 | `orin@dtcdev.click` | `orin` | Orin Grok bot webhook (`orin-mailbox`) | same chain → `orin-mailbox` → Orin Grok bot webhook |
+| `freelancer@dtcdev.click` | `freelancer` | Freelancer Grok bot webhook (`freelancer-mailbox`) | same chain → `freelancer-mailbox` → Freelancer Grok bot webhook |
 
 SES recipient map lives in `aws-infra` / `aws-infra-opmcp` `main/email-intake` `locals.routes`. Add the two addresses there and apply (does not change MX). Publish the workflows with `dapier workflows save` / `publish` after deploy.
 
@@ -83,7 +85,7 @@ storage keys and token provisioning.
 1. Set secrets on the dapier API/worker (see template env vars).
 2. `python -c` HMAC of `{"title":"ping","text":"hi","wake":false}` and POST to `/hooks/developer`.
 3. Confirm Hub task appears: `hub intake list --project dapier`.
-4. After SES routes apply: mail `dev@dtcdev.click` / `tofu@dtcdev.click` / `orin@dtcdev.click` and confirm each bot webhook POST returns 2xx (`dapier runs list --workflow <dev|tofu|orin>-mailbox` shows `http_request` 2xx).
+4. After SES routes apply: mail `dev@dtcdev.click` / `tofu@dtcdev.click` / `orin@dtcdev.click` / `freelancer@dtcdev.click` and confirm each bot webhook POST returns 2xx (`dapier runs list --workflow <dev|tofu|orin>-mailbox` shows `http_request` 2xx).
 
 
 See also [builtin-mailboxes-webhooks.md](builtin-mailboxes-webhooks.md) for the t526/t527 built-in path (preferred over custom /hooks/developer + terraform SES).
