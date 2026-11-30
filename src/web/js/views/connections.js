@@ -48,6 +48,13 @@ const CONNECT_SERVICES = {
     connectionId: 'google-sheets',
     scopes: ['https://www.googleapis.com/auth/spreadsheets', 'https://www.googleapis.com/auth/userinfo.email'],
   },
+  gsc: {
+    label: 'Google Search Console',
+    blurb: 'Read-only search analytics, sitemaps, and URL inspection.',
+    provider: 'google',
+    connectionId: 'google-gsc',
+    scopes: ['https://www.googleapis.com/auth/webmasters.readonly', 'https://www.googleapis.com/auth/userinfo.email'],
+  },
   youtube: {
     label: 'YouTube',
     blurb: 'Published-video triggers for your channel.',
@@ -108,13 +115,14 @@ const SERVICE_MARKERS = {
   drive: ['/auth/drive'],
   docs: ['/auth/documents'],
   sheets: ['/auth/spreadsheets'],
+  gsc: ['/auth/webmasters'],
   youtube: ['/auth/youtube', 'youtube.force-ssl', 'yt-analytics'],
 };
 
 /* Register groups follow the catalog; the Zoom webhook service's group is
    zoom-webhooks, so it sits right after Zoom API. */
 const SERVICE_ORDER = Object.keys(CONNECT_SERVICES).map((id) => (id === 'zoom' ? 'zoom-webhooks' : id));
-const GOOGLE_FAMILY = new Set(['gmail', 'calendar', 'drive', 'docs', 'sheets']);
+const GOOGLE_FAMILY = new Set(['gmail', 'calendar', 'drive', 'docs', 'sheets', 'gsc']);
 
 /* Plugin services (DataOps) name themselves through the API's services
    list; their raw id is never the heading. */
@@ -182,6 +190,7 @@ const SERVICE_HELP = {
   drive: 'Find, read, and watch files in Google Drive, within the permissions granted.',
   docs: 'Read and edit the Google Docs this account can access.',
   sheets: 'Read and write the spreadsheets this account can access, including row triggers.',
+  gsc: 'Read search analytics, sitemaps, and URL inspection results in Google Search Console.',
   youtube: 'Start workflows when the channel publishes a video, and read channel data within the permissions granted.',
   dropbox: "Watch folders, read files, and upload under the connection's root path.",
   slack: 'Agent access to a Slack workspace through OAuth user scopes (DM export, search); a legacy bot or user token can still be pasted from Manage. Workflow Slack actions can also use the shared Slack Service credential.',

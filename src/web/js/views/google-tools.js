@@ -49,6 +49,12 @@ const OPERATIONS = {
     ['Update event', 'PATCH', 'events/{event_id}', {summary: '', send_updates: 'none'}],
     ['Delete event', 'DELETE', 'events/{event_id}', {send_updates: 'none'}],
   ],
+  gsc: [
+    ['List sites', 'GET', 'sites', {}],
+    ['Query search analytics', 'POST', 'query', {site_url: 'sc-domain:datatalks.club', start_date: '', end_date: '', dimensions: ['query'], row_limit: 100}],
+    ['List sitemaps', 'GET', 'sitemaps', {site_url: 'sc-domain:datatalks.club'}],
+    ['Inspect URL', 'POST', 'inspect', {site_url: 'sc-domain:datatalks.club', inspection_url: ''}],
+  ],
 };
 
 function bytes64(bytes) {

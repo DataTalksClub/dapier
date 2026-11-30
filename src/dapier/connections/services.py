@@ -74,6 +74,17 @@ CATALOG = (
         ),
     },
     {
+        "id": "gsc",
+        "label": "Google Search Console",
+        "provider": "google",
+        "connection_id": "google-gsc",
+        "markers": ("/auth/webmasters",),
+        "default_scopes": (
+            "https://www.googleapis.com/auth/webmasters.readonly",
+            USERINFO_EMAIL,
+        ),
+    },
+    {
         "id": "youtube",
         "label": "YouTube",
         "provider": "youtube",

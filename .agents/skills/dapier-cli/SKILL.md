@@ -40,7 +40,7 @@ directly.
 `oauth-clients`, `overview`, `usage`, `quota`, `errors`, `agent-tasks`,
 `workers`, `worker`, `catalog`, `runs`, `audit`, `storage`,
 `workflows`, `webhooks`, `schedules`, `polls`, `emails`, `slack`,
-`gdocs`, `gmail`, `gdrive`, `calendar`.
+`gdocs`, `gmail`, `gdrive`, `calendar`, `gsc`.
 
 Scripts needing a provider token fetch it in-script via the `dtoken.py`
 helper in the `google-data-pull` skill — there is no `token exec`
