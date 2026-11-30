@@ -193,3 +193,20 @@ the Sheets API, dry-runs the pinned DataOps PR; see its header).
   Report what the operator needs to do (see the Calendar scope gap above).
 - Report counts and the minimum content needed. Mail, calendar, and Drive
   content is private.
+
+## Google Search Console (read-only)
+
+```bash
+uv run dapier gsc accounts
+uv run dapier gsc sites --account alexey.s.grigoriev@gmail.com
+uv run dapier gsc query --account alexey.s.grigoriev@gmail.com \
+  --site sc-domain:datatalks.club \
+  --start-date 2026-11-01 --end-date 2026-11-28 \
+  --dims query,page,date,country,device --limit 1000 --json
+uv run dapier gsc sitemaps list --account alexey.s.grigoriev@gmail.com \
+  --site sc-domain:datatalks.club --json
+uv run dapier gsc inspect https://datatalks.club/ --account alexey.s.grigoriev@gmail.com \
+  --site sc-domain:datatalks.club --json
+```
+
+Read-only only: no site add/delete and no sitemap submit/delete.

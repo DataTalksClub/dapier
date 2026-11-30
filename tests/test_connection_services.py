@@ -46,6 +46,17 @@ def test_docs_and_sheets_are_distinct():
     }) == ["docs", "sheets"]
 
 
+def test_gsc_matches_webmasters_and_readonly_scopes():
+    assert _ids({
+        "provider": "google",
+        "granted_scopes": ["https://www.googleapis.com/auth/webmasters.readonly"],
+    }) == ["gsc"]
+    assert _ids({
+        "provider": "google",
+        "granted_scopes": ["https://www.googleapis.com/auth/webmasters"],
+    }) == ["gsc"]
+
+
 def test_youtube_provider_is_youtube_service():
     assert _ids({
         "provider": "youtube",
