@@ -1,0 +1,119 @@
+# Hub2 oncall drain watchdog (intake 9c30a5dd, Alexey t4151u). Dev@ mail is
+# queued in Hub2 and drained by a poller on the Hetzner host; when that
+# poller or host is down, ingest still returns 202 and every Dapier run stays
+# green, so nobody hears about it. This schedule runs in AWS, independent of
+# Hub and Hetzner: every 5 minutes it reads Hub2's drain health (counts and
+# ages only) and mails dev@ and Alexey when the backlog is older than
+# 10 minutes, the poller heartbeat is older than 5 minutes, or Hub is
+# unreachable. It repeats hourly while unhealthy (immediately when the
+# problem changes) and sends a recovery mail once healthy again.
+id: hub-oncall-watchdog
+enabled: true
+description: Every 5 minutes, alert dev@ and Alexey when the Hub2 oncall drain is stalled, the Hetzner poller heartbeat is stale, or Hub is unreachable; mail again on recovery
+triggers:
+  - connector: schedule
+    event: schedule.triggered
+    filters:
+      schedule:
+        equals: hub-oncall-watchdog
+actions:
+  - id: get-health-url
+    type: storage_get
+    key: health_url
+  - id: get-health-token
+    type: storage_get
+    key: health_token
+    secret: true
+  - id: get-alerted
+    type: storage_get
+    key: last_alert
+  - id: check-health
+    type: http_request
+    method: GET
+    url: "{steps.get-health-url.output.value}"
+    auth_type: bearer
+    auth_token: "{steps.get-health-token.output.value}"
+    on_error: continue
+  - id: decide
+    type: code
+    code: |
+      from datetime import datetime, timezone
+      REPEAT_EVERY = 3600
+      now = datetime.now(timezone.utc)
+      check = steps.get("check-health") or {}
+      body = (check.get("output") or {}).get("body")
+      if check.get("status") != "completed" or not isinstance(body, dict):
+          problems = ["hub_unreachable"]
+          body = {}
+      else:
+          problems = sorted(str(p) for p in (body.get("problems") or []))
+      reason = ",".join(problems)
+      last_raw = str(((steps.get("get-alerted") or {}).get("output") or {}).get("value") or "")
+      last_at, _, last_reason = last_raw.partition("|")
+      try:
+          last = datetime.fromisoformat(last_at) if last_at else None
+      except ValueError:
+          last = None
+      alert = bool(problems) and (last is None or last_reason != reason
+                                  or (now - last).total_seconds() >= REPEAT_EVERY)
+      recover = not problems and bool(last_raw)
+
+      def minutes(value):
+          return "unknown" if not isinstance(value, (int, float)) else str(round(value / 60000, 1)) + " min"
+
+      lines = [
+          "Hub2 oncall drain health: " + (reason or "healthy"),
+          "",
+          "Pending deliveries: " + str(body.get("pending", "unknown")),
+          "Oldest pending: " + minutes(body.get("oldest_pending_ms")),
+          "Last poller heartbeat: " + minutes(body.get("poll_age_ms")) + " ago",
+          "",
+          "While the drain is down, routine dev@ mail does not reach the oncall/orchestrator inboxes",
+          "and mail from the principal does not get its Hetzner work session.",
+          "",
+          "On the Hetzner host: systemctl --user status agent-hub-oncall-poller.timer",
+          "journalctl --user -u agent-hub-oncall-poller.service -n 50",
+          "Runbook: agent-hub docs/NODE-VM-DEPLOY.md (oncall section). Dapier workflow: hub-oncall-watchdog.",
+          "Repeats hourly while unhealthy; a recovery mail follows.",
+      ]
+      output = {
+          "now": now.isoformat(timespec="seconds"),
+          "alert": bool(alert),
+          "recover": bool(recover),
+          "marker": now.isoformat(timespec="seconds") + "|" + reason,
+          "subject": "[hub-drain-down] Hub2 oncall drain unhealthy: " + reason,
+          "text": "\n".join(lines),
+      }
+  - id: maybe-alert
+    type: condition
+    when:
+      steps.decide.output.result.alert:
+        equals: true
+    then:
+      - id: send-alert
+        type: email_send
+        sender: alerts@dtcdev.click
+        to: dev@dtcdev.click, alexey.s.grigoriev@gmail.com
+        subject: "{steps.decide.output.result.subject}"
+        text: "{steps.decide.output.result.text}"
+      - id: set-alerted
+        type: storage_set
+        key: last_alert
+        value: "{steps.decide.output.result.marker}"
+    else: []
+  - id: maybe-recover
+    type: condition
+    when:
+      steps.decide.output.result.recover:
+        equals: true
+    then:
+      - id: send-recovered
+        type: email_send
+        sender: alerts@dtcdev.click
+        to: dev@dtcdev.click, alexey.s.grigoriev@gmail.com
+        subject: "[hub-drain-recovered] Hub2 oncall drain is healthy again"
+        text: "{steps.decide.output.result.text}"
+      - id: clear-alerted
+        type: storage_delete
+        key: last_alert
+    else: []
