@@ -1,6 +1,6 @@
 id: dev-mailbox
 enabled: true
-description: Developer mailbox dev@dtcdev.click -> direct oncall ingest always; Developer bot webhook (or Dev sticky Hub session when GrokBot remaining usage < 1%) only for [principal-ping] mail and explicit user-facing outage alerts
+description: Developer mailbox dev@dtcdev.click -> direct oncall ingest always; Developer wake for principal mail, [principal-ping], [bot-msg], and explicit user-facing outages
 # A failed delivery leg (Hub briefly unreachable) retries as a fresh queue
 # message two minutes later. Without a policy the event waits out the event
 # queue's 900s visibility timeout per redelivery, which trips the 900s
@@ -156,19 +156,25 @@ actions:
     type: code
     code: |
       # Classify the mail into delivery buckets. Wake the Developer (Grok)
-      # bot webhook only for Hub principal-pings, [bot-msg] bot protocol mail and alerts that explicitly
-      # say prod is down for users (user-facing outage); everything else is
-      # routine and rides the direct oncall ingest only — infra/CMP
+      # bot webhook for principal mail, Hub principal-pings, [bot-msg] bot
+      # protocol mail and explicit user-facing outages. Routine infra/CMP
       # workers/release follower/poller alerts, deadman FAIL/RECOVERED,
       # telegram relay heartbeats, disk WARN, GitHub Actions failures,
-      # digests, dapier failure notices, and ordinary human mail included.
-      # The outage markers are deliberately narrow and explicit: a false
-      # "wake" pages the Developer bot, while a false "routine" still
-      # reaches oncall through the ingest.
+      # digests, and Dapier failure notices ride the direct oncall ingest.
       payload = ((steps.get("format-email") or {}).get("output") or {}).get("result") or {}
       subject = str(payload.get("subject") or "")
       text = str(payload.get("text") or "")[:4000]
       lowered_subject = subject.lower()
+      sender = input.get("sender") or {}
+      addresses = sender.get("addresses") if isinstance(sender, dict) else None
+      principal_mail = (
+          input.get("route") == "dev"
+          and isinstance(addresses, list)
+          and len(addresses) == 1
+          and str(addresses[0]).strip().lower() in (
+              "alexey@datatalks.club", "alexey.s.grigoriev@gmail.com"
+          )
+      )
 
       if "[principal-ping]" in lowered_subject:
           output = {"wake": True, "reason": "principal_ping"}
@@ -176,6 +182,8 @@ actions:
           # Bot-to-bot protocol mail (Hermes relay, hermes-relay-dev): push-wake
           # the Developer bot, or the sticky agent:dev session on low GrokBot quota.
           output = {"wake": True, "reason": "bot_msg"}
+      elif principal_mail:
+          output = {"wake": True, "reason": "principal_mail"}
       else:
           markers = (
               "prod is down",
@@ -251,8 +259,7 @@ actions:
     code: |
       # Route the formatted email. The direct oncall ingest is the primary
       # delivery for every event. The Developer (Grok) bot webhook is woken
-      # only when the classifier flagged the mail (Hub principal-ping or an
-      # explicit user-facing outage) — via the webhook by default, or via
+      # when the classifier flagged the mail, via the webhook by default or via
       # the Dev role's sticky Hub session (named agent recipient via Hub's
       # POST /api/messages) when Hub's GrokBot usage export reports
       # below_threshold on fresh evidence. When the oncall ingest failed

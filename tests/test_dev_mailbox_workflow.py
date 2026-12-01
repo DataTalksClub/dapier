@@ -680,14 +680,33 @@ def test_dev_mailbox_verifier_counts_oncall_409_as_already_delivered():
 # --- classify-email: wake vs routine buckets ---------------------------------
 
 
-def _classify(subject, text="", from_="alerts@dtcdev.click"):
+def _classify(subject, text="", from_="alerts@dtcdev.click", data=None):
     _, wf = _load("dev-mailbox")
     action = next(a for a in _iter_steps(wf) if a.get("id") == "classify-email")
     payload = {"from": from_, "to": "dev@dtcdev.click", "subject": subject,
                "snippet": " ".join(str(text).split())[:200], "text": text,
                "message_id": "<classify-1@test>", "attachments": []}
     steps = {"format-email": {"status": "completed", "output": {"result": payload}}}
-    return run_code(action, {"connector": "email", "data": {}}, steps=steps)["result"]
+    return run_code(action, {"connector": "email", "data": data or {}}, steps=steps)["result"]
+
+
+@pytest.mark.parametrize("address", ["alexey@datatalks.club", "alexey.s.grigoriev@gmail.com"])
+def test_dev_classifier_wakes_on_principal_mail(address):
+    header = f'"Grigorev, Alexey" <{address.upper()}>'
+    assert _classify("Quick question", from_=header, data={
+        "route": "dev", "sender": {"header": header, "addresses": [address.upper()]},
+    }) == {"wake": True, "reason": "principal_mail"}
+
+
+@pytest.mark.parametrize("data", [
+    {"route": "dev", "sender": {"addresses": ["alexey@datatalks.club.example.test"]}},
+    {"route": "dev", "sender": {"addresses": ["other@example.test", "alexey@datatalks.club"]}},
+    {"hook": "dev", "body": {"from": "alexey@datatalks.club"}},
+])
+def test_dev_classifier_uses_the_single_normalized_mail_sender(data):
+    assert _classify("Routine alert", from_="alexey@datatalks.club", data=data) == {
+        "wake": False, "reason": "routine_alert",
+    }
 
 
 def test_dev_classifier_wakes_on_principal_ping():
