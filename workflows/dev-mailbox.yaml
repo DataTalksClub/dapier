@@ -172,12 +172,21 @@ actions:
           if input.get("route") == "dev" and isinstance(addresses, list) and len(addresses) == 1
           else ""
       )
-      principal_mail = single_sender in ("alexey@datatalks.club", "alexey.s.grigoriev@gmail.com")
+      recipients = input.get("recipients") if isinstance(input.get("recipients"), dict) else {}
+      matched = recipients.get("matched") or recipients.get("addresses") or []
+      matched = [str(a).strip().lower() for a in matched] if isinstance(matched, list) else []
+      # Personal mail only: addressed to plain dev@ (plus-addressed test
+      # inboxes such as dev+academytest-...@ are app signups), and not
+      # SES-originated automation that merely carries Alexey's From header
+      # (DataTalks.Club Academy confirmations, newsletters).
+      automated = str(input.get("message_id") or "").strip().lower().endswith("amazonses.com>")
+      principal_mail = (single_sender in ("alexey@datatalks.club", "alexey.s.grigoriev@gmail.com")
+                        and "dev@dtcdev.click" in matched and not automated)
       # Drill (intake 9c30a5dd AC10): the already-allowlisted Dapier sender
       # no-reply@dtcdev.click with a subject that starts with [drill] (the
       # dev-drill workflow forces both) exercises the principal path end to
       # end. Only a drill may simulate failures.
-      drill_mail = (single_sender == "no-reply@dtcdev.click"
+      drill_mail = (single_sender == "no-reply@dtcdev.click" and "dev@dtcdev.click" in matched
                     and lowered_subject.lstrip().startswith("[drill]"))
       simulate = ""
       if drill_mail and "[drill:grok-fail]" in lowered_subject:

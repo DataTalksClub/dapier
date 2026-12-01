@@ -702,11 +702,30 @@ def test_dev_classifier_wakes_on_principal_mail(address):
     header = f'"Grigorev, Alexey" <{address.upper()}>'
     assert _classify("Quick question", from_=header, data={
         "route": "dev", "sender": {"header": header, "addresses": [address.upper()]},
+        "recipients": {"matched": ["dev@dtcdev.click"]},
+        "message_id": "<CAJx1@mail.gmail.com>",
     }) == {"wake": True, "reason": "principal_mail", "principal": True, "drill": False, "simulate": ""}
 
 
+@pytest.mark.parametrize("extra", [
+    # DataTalks.Club Academy signup confirmation to a plus-addressed test inbox.
+    {"recipients": {"matched": ["dev+academytest-fea404c8@dtcdev.click"]},
+     "message_id": "<010201a23108d056@eu-west-1.amazonses.com>"},
+    # SES-originated automation carrying Alexey's From header, even to plain dev@.
+    {"recipients": {"matched": ["dev@dtcdev.click"]},
+     "message_id": "<010201a230f51717@eu-west-1.amazonses.com>"},
+    # Plus-addressed personal-looking mail is still not dev@ itself.
+    {"recipients": {"matched": ["dev+orin@dtcdev.click"]}, "message_id": "<x@mail.gmail.com>"},
+])
+def test_dev_classifier_automated_or_plus_addressed_mail_is_not_principal(extra):
+    data = {"route": "dev", "sender": {"addresses": ["alexey@datatalks.club"]}, **extra}
+    assert _classify("Confirm Your Email to Get the Recording", data=data) == {
+        "wake": False, "reason": "routine_alert"}
+
+
 def test_dev_classifier_principal_mail_wins_over_routine_and_wake_markers():
-    data = {"route": "dev", "sender": {"addresses": ["alexey.s.grigoriev@gmail.com"]}}
+    data = {"route": "dev", "sender": {"addresses": ["alexey.s.grigoriev@gmail.com"]},
+            "recipients": {"matched": ["dev@dtcdev.click"]}, "message_id": "<a@mail.gmail.com>"}
     result = _classify("Fwd: Meeting assets are ready! [principal-ping]", data=data)
     assert result["reason"] == "principal_mail"
     assert result["principal"] is True
@@ -718,7 +737,9 @@ def test_dev_classifier_principal_mail_wins_over_routine_and_wake_markers():
     ("[drill] [drill:route-none] alert canary", "route_none"),
 ])
 def test_dev_classifier_allowlisted_drill_sender_takes_the_principal_path(subject, simulate):
-    data = {"route": "dev", "sender": {"addresses": ["no-reply@dtcdev.click"]}}
+    data = {"route": "dev", "sender": {"addresses": ["no-reply@dtcdev.click"]},
+            "recipients": {"matched": ["dev@dtcdev.click"]},
+            "message_id": "<010201a2drill@eu-west-1.amazonses.com>"}
     assert _classify(subject, data=data) == {
         "wake": True, "reason": "drill_principal_mail", "principal": True, "drill": True,
         "simulate": simulate,
