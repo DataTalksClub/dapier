@@ -166,7 +166,9 @@ def test_fallback_definition(workflow_id, role, recipient):
         assert webhook[0]["else"] == []
         webhook = webhook[0]["then"]
     assert [a.get("id") for a in webhook] == ["post-webhook"]
-    assert webhook[0]["body"] == "{steps.format-email.output.result}"
+    # dev-mailbox posts the formatted mail plus its dev_work marker.
+    expected = "dev-payload" if workflow_id == "dev-mailbox" else "format-email"
+    assert webhook[0]["body"] == "{steps." + expected + ".output.result}"
 
     rotate = next(a for a in wf["actions"] if a.get("id") == "hub-token-rotate")
     assert rotate["type"] == "condition"

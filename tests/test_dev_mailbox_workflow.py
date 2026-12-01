@@ -487,7 +487,10 @@ def test_bot_mailbox_http_request_delivery(workflow_id):
     steps = {
         "get-url": {"status": "completed", "output": {"value": "https://example.invalid/hook"}},
         "get-token": {"status": "completed", "output": {"value": "secret-token"}},
-        "format-email": {"status": "completed", "output": {"result": payload}}
+        "format-email": {"status": "completed", "output": {"result": payload}},
+        # dev-mailbox posts its dev-payload step (the formatted mail, plus
+        # dev_work for principal mail); the bot mailboxes post format-email.
+        "dev-payload": {"status": "completed", "output": {"result": payload}},
     }
 
     captured = {}
@@ -529,7 +532,10 @@ def test_dev_mailbox_http_request_delivery():
     steps = {
         "get-url": {"status": "completed", "output": {"value": "https://api2.cursor.sh/automations/webhook/target-id"}},
         "get-token": {"status": "completed", "output": {"value": "crsr_test_secret_token"}},
-        "format-email": {"status": "completed", "output": {"result": payload}}
+        "format-email": {"status": "completed", "output": {"result": payload}},
+        # dev-mailbox posts its dev-payload step (the formatted mail, plus
+        # dev_work for principal mail); the bot mailboxes post format-email.
+        "dev-payload": {"status": "completed", "output": {"result": payload}},
     }
 
     captured = {}
@@ -567,6 +573,7 @@ def test_dev_mailbox_oncall_http_request_delivery():
         "get-oncall-url": {"status": "completed", "output": {"value": "https://hub.dtcdev.click/webhooks/oncall"}},
         "get-oncall-token": {"status": "completed", "output": {"value": "private-test-token"}},
         "format-email": {"status": "completed", "output": {"result": payload}},
+        "dev-payload": {"status": "completed", "output": {"result": payload}},
         "oncall-delivery-id": {"status": "completed", "output": {"result": "a" * 64}},
     }
     captured = {}
@@ -695,7 +702,145 @@ def test_dev_classifier_wakes_on_principal_mail(address):
     header = f'"Grigorev, Alexey" <{address.upper()}>'
     assert _classify("Quick question", from_=header, data={
         "route": "dev", "sender": {"header": header, "addresses": [address.upper()]},
-    }) == {"wake": True, "reason": "principal_mail"}
+    }) == {"wake": True, "reason": "principal_mail", "principal": True, "drill": False, "simulate": ""}
+
+
+def test_dev_classifier_principal_mail_wins_over_routine_and_wake_markers():
+    data = {"route": "dev", "sender": {"addresses": ["alexey.s.grigoriev@gmail.com"]}}
+    result = _classify("Fwd: Meeting assets are ready! [principal-ping]", data=data)
+    assert result["reason"] == "principal_mail"
+    assert result["principal"] is True
+
+
+@pytest.mark.parametrize("subject,simulate", [
+    ("[drill] fallback canary", ""),
+    ("[drill] [drill:grok-fail] fallback canary", "wake_failure"),
+    ("[drill] [drill:route-none] alert canary", "route_none"),
+])
+def test_dev_classifier_allowlisted_drill_sender_takes_the_principal_path(subject, simulate):
+    data = {"route": "dev", "sender": {"addresses": ["no-reply@dtcdev.click"]}}
+    assert _classify(subject, data=data) == {
+        "wake": True, "reason": "drill_principal_mail", "principal": True, "drill": True,
+        "simulate": simulate,
+    }
+
+
+@pytest.mark.parametrize("data,subject", [
+    ({"route": "dev", "sender": {"addresses": ["no-reply@dtcdev.click"]}}, "no drill marker"),
+    ({"route": "dev", "sender": {"addresses": ["no-reply@dtcdev.click"]}}, "Dapier run failed: [drill] x"),
+    ({"route": "dev", "sender": {"addresses": ["alerts@dtcdev.click"]}}, "[drill] [drill:grok-fail] x"),
+    ({"route": "dev", "sender": {"addresses": ["someone@example.test"]}}, "[drill] [drill:grok-fail] x"),
+    ({"route": "dev", "sender": {"addresses": ["alexey@datatalks.club"]}}, "[drill:route-none] x"),
+])
+def test_dev_classifier_only_the_drill_sender_can_drill_or_simulate(data, subject):
+    result = _classify(subject, data=data)
+    assert result.get("drill") is not True
+    assert not result.get("simulate")
+
+
+def test_dev_classifier_wakes_developer_when_the_hub_drain_is_down():
+    assert _classify("[hub-drain-down] Hub2 oncall drain stalled") == {
+        "wake": True, "reason": "hub_drain_down"}
+
+
+def _dev_payload(classification):
+    _, wf = _load("dev-mailbox")
+    action = next(a for a in wf["actions"] if a.get("id") == "dev-payload")
+    payload = {"from": "a@b", "subject": "S", "message_id": "<m@x>", "text": "T"}
+    steps = {"format-email": {"status": "completed", "output": {"result": payload}},
+             "classify-email": {"status": "completed", "output": {"result": classification}}}
+    return run_code(action, {"connector": "email", "data": {}}, steps=steps)["result"]
+
+
+def test_dev_payload_marks_principal_mail_for_the_hetzner_work_session():
+    marked = _dev_payload({"wake": True, "reason": "principal_mail", "principal": True, "drill": False})
+    assert marked["dev_work"]["handler"] == "hetzner_session"
+    assert marked["dev_work"]["drill"] is False
+    assert "do not do the task yourself" in marked["dev_work"]["note"]
+    assert marked["subject"] == "S"
+    routine = _dev_payload({"wake": False, "reason": "routine_alert"})
+    assert routine == {"from": "a@b", "subject": "S", "message_id": "<m@x>", "text": "T"}
+
+
+def _decide(classification, ingest=None):
+    _, wf = _load("dev-mailbox")
+    action = next(a for a in wf["actions"] if a.get("id") == "decide-grok-route")
+    steps = {"classify-email": {"status": "completed", "output": {"result": classification}},
+             "post-oncall-ingest": ingest or {"status": "completed", "output": {}}}
+    return run_code(action, {"connector": "email", "data": {}}, steps=steps)["result"]
+
+
+def test_decide_drill_simulations_never_route_the_developer_wake():
+    base = {"wake": True, "reason": "drill_principal_mail", "principal": True, "drill": True}
+    for simulate in ("wake_failure", "route_none"):
+        result = _decide({**base, "simulate": simulate})
+        assert result["route"] == "none"
+        assert result["reason"] == "drill_simulated_" + simulate
+    assert _decide({**base, "simulate": ""})["route"] == "webhook"
+    assert _decide({"wake": True, "reason": "principal_mail", "principal": True})["route"] == "webhook"
+
+
+def _principal_check(classification, decide, extra=None):
+    _, wf = _load("dev-mailbox")
+    action = next(a for a in wf["actions"] if a.get("id") == "principal-delivery-check")
+    steps = {"classify-email": {"status": "completed", "output": {"result": classification}},
+             "decide-grok-route": _decide_step(*decide),
+             "format-email": {"status": "completed", "output": {"result": {
+                 "from": "Alexey <alexey@datatalks.club>", "subject": "Please fix X"}}},
+             "oncall-delivery-id": {"status": "completed", "output": {"result": "a" * 64}},
+             "post-oncall-ingest": {"status": "completed", "output": {}}}
+    steps.update(extra or {})
+    return run_code(action, {"connector": "email", "data": {}}, steps=steps)["result"]
+
+
+def test_principal_mail_routed_nowhere_alerts_dev_and_alexey():
+    principal = {"wake": True, "reason": "principal_mail", "principal": True, "drill": False}
+    result = _principal_check(principal, ("none", "routine_oncall_only:routine_alert"))
+    assert result["alert"] is True
+    assert "[dev-mail-undelivered]" in result["subject"]
+    assert "route=none" in result["text"]
+    assert result["work_handler"] == "hetzner_session"
+    assert result["developer_wake"] == "not_delivered"
+    # Failed webhook leg also alerts; the ingest failure says no session was requested.
+    failed = _principal_check(principal, ("webhook",), {
+        "route.else.wake-webhook.then.post-webhook": {"status": "failed", "output": {}},
+        "post-oncall-ingest": {"status": "failed", "output": {}, "error": "HTTP 503"}})
+    assert failed["alert"] is True
+    assert "NOT requested" in failed["text"]
+    assert failed["work_handler"] == "none"
+    delivered = _principal_check(principal, ("webhook",), {
+        "route.else.wake-webhook.then.post-webhook": {"status": "completed", "output": {}}})
+    assert delivered["alert"] is False
+    assert delivered["developer_wake"] == "completed"
+
+
+def test_routine_mail_routed_nowhere_does_not_alert():
+    result = _principal_check({"wake": False, "reason": "routine_alert"},
+                              ("none", "routine_oncall_only:routine_alert"))
+    assert result["alert"] is False
+    assert result["work_handler"] == ""
+
+
+def test_drill_alert_is_labelled_as_a_drill():
+    drill = {"wake": True, "reason": "drill_principal_mail", "principal": True, "drill": True,
+             "simulate": "wake_failure"}
+    result = _principal_check(drill, ("none", "drill_simulated_wake_failure"))
+    assert result["alert"] is True
+    assert result["subject"].startswith("[DRILL] [dev-mail-undelivered]")
+    assert "no action needed" in result["text"]
+
+
+def test_principal_alert_mails_dev_and_alexey_from_alerts():
+    _, wf = _load("dev-mailbox")
+    alert = next(a for a in wf["actions"] if a.get("id") == "principal-alert")
+    assert alert["when"] == {"steps.principal-delivery-check.output.result.alert": {"equals": True}}
+    send = alert["then"][0]
+    assert send["type"] == "email_send"
+    assert send["sender"] == "alerts@dtcdev.click"
+    assert [a.strip() for a in send["to"].split(",")] == ["dev@dtcdev.click", "alexey.s.grigoriev@gmail.com"]
+    ids = [a["id"] for a in wf["actions"]]
+    assert ids.index("route") < ids.index("principal-delivery-check") < ids.index("principal-alert") \
+        < ids.index("verify-delivery")
 
 
 @pytest.mark.parametrize("data", [

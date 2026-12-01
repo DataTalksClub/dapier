@@ -74,9 +74,33 @@ this is served by Hub2, the Node server on the GCP VM. Hub2 persists the
 message in its SQLite queue, then the Hub host invokes `~/bin/oncall-send`
 and `~/bin/orch-send` so the inbox copy does not depend on Developer
 forwarding it. Mail from either principal address, `[principal-ping]` mail,
-`[bot-msg]` mail, and explicit user-facing outage alerts wake Developer
-through the webhook or the existing low-usage Hub session route. Routine
-alerts reach oncall and orchestrator. If the oncall ingest fails, the webhook is woken
+`[bot-msg]` mail, `[hub-drain-down]` watchdog mail, and explicit user-facing
+outage alerts wake Developer through the webhook or the existing low-usage Hub
+session route. Routine alerts reach oncall and orchestrator.
+
+Principal mail (`route=dev`, exactly one sender, `alexey@datatalks.club` or
+`alexey.s.grigoriev@gmail.com`) additionally carries `dev_work.handler =
+"hetzner_session"` on the oncall ingest and the Developer webhook body. The
+Hub host poller on Hetzner starts exactly one work session for it (Hub
+`sessions start` on `hetzner-aplexer`, aplexer as backup) and queues a Hub
+notice for `agent:dev`; Developer supervises that session instead of doing
+the work. When the Developer wake is not routed or does not complete, or the
+ingest failed, `principal-alert` mails dev@ and Alexey from
+`alerts@dtcdev.click` (`[dev-mail-undelivered]`). `verify-delivery` records
+`work_handler` and `developer_wake` for every run.
+
+Drills: the `dev-drill` webhook sends `[drill] …` mail from the already
+allowlisted `no-reply@dtcdev.click`; dev-mailbox runs the principal path in
+drill mode (the Hetzner session is told to take no task actions).
+`[drill:grok-fail]` / `[drill:route-none]` in the subject simulate a failed or
+unrouted Developer wake without waking the bot.
+
+`hub-oncall-watchdog` (schedule `rate(5 minutes)`) reads Hub2
+`/api/oncall-alerts/health` and mails dev@ and Alexey (`[hub-drain-down]`)
+when the backlog is older than 10 minutes, the Hetzner poller heartbeat is
+older than 5 minutes, or Hub is unreachable; hourly repeats, recovery mail
+when healthy. Storage: `health_url`, `health_token` (the oncall ingest
+token). If the oncall ingest fails, the webhook is woken
 as a fallback and the run still fails so the failure notice reaches dev@.
 See [builtin-mailboxes-webhooks.md](builtin-mailboxes-webhooks.md) for the
 storage keys and token provisioning.
