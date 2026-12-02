@@ -30,7 +30,7 @@ env:
 
 jobs:
   inspect:
-    runs-on: [self-hosted, contabo]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_MODE == 'contabo' && '["self-hosted","contabo"]' || '["ubuntu-24.04"]') }}
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v7

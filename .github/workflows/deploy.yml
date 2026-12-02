@@ -30,7 +30,7 @@ jobs:
 
   test:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, contabo]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_MODE == 'contabo' && '["self-hosted","contabo"]' || '["ubuntu-24.04"]') }}
     steps:
       - uses: actions/checkout@v6
       # RUNNER_TEMP is emptied after every job; /tmp persists on the
@@ -77,7 +77,7 @@ jobs:
   # gate stays the full `make test` above, which includes every lane.
   plugin-lanes:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, contabo]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_MODE == 'contabo' && '["self-hosted","contabo"]' || '["ubuntu-24.04"]') }}
     strategy:
       matrix:
         plugin: [slack, telegram, dropbox, aws, zoom, google, dataops, cmp, llm, typefully, hub]
@@ -89,7 +89,7 @@ jobs:
   deploy:
     if: github.event_name != 'pull_request'
     needs: test
-    runs-on: [self-hosted, contabo]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_MODE == 'contabo' && '["self-hosted","contabo"]' || '["ubuntu-24.04"]') }}
     permissions:
       contents: read
       id-token: write
