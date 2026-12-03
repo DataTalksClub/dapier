@@ -1573,3 +1573,78 @@ def test_runs_export_route_returns_csv(monkeypatch):
     assert body["count"] == 1
     assert body["filename"].startswith("dapier-runs-")
     assert "wf-1:evt-1" in body["csv"]
+
+# Dedicated Zoom meeting grants never issue an account-wide Zoom token.
+def test_zoom_meetings_broker_limits_operations_and_fields(monkeypatch):
+    from src.dapier.engine.actions import base
+
+    scopes = ["meeting:write:meeting", "meeting:update:meeting", "meeting:delete:meeting"]
+    connection = {**CONNECTION, "connection_id": "zoom-api", "provider": "zoom",
+                  "status": "connected", "kind": "api", "account_title": "Test host",
+                  "granted_scopes": scopes}
+    grant = {
+        "connection_id": "zoom-api", "subject": "token:scheduler",
+        "grantee": "token:scheduler#personal-scheduler", "agent": "personal-scheduler",
+        "operations": ["zoom_meetings", "connect"],
+    }
+    tables = configure(monkeypatch, connections={"zoom-api": connection},
+                       grants={("zoom-api", grant["grantee"]): grant})
+    secret = _issue_token(tables, token_id="scheduler", agent="personal-scheduler")
+    monkeypatch.setattr(tokens, "get_access_token",
+                        lambda connection, **kwargs: ("provider-access-private", {}))
+    calls = []
+
+    def transport(method, url, *, headers, body, timeout):
+        calls.append((method, url, json.loads(body) if body else None))
+        assert headers["authorization"] == "Bearer provider-access-private"
+        if method == "POST":
+            return 201, json.dumps({"id": 1234, "join_url": "https://zoom.us/j/1234",
+                                    "start_url": "private-host-url", "password": "private"}).encode()
+        if method == "DELETE":
+            return 404, b"{}"
+        return 204, b""
+
+    monkeypatch.setattr(base, "_default_transport", transport)
+
+    def invoke(operation, **fields):
+        return agent_api.route(
+            event({"agent": "personal-scheduler", **fields}, token=secret),
+            "POST", f"/api/agent/connections/zoom-api/zoom-meetings/{operation}",
+        )
+
+    ready = invoke("status")
+    assert json.loads(ready["body"]) == {
+        "account": "Test host", "health": "ok", "missing_scopes": [],
+    }
+    raw = agent_api.route(
+        event({"agent": "personal-scheduler", "connection_id": "zoom-api"}, token=secret),
+        "POST", "/api/agent/token",
+    )
+    assert raw["statusCode"] == 403
+    assert invoke("status", agent="another-agent")["statusCode"] == 403
+
+    start_time = "2026-12-10T09:00:00Z"
+    result = invoke("create", start_time=start_time, duration=30, topic="Literal {topic}")
+    assert json.loads(result["body"]) == {
+        "meeting": {"id": "1234", "join_url": "https://zoom.us/j/1234"},
+    }
+    assert calls[-1] == ("POST", "https://api.zoom.us/v2/users/me/meetings", {
+        "type": 2, "start_time": start_time, "duration": 30, "timezone": "UTC",
+        "topic": "Literal {topic}",
+        "settings": {"join_before_host": True, "approval_type": 2, "waiting_room": False},
+    })
+    updated = invoke("update", start_time=start_time, duration=45, meeting_id="9876")
+    assert json.loads(updated["body"])["updated"] is True
+    assert calls[-1][0:2] == ("PATCH", "https://api.zoom.us/v2/meetings/9876")
+    deleted = invoke("delete", meeting_id="9876")
+    assert json.loads(deleted["body"]) == {"deleted": False}
+    assert calls[-1] == (
+        "DELETE", "https://api.zoom.us/v2/meetings/9876?schedule_for_reminder=false&cancel_meeting_reminder=false",
+        None,
+    )
+
+    connection["granted_scopes"] = scopes[:2]
+    missing = invoke("status")
+    assert json.loads(missing["body"])["missing_scopes"] == ["meeting:delete:meeting"]
+    assert invoke("create", start_time=start_time, duration=30, topic="Test")["statusCode"] == 409
+    assert len(calls) == 3

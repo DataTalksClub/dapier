@@ -9,6 +9,7 @@ from datetime import datetime
 
 from src.dapier.engine.actions import base
 from src.dapier.engine.actions.templating import render
+from src.dapier.connectors.registry import ProviderActionError
 
 API_URL = "https://api.zoom.us/v2"
 MATCH_MODES = ("contains", "exact")
@@ -62,7 +63,8 @@ def _raise_zoom_error(what, status, data):
     detail = str(data.get("message") or "")[:200]
     code = data.get("code")
     code_label = f" (Zoom code {code})" if code is not None else ""
-    raise RuntimeError(f"{what} returned HTTP {status}{code_label}{': ' + detail if detail else ''}")
+    raise ProviderActionError(
+        f"{what} returned HTTP {status}{code_label}{': ' + detail if detail else ''}", status)
 
 
 def _meeting_view(meeting):

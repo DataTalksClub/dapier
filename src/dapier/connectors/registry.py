@@ -31,6 +31,14 @@ class ActionError(ValueError):
     """An action chain does not match the registered action specs."""
 
 
+class ProviderActionError(RuntimeError):
+    """A provider rejected an action with an HTTP status."""
+
+    def __init__(self, message, status):
+        super().__init__(message)
+        self.status = status
+
+
 @dataclass(frozen=True)
 class Action:
     """One connector action: how to run it, what it requires, how it renders.

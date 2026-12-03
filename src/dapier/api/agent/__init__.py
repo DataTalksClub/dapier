@@ -9,7 +9,7 @@ shared request plumbing late-binds through it too (see common._LateBinding).
 import re
 from urllib.parse import unquote
 
-from . import access, common, connections, designer, device, ops, triggers, typefully, slack, gmail, gdrive, calendar, gdocs, gsc, google_ads
+from . import access, common, connections, designer, device, ops, triggers, typefully, slack, gmail, gdrive, calendar, gdocs, gsc, google_ads, zoom_meetings
 
 # A workflow ref: the managed file name, or a bare id — hook-backed
 # workflows (webhook/telegram/... triggers) have no file and are addressed
@@ -108,6 +108,10 @@ def _route(event, method, path):
     connect_match = re.fullmatch(r"/api/agent/connections/([a-z0-9_-]+)/connect", path)
     if connect_match and method == "POST":
         return start_connect(event, connect_match.group(1))
+    zoom_match = re.fullmatch(
+        r"/api/agent/connections/([a-z0-9_-]+)/zoom-meetings/(status|create|update|delete)", path)
+    if zoom_match and method == "POST":
+        return zoom_meetings.route(event, *zoom_match.groups())
     discover_match = re.fullmatch(r"/api/agent/connections/([a-z0-9_-]+)/discover", path)
     if discover_match and method == "GET":
         return connections_discover_api(event, discover_match.group(1))

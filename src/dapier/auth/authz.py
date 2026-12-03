@@ -22,10 +22,12 @@ import time
 from datetime import datetime, timezone
 
 AGENT_RE = re.compile(r"[a-z0-9][a-z0-9_-]{1,62}")
-OPERATIONS = ("use", "connect", "admin")
+ZOOM_MEETINGS = "zoom_meetings"
+OPERATIONS = ("use", "connect", ZOOM_MEETINGS, "admin")
 
 # "admin" implies every operation.
-_IMPLIED = {"admin": set(OPERATIONS), "connect": {"connect"}, "use": {"use"}}
+_IMPLIED = {operation: {operation} for operation in OPERATIONS}
+_IMPLIED["admin"] = set(OPERATIONS)
 
 
 def _split_env(name):

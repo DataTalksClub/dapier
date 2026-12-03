@@ -143,9 +143,13 @@ def run_zoom_delete_meeting(action, event, *, transport=None, steps=None):
         raise ValueError("zoom_delete_meeting requires meeting_id")
     path = f"/meetings/{urllib.parse.quote(meeting_id, safe='')}"
     occurrence_id = _rendered(action, "occurrence_id", event, steps)
+    params = {}
     if occurrence_id:
-        path += "?" + urllib.parse.urlencode(
-            {"occurrence_id": occurrence_id})
+        params["occurrence_id"] = occurrence_id
+    if action.get("send_notifications") is False:
+        params.update(schedule_for_reminder="false", cancel_meeting_reminder="false")
+    if params:
+        path += "?" + urllib.parse.urlencode(params)
     status, data = _request_json("DELETE", access_token, path, transport=transport)
     if status >= 300:
         _raise_zoom_error("zoom delete meeting", status, data)
