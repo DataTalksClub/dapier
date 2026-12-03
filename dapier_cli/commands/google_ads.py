@@ -3,6 +3,7 @@
 import csv
 import json
 import sys
+import time
 from urllib.parse import urlencode
 
 from .. import api
@@ -84,6 +85,8 @@ def google_ads_keywords(api_url, operation, body, output=None, debug=False):
                 raise api.ApiError("Google Ads returned a repeated keyword ideas page token")
             seen_tokens.add(next_page_token)
             page_body = dict(body, page_token=next_page_token)
+            # Keyword Planner allows one request per second for each customer.
+            time.sleep(1)
             data = api.call(api_url, "POST", path, body=page_body, debug=debug)
             rows.extend(data.get("results") or [])
             next_page_token = data.get("nextPageToken")

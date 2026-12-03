@@ -5,14 +5,12 @@ import json
 import pytest
 
 from tests.test_console_boot import _chromium, console_server
-import tests.test_console_boot as console_boot
 
 
-def test_keyword_planner_from_paged_connections(monkeypatch):
+def test_keyword_planner_from_paged_connections():
     pytest.importorskip("playwright.sync_api")
     from playwright.sync_api import expect, sync_playwright
 
-    original_payload = console_boot._api_payload
     connection = {
         "connection_id": "ads-alexey",
         "provider": "google",
@@ -21,12 +19,6 @@ def test_keyword_planner_from_paged_connections(monkeypatch):
         "scopes": ["https://www.googleapis.com/auth/adwords"],
     }
 
-    def payload(path):
-        if path == "/api/admin/connections":
-            return {"connections": [connection]}
-        return original_payload(path)
-
-    monkeypatch.setattr(console_boot, "_api_payload", payload)
     ideas = {
         "results": [{"text": "data pipeline", "keywordIdeaMetrics": {"avgMonthlySearches": "420"}}],
         "nextPageToken": "next-page",
@@ -36,10 +28,14 @@ def test_keyword_planner_from_paged_connections(monkeypatch):
         browser = _chromium(playwright)
         try:
             page = browser.new_page()
+            page.route("**/api/admin/connections?**",
+                       lambda route: route.fulfill(json={"connections": [connection]}))
             page.route("**/api/admin/google-ads/customers?**",
                        lambda route: route.fulfill(json={"resourceNames": ["customers/1234567890"]}))
             page.route("**/api/admin/google-ads/ideas", lambda route: route.fulfill(json=ideas))
-            page.goto(origin + "/connections")
+            with page.expect_response("**/api/admin/connections?**") as register:
+                page.goto(origin + "/connections")
+            assert register.value.json() == {"connections": [connection]}
             panel = page.locator('.service-panel[data-service="google-ads"]')
             panel.get_by_role("button", name="Manage").click()
             page.get_by_role("button", name="Google tools").click()
