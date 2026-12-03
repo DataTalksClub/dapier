@@ -32,3 +32,4 @@ from .gmail import *
 from .gdrive import *
 from .calendar import *
 from .gsc import *
+from .google_ads import *

@@ -55,6 +55,13 @@ const CONNECT_SERVICES = {
     connectionId: 'google-gsc',
     scopes: ['https://www.googleapis.com/auth/webmasters.readonly', 'https://www.googleapis.com/auth/userinfo.email'],
   },
+  'google-ads': {
+    label: 'Google Ads Keyword Planner',
+    blurb: 'Find keyword ideas and read Google search volume estimates.',
+    provider: 'google',
+    connectionId: 'google-ads',
+    scopes: ['https://www.googleapis.com/auth/adwords', 'https://www.googleapis.com/auth/userinfo.email'],
+  },
   youtube: {
     label: 'YouTube',
     blurb: 'Published-video triggers for your channel.',
@@ -116,13 +123,14 @@ const SERVICE_MARKERS = {
   docs: ['/auth/documents'],
   sheets: ['/auth/spreadsheets'],
   gsc: ['/auth/webmasters'],
+  'google-ads': ['/auth/adwords'],
   youtube: ['/auth/youtube', 'youtube.force-ssl', 'yt-analytics'],
 };
 
 /* Register groups follow the catalog; the Zoom webhook service's group is
    zoom-webhooks, so it sits right after Zoom API. */
 const SERVICE_ORDER = Object.keys(CONNECT_SERVICES).map((id) => (id === 'zoom' ? 'zoom-webhooks' : id));
-const GOOGLE_FAMILY = new Set(['gmail', 'calendar', 'drive', 'docs', 'sheets', 'gsc']);
+const GOOGLE_FAMILY = new Set(['gmail', 'calendar', 'drive', 'docs', 'sheets', 'gsc', 'google-ads']);
 
 /* Plugin services (DataOps) name themselves through the API's services
    list; their raw id is never the heading. */
@@ -191,6 +199,7 @@ const SERVICE_HELP = {
   docs: 'Read and edit the Google Docs this account can access.',
   sheets: 'Read and write the spreadsheets this account can access, including row triggers.',
   gsc: 'Read search analytics, sitemaps, and URL inspection results in Google Search Console.',
+  'google-ads': 'Discover keyword ideas and read historical demand estimates by location and language.',
   youtube: 'Start workflows when the channel publishes a video, and read channel data within the permissions granted.',
   dropbox: "Watch folders, read files, and upload under the connection's root path.",
   slack: 'Agent access to a Slack workspace through OAuth user scopes (DM export, search); a legacy bot or user token can still be pasted from Manage. Workflow Slack actions can also use the shared Slack Service credential.',
@@ -771,8 +780,8 @@ function scopesFromEditing(text, provider) {
    and where it is used (summary), the everyday actions, provider setup,
    rarely-touched settings behind Advanced, and destructive actions last.
    Save stays disabled until something editable changes. */
-export function openEditConnection(connectionId) {
-  const connection = ((state.data || {}).connections || []).find((item) => item.connection_id === connectionId);
+export function openEditConnection(connectionId, serviceId = '') {
+  const connection = allKnownConnections().find((item) => item.connection_id === connectionId);
   if (!connection) return;
   const provider = connection.provider;
   const tokenProvider = pastesToken(connection);
@@ -780,6 +789,7 @@ export function openEditConnection(connectionId) {
   const form = $('#edit-connection-form');
   form.reset();
   form.dataset.connectionId = connection.connection_id;
+  form.dataset.service = serviceId;
   form.dataset.provider = provider;
   form.dataset.kind = provider === 'zoom' ? (zoomWebhook ? 'webhook' : 'api') : '';
   form.dataset.pastesToken = tokenProvider ? '1' : '';
@@ -937,7 +947,8 @@ function renderConnectionsNow(connections) {
       <ul class="service-accounts">${rows}</ul>
     </section>`;
   }).join('');
-  $$('.connection-edit').forEach((button) => button.addEventListener('click', () => openEditConnection(button.dataset.connection)));
+  $$('.connection-edit').forEach((button) => button.addEventListener('click', () =>
+    openEditConnection(button.dataset.connection, button.closest('.service-panel')?.dataset.service)));
   $$('.connection-test').forEach((button) => button.addEventListener('click', () => {
     openEditConnection(button.dataset.connection);
     $('#edit-connection-test').click();
@@ -1326,11 +1337,11 @@ $('#discover-run').addEventListener('click', async (event) => {
 });
 
 $('#edit-connection-google-tools').addEventListener('click', () => {
-  const connectionId = $('#edit-connection-form').dataset.connectionId;
-  const connection = ((state.data || {}).connections || []).find((item) => item.connection_id === connectionId);
+  const { connectionId, service } = $('#edit-connection-form').dataset;
+  const connection = allKnownConnections().find((item) => item.connection_id === connectionId);
   if (!connection) return;
   $('#edit-connection-dialog').close();
-  openGoogleTools(connection);
+  openGoogleTools(connection, service);
 });
 
 $('#edit-connection-discover').addEventListener('click', (event) => {

@@ -210,3 +210,35 @@ uv run dapier gsc inspect https://datatalks.club/ --account alexey.s.grigoriev@g
 ```
 
 Read-only only: no site add/delete and no sitemap submit/delete.
+
+## Google Ads Keyword Planner
+
+Use Keyword Planner to estimate Google search demand for a niche or compare
+a shortlist of phrases by location and language. Search Console impressions
+and clicks measure the performance of your verified properties.
+
+```bash
+uv run dapier google-ads accounts
+uv run dapier google-ads customers --account google-ads
+uv run dapier google-ads ideas --account google-ads --customer-id 1234567890 \
+  --keyword "data engineering course" --geo-target-id 2276 --language 1000 \
+  --csv > ideas.csv
+uv run dapier google-ads metrics --account google-ads --customer-id 1234567890 \
+  --keyword "data engineering bootcamp" --keyword "data engineering course" \
+  --geo-target-id 2276 --language 1000 --json > volumes.json
+```
+
+Replace the example customer ID with one returned by `customers`, or supply
+an accessible client customer and its manager through `--login-customer-id`.
+The targeting example is Germany (2276) and English (1000). The default
+network is Google Search. `ideas` accepts a URL, seed phrases, or both. Its
+JSON output includes any `nextPageToken` for `--page-token`. CSV follows idea
+pages and includes monthly history and grouped close variants. Google reports
+approximate volume, and some phrases have unavailable metrics.
+
+The connection uses Google OAuth with the `adwords` scope. The OAuth Cloud
+project must have the Google Ads API enabled and Basic or Standard access
+permitted for keyword research. Use a dedicated connection for this scope.
+The Dapier connector only lists accessible customer IDs and reads keyword
+data. It does not create campaigns, change ads or use a paid keyword provider.
+The connection register also exposes these operations in Google Tools.

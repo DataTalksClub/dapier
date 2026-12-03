@@ -87,7 +87,7 @@ export function providerMark(provider) {
 
 /* Google products share the Google mark; YouTube and the rest keep theirs.
    Service headers carry the mark — account rows do not. */
-const GOOGLE_SERVICE_IDS = new Set(['gmail', 'calendar', 'drive', 'docs', 'sheets', 'google']);
+const GOOGLE_SERVICE_IDS = new Set(['gmail', 'calendar', 'drive', 'docs', 'sheets', 'gsc', 'google-ads', 'google']);
 
 export function serviceMark(serviceId) {
   if (GOOGLE_SERVICE_IDS.has(serviceId)) return providerMark('google');
