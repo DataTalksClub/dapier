@@ -177,3 +177,30 @@ def test_zoom_error_retry_before_connection_list_loads():
             assert len(page.context.pages) == 1
         finally:
             browser.close()
+
+
+def test_zoom_missing_permissions_keep_the_account_visible_on_mobile():
+    pytest.importorskip("playwright.sync_api")
+    from playwright.sync_api import expect, sync_playwright
+    from tests.test_console_boot import _chromium, console_server
+
+    connection = public_view({
+        **ZOOM_API, "status": "connected", "account_title": "Example Host",
+        "scopes": ["user:read:user", "meeting:write:meeting"],
+        "granted_scopes": ["user:read:user"],
+    })
+    with console_server() as origin, sync_playwright() as playwright:
+        browser = _chromium(playwright)
+        try:
+            page = browser.new_page(viewport={"width": 360, "height": 800})
+            page.route("**/api/admin/connections?**", lambda route: route.fulfill(json={"connections": [connection]}))
+            page.goto(origin + "/connections")
+            panel = page.locator('.service-panel[data-service="zoom-api"]')
+            name = panel.get_by_role("button", name="Example Host")
+            expect(name).to_be_visible()
+            expect(panel).to_contain_text("Missing permissions: meeting:write:meeting")
+            expect(panel.get_by_role("link", name="Reconnect Zoom")).to_be_visible()
+            assert name.bounding_box()["width"] > 0
+            assert panel.evaluate("(element) => element.scrollWidth <= element.clientWidth")
+        finally:
+            browser.close()

@@ -348,6 +348,13 @@ tr.register-empty strong { color: var(--dk-text-primary); font-weight: var(--dk-
 .service-account-identity .connection-name { flex: 0 1 auto; }
 .connection-name:hover { color: var(--dk-accent-default); text-decoration: underline; text-underline-offset: 3px; }
 .service-account-status .status { font-size: var(--dk-text-sm); }
+.service-panel[data-service="zoom-api"] .service-account-status { min-width: 0; }
+.service-panel[data-service="zoom-api"] .service-account-status .status {
+  max-width: 100%;
+  align-items: flex-start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .service-account-actions { justify-content: flex-end; gap: var(--dk-gap-control); }
 /* Keep status and every action on the name line on desktop. The action
    track fits Test / Manage and grows for unfinished setup controls; phone
@@ -377,6 +384,9 @@ tr.register-empty strong { color: var(--dk-text-primary); font-weight: var(--dk-
 @media (max-width: 560px) {
   /* A fixed status column keeps statuses on one left edge on phone too. */
   .service-account { grid-template-columns: minmax(0, 1fr) 7.5rem; }
+  .service-panel[data-service="zoom-api"] .service-account {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  }
   .service-account-main { grid-column: 1; grid-row: 1; }
   /* Status sits on the name line (the name carries a 44px hit area). */
   .service-account-status { grid-column: 2; grid-row: 1; padding-top: calc((var(--dk-size-touch) - 1lh) / 2); }
