@@ -498,9 +498,10 @@ export function showOAuthResult(code, connectionId) {
   const [title, message] = OAUTH_RESULTS[code] || ['Setup could not finish', 'Return to Connections and try setup again.'];
   $('#oauth-result-title').textContent = title;
   $('#oauth-result-message').textContent = message;
-  const known = Boolean(findConnection(connectionId));
-  $('#oauth-retry').hidden = !known || ['client_configuration', 'missing_connection', 'consent_unavailable'].includes(code);
-  $('#oauth-retry').dataset.connection = known ? connectionId : '';
+  const validId = typeof connectionId === 'string' && /^[a-z0-9_-]+$/.test(connectionId);
+  const canRetry = validId && !['client_configuration', 'missing_connection', 'consent_unavailable'].includes(code);
+  $('#oauth-retry').hidden = !canRetry;
+  $('#oauth-retry').dataset.connection = canRetry ? connectionId : '';
   $('#oauth-credentials').hidden = code !== 'client_configuration';
   banner.hidden = false;
 }
@@ -519,8 +520,8 @@ $('#oauth-retry').addEventListener('click', (event) => {
   const connectionId = event.currentTarget.dataset.connection;
   if (!connectionId) return;
   const connection = findConnection(connectionId);
-  if (connection && usesZoomOAuth(connection)) {
-    notice('Opening Zoom authorization…');
+  if (!connection || usesZoomOAuth(connection)) {
+    notice(connection ? 'Opening Zoom authorization…' : 'Opening authorization…');
     window.location.assign(oauthStartHref(connectionId, true));
   } else {
     openOAuthWindow(oauthStartHref(connectionId, false), connectionId);

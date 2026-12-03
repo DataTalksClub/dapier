@@ -8,6 +8,7 @@ render the OAuth start link, so Finish setup went nowhere useful.
 import json
 from pathlib import Path
 
+import pytest
 from py_mini_racer import MiniRacer
 
 from src.dapier.api.admin import dispatch
@@ -155,3 +156,24 @@ def test_expired_console_session_signs_in_then_resumes_same_connection(monkeypat
     assert response["headers"]["location"] == (
         "/auth/login?next=%2Fapi%2Fadmin%2Foauth%2Fzoom-api%2Fstart%3Freturn%3Dconnections")
     assert dispatch._pre_routes({}, "GET", start)["statusCode"] == 401
+
+
+def test_zoom_error_retry_before_connection_list_loads():
+    pytest.importorskip("playwright.sync_api")
+    from playwright.sync_api import expect, sync_playwright
+    from tests.test_console_boot import _chromium, console_server
+
+    with console_server() as origin, sync_playwright() as playwright:
+        browser = _chromium(playwright)
+        try:
+            page = browser.new_page()
+            page.add_init_script("window.open = () => { throw Error('Popup unavailable'); };")
+            page.route("**/api/admin/oauth/zoom-api/start?return=connections", lambda route: route.fulfill(
+                content_type="text/html", body="<h1>Zoom consent fixture</h1>"))
+            page.goto(origin + "/connections?oauth=invalid_permissions&connection=zoom-api")
+            expect(page.locator("#oauth-result")).to_contain_text("Requested permissions could not be loaded")
+            page.get_by_role("button", name="Retry setup").click()
+            expect(page.get_by_role("heading", name="Zoom consent fixture")).to_be_visible()
+            assert len(page.context.pages) == 1
+        finally:
+            browser.close()

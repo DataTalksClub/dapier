@@ -271,12 +271,12 @@ window.addEventListener('DOMContentLoaded', async () => {
   }
   if (initialView === 'costs') renderCosts();
   if (initialView === 'audit') refreshAudit();
-  /* The deep-link header sync above ran before the overview data arrived;
-     now the workflow name can be filled in. */
-  await initialRefresh;
   const oauth = new URLSearchParams(window.location.search);
   if (initialView === 'connections' && oauth.has('oauth')) {
     showOAuthResult(oauth.get('oauth'), oauth.get('connection'));
   }
+  /* The deep-link header sync above ran before the overview data arrived;
+     now the workflow name can be filled in. */
+  await initialRefresh;
   if (initialView === 'designer') await designerFromLocation();
 });
