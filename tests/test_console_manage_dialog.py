@@ -123,6 +123,8 @@ def _manage(connection):
             function scopesForEditing(c) {{ return (c.scopes || []).join(' '); }}
         ''')
         js.eval(JS[JS.index('const CONNECT_SERVICES'):JS.index('/* Server-paged accounts register')])
+        js.eval("const connectionsPage = {connections: null};")
+        js.eval(JS[JS.index("function allKnownConnections("):JS.index("/* New connections must")])
         js.eval(JS[JS.index('export function openEditConnection('):JS.index('/* Save wakes up')]
                 .replace('export function', 'function'))
         js.eval(f'openEditConnection({json.dumps(connection["connection_id"])})')

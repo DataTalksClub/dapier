@@ -10,7 +10,7 @@ JS = (Path(__file__).resolve().parents[1] / "src" / "web" / "js" / "views" / "co
 def _help_ids():
     block = re.search(r"const SERVICE_HELP = \{(.*?)\n\};", JS, re.S)
     assert block, "SERVICE_HELP is missing"
-    return set(re.findall(r"^\s+([a-z]+):", block.group(1), re.M))
+    return set(re.findall(r"^\s+['\"]?([a-z][a-z-]*)['\"]?:", block.group(1), re.M))
 
 
 def test_every_catalog_service_has_help_text():

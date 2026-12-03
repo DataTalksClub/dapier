@@ -546,6 +546,11 @@ function allKnownConnections() {
   return (state.data || {}).connections || [];
 }
 
+function findConnection(connectionId) {
+  const matches = (item) => item.connection_id === connectionId;
+  return allKnownConnections().find(matches) || state.data?.connections?.find(matches);
+}
+
 /* New connections must not clobber existing records, so derive the first
    free "<base>", "<base>-2", … ID. */
 function nextConnectionId(base) {
@@ -781,7 +786,7 @@ function scopesFromEditing(text, provider) {
    rarely-touched settings behind Advanced, and destructive actions last.
    Save stays disabled until something editable changes. */
 export function openEditConnection(connectionId, serviceId = '') {
-  const connection = allKnownConnections().find((item) => item.connection_id === connectionId);
+  const connection = findConnection(connectionId);
   if (!connection) return;
   const provider = connection.provider;
   const tokenProvider = pastesToken(connection);
@@ -789,7 +794,8 @@ export function openEditConnection(connectionId, serviceId = '') {
   const form = $('#edit-connection-form');
   form.reset();
   form.dataset.connectionId = connection.connection_id;
-  form.dataset.service = serviceId;
+  if (serviceId) form.dataset.service = serviceId;
+  else delete form.dataset.service;
   form.dataset.provider = provider;
   form.dataset.kind = provider === 'zoom' ? (zoomWebhook ? 'webhook' : 'api') : '';
   form.dataset.pastesToken = tokenProvider ? '1' : '';
@@ -1338,7 +1344,7 @@ $('#discover-run').addEventListener('click', async (event) => {
 
 $('#edit-connection-google-tools').addEventListener('click', () => {
   const { connectionId, service } = $('#edit-connection-form').dataset;
-  const connection = allKnownConnections().find((item) => item.connection_id === connectionId);
+  const connection = findConnection(connectionId);
   if (!connection) return;
   $('#edit-connection-dialog').close();
   openGoogleTools(connection, service);
