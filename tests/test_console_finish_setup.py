@@ -70,7 +70,9 @@ def test_oauth_connections_still_finish_or_reconnect_through_consent():
         # The console renders the API's public view, which always says
         # whether the connection goes through OAuth consent.
         markup = _row(public_view(connection))
-        assert "connection-oauth" in markup and label in markup
+        variant = "primary" if connection["provider"] == "zoom" else "secondary"
+        assert f'class="dk-button dk-button--{variant} dk-button--sm connection-oauth"' in markup
+        assert label in markup
         assert f"/api/admin/oauth/{connection['connection_id']}/start" in markup
         assert "connection-finish" not in markup
 

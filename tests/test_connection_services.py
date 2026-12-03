@@ -189,8 +189,6 @@ def test_console_groups_rows_by_service():
     assert "connection-remove" in JS
     assert "provider-group-row" not in JS
     assert "CONNECT_PROVIDERS" not in JS
-    assert "dk-button--secondary dk-button--sm connection-oauth" in JS
-    assert "dk-button--primary connection-oauth" not in JS
     assert "Get token" not in JS
     assert "provider-token-button" not in JS
     assert "pull-trigger-sample" not in JS
