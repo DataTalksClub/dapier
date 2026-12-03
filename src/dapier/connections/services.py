@@ -85,6 +85,17 @@ CATALOG = (
         ),
     },
     {
+        "id": "google-ads",
+        "label": "Google Ads Keyword Planner",
+        "provider": "google",
+        "connection_id": "google-ads",
+        "markers": ("/auth/adwords",),
+        "default_scopes": (
+            "https://www.googleapis.com/auth/adwords",
+            USERINFO_EMAIL,
+        ),
+    },
+    {
         "id": "youtube",
         "label": "YouTube",
         "provider": "youtube",

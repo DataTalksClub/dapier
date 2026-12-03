@@ -1,4 +1,4 @@
-/* Console client for the same Google handlers used by dapier gmail/gdrive/calendar. */
+/* Console client for the shared Google operator APIs. */
 import { api } from '../api.js';
 import { escapeHtml } from '../format.js';
 
@@ -55,6 +55,25 @@ const OPERATIONS = {
     ['List sitemaps', 'GET', 'sitemaps', {site_url: 'sc-domain:datatalks.club'}],
     ['Inspect URL', 'POST', 'inspect', {site_url: 'sc-domain:datatalks.club', inspection_url: ''}],
   ],
+  'google-ads': [
+    ['List accessible customer IDs', 'GET', 'customers', {}],
+    ['Generate keyword ideas', 'POST', 'ideas', {customer_id: '', keywords: ['data engineering course'], page_size: 100}],
+    ['Read historical keyword metrics', 'POST', 'metrics', {customer_id: '', keywords: ['data engineering course']}],
+  ],
+};
+
+const SERVICE_LABELS = {
+  gmail: 'Gmail',
+  gdrive: 'Drive',
+  gdocs: 'Docs',
+  calendar: 'Calendar',
+  gsc: 'Search Console',
+  'google-ads': 'Google Ads Keyword Planner',
+};
+
+const SERVICE_HINTS = {
+  calendar: 'Calendar notifications default to none. Set send_updates to notify guests.',
+  'google-ads': 'Use List accessible customer IDs to find your Ads account. Set language and geo_target_ids to Google criterion IDs to narrow estimates. To fetch more ideas, pass nextPageToken from the result as page_token.',
 };
 
 function bytes64(bytes) {
@@ -63,7 +82,7 @@ function bytes64(bytes) {
   return btoa(text);
 }
 
-export function openGoogleTools(connection) {
+export function openGoogleTools(connection, serviceId) {
   document.getElementById('google-tools-dialog')?.remove();
   const dialog = document.createElement('dialog');
   dialog.id = 'google-tools-dialog';
@@ -72,12 +91,13 @@ export function openGoogleTools(connection) {
   dialog.innerHTML = `<div class="dialog-head dk-dialog__head"><h2 id="google-tools-title">Google tools</h2></div>
     <div class="dialog-body dk-dialog__body">
       <p>${escapeHtml(connection.verified_account_id || connection.connection_id)}</p>
-      <label>Service<select name="service"><option value="gmail">Gmail</option><option value="gdrive">Drive</option><option value="calendar">Calendar</option><option value="gdocs">Docs</option></select></label>
+      <label>Service<select name="service">${Object.entries(SERVICE_LABELS).map(([id, label]) =>
+        `<option value="${id}">${label}</option>`).join('')}</select></label>
       <label>Operation<select name="operation"></select></label>
       <div data-ids></div>
       <label>Parameters (JSON)<textarea name="parameters" rows="9" spellcheck="false"></textarea></label>
       <label data-files>Files<input name="files" type="file" multiple></label>
-      <p class="sub">Use Preview to review parameters. Apply runs the selected operation on this account. Calendar notifications default to none; choose send_updates explicitly. List responses include next_page_token; pass it as page_token to continue.</p>
+      <p class="sub" data-hint></p>
       <p class="form-error" role="alert"></p><pre data-result></pre>
     </div>
     <div class="dialog-actions dk-dialog__foot"><button class="dk-button dk-button--secondary" data-close>Close</button><button class="dk-button dk-button--secondary" data-preview>Preview</button><button class="dk-button dk-button--primary" data-run>Fetch</button></div>`;
@@ -89,6 +109,8 @@ export function openGoogleTools(connection) {
   const result = find('[data-result]');
   const error = find('[role=alert]');
   const run = find('[data-run]');
+  const toolService = serviceId === 'drive' ? 'gdrive' : serviceId === 'docs' ? 'gdocs' : serviceId;
+  if (Object.hasOwn(OPERATIONS, toolService)) service.value = toolService;
   const selected = () => OPERATIONS[service.value][Number(operation.value)];
   function chooseOperation() {
     const [, method, path, example] = selected();
@@ -98,12 +120,14 @@ export function openGoogleTools(connection) {
     find('[name=files]').value = '';
     find('[data-files]').hidden = !(service.value === 'gmail' && ['send', 'reply', 'drafts', 'drafts/{draft_id}'].includes(path) && method !== 'GET')
       && !(service.value === 'gdrive' && ['POST', 'PATCH'].includes(method) && ['files', 'files/{file_id}'].includes(path));
-    run.textContent = method === 'GET' || path === 'freebusy' ? 'Fetch' : 'Apply';
+    run.textContent = method === 'GET' || path === 'freebusy' || ['gsc', 'google-ads'].includes(service.value) ? 'Fetch' : 'Apply';
     result.textContent = '';
     error.textContent = '';
   }
   function chooseService() {
     operation.innerHTML = OPERATIONS[service.value].map(([label], i) => `<option value="${i}">${escapeHtml(label)}</option>`).join('');
+    find('[data-hint]').textContent = SERVICE_HINTS[service.value]
+      || 'List responses may include next_page_token. Pass it as page_token to continue.';
     chooseOperation();
   }
   async function request() {
@@ -135,6 +159,7 @@ export function openGoogleTools(connection) {
   async function execute(preview) {
     error.textContent = '';
     try {
+      const currentService = service.value;
       const req = await request();
       if (preview) {
         const {content_b64, attachments, ...fields} = req.body || {};
@@ -155,6 +180,21 @@ export function openGoogleTools(connection) {
         link.textContent = 'Download file';
         result.replaceChildren(link);
         link.addEventListener('click', () => setTimeout(() => URL.revokeObjectURL(url), 1000), {once: true});
+      } else if (currentService === 'google-ads') {
+        const content = JSON.stringify(data, null, 2);
+        const download = document.createElement('button');
+        download.type = 'button';
+        download.className = 'dk-button dk-button--secondary dk-button--sm';
+        download.textContent = 'Download JSON';
+        download.addEventListener('click', () => {
+          const url = URL.createObjectURL(new Blob([content], {type: 'application/json'}));
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = `google-ads-${req.url.split('?')[0].split('/').pop()}.json`;
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        });
+        result.replaceChildren(download, document.createTextNode(`\n${content}`));
       } else result.textContent = JSON.stringify(data, null, 2);
     } catch (exc) { error.textContent = exc.message; }
     finally { run.disabled = false; }

@@ -162,7 +162,7 @@ def test_public_view_includes_services():
 
 def test_console_catalog_matches_python():
     for spec in CATALOG:
-        assert f"{spec['id']}:" in JS
+        assert f"{spec['id']}:" in JS or f"'{spec['id']}':" in JS
         assert spec["connection_id"] in JS
         assert spec["label"] in JS
         for scope in spec.get("default_scopes") or ():
