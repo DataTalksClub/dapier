@@ -10,6 +10,7 @@ from pathlib import Path
 
 from py_mini_racer import MiniRacer
 
+from src.dapier.api.admin import dispatch
 from src.dapier.connections import oauth_flow
 from src.dapier.connections import records
 from src.dapier.connections.records import public_view
@@ -35,7 +36,7 @@ def _row(connection):
             const escapeHtml = value => String(value);
     const whenMenusClosed = (root, paint) => paint();
             const formatTimestamp = () => '';
-            const statusLine = value => value;
+            const statusLine = (value, labels = {}) => labels[value] || value;
             const state = {data: {}};
         ''')
         js.eval(JS[JS.index('const CONNECT_SERVICES'):JS.index('/* Server-paged accounts register')])
@@ -63,7 +64,7 @@ def test_zoom_webhook_finish_setup_opens_manage_not_oauth():
 
 
 def test_oauth_connections_still_finish_or_reconnect_through_consent():
-    for connection, label in ((ZOOM_API, "Finish setup"), (GOOGLE, "Finish setup"), (DROPBOX, "Reconnect"),
+    for connection, label in ((ZOOM_API, "Authorize Zoom"), (GOOGLE, "Finish setup"), (DROPBOX, "Reconnect"),
                               (SLACK, "Reconnect")):
         # The console renders the API's public view, which always says
         # whether the connection goes through OAuth consent.
@@ -81,6 +82,19 @@ def test_token_connections_get_no_consent_button():
         markup = _row(connection)
         assert "connection-oauth" not in markup
         assert "connection-finish" not in markup
+
+
+def test_zoom_row_has_one_status_and_same_tab_primary_authorize():
+    markup = _row(public_view({**ZOOM_API, "expected_account_id": "host@example.invalid"}))
+    assert "host@example.invalid" in markup
+    assert "Not authorized" in markup
+    assert "Not signed in" not in markup and "Not set up" not in markup
+    assert "connection-remove" not in markup and "has-remove" not in markup
+    assert 'class="dk-button dk-button--primary dk-button--sm connection-oauth"' in markup
+    assert 'href="/api/admin/oauth/zoom-api/start?return=connections"' in markup
+    assert 'target="_blank"' not in markup
+    assert markup.index("Authorize Zoom") < markup.index(">Manage</button>")
+    assert 'target="_blank"' in _row(public_view(GOOGLE))
 
 
 def test_finish_setup_click_focuses_the_zoom_callback_url():
@@ -113,3 +127,31 @@ def test_oauth_start_rejects_zoom_webhook(monkeypatch):
     assert response["statusCode"] == 400
     assert "validates the connection's callback URL" in response["body"]
     assert records.uses_oauth_consent(ZOOM_API)
+
+
+def test_zoom_console_start_reports_client_configuration_on_connections(monkeypatch):
+    monkeypatch.setattr(oauth_flow, "_connection", lambda _id: ZOOM_API)
+    monkeypatch.setenv("OAUTH_CALLBACK_URL", "https://dapier.example.test/oauth/callback")
+
+    def missing_client(_provider):
+        raise oauth_flow.oauth_clients.ClientConfigError("Configure the OAuth client")
+
+    monkeypatch.setattr(oauth_flow.oauth_clients, "get", missing_client)
+    response = oauth_flow.oauth_start({"queryStringParameters": {"return": "connections"}}, "zoom-api")
+    assert response["statusCode"] == 302
+    assert response["headers"]["location"] == "/connections?oauth=client_configuration&connection=zoom-api"
+    assert not response.get("cookies")
+
+    response = oauth_flow.oauth_start({}, "zoom-api")
+    assert response["statusCode"] == 503
+    assert json.loads(response["body"]) == {"error": "Configure the OAuth client"}
+
+
+def test_expired_console_session_signs_in_then_resumes_same_connection(monkeypatch):
+    monkeypatch.setattr(dispatch.session, "authenticated", lambda _event: False)
+    start = "/api/admin/oauth/zoom-api/start"
+    response = dispatch._pre_routes({"queryStringParameters": {"return": "connections"}}, "GET", start)
+    assert response["statusCode"] == 302
+    assert response["headers"]["location"] == (
+        "/auth/login?next=%2Fapi%2Fadmin%2Foauth%2Fzoom-api%2Fstart%3Freturn%3Dconnections")
+    assert dispatch._pre_routes({}, "GET", start)["statusCode"] == 401

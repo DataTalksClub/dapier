@@ -34,15 +34,29 @@ def oauth_callback_url():
     return url
 
 
-def _callback_result(code, connection_id=None):
-    """Return a safe, actionable result to the browser that started consent."""
+def _connections_result_path(code, connection_id=None):
     query = {"oauth": code}
     if connection_id:
         query["connection"] = connection_id
+    return f"/connections?{urllib.parse.urlencode(query)}"
+
+
+def _callback_result(code, connection_id=None):
+    """Return a safe, actionable result to the browser that started consent."""
     return http._redirect(
-        f"/connections?{urllib.parse.urlencode(query)}",
+        _connections_result_path(code, connection_id),
         cookies=[f"{OAUTH_COOKIE}=; Path=/oauth/callback; Max-Age=0; HttpOnly; Secure; SameSite=Lax"],
     )
+
+
+def console_start_requested(event):
+    return (event.get("queryStringParameters") or {}).get("return") == "connections"
+
+
+def _start_error(event, connection_id, status, message, result):
+    if console_start_requested(event):
+        return http._redirect(_connections_result_path(result, connection_id))
+    return http._json_response(status, {"error": message})
 
 def _claim_oauth_state(jti):
     """Consume an OAuth state ID exactly once. Returns False on replay."""
@@ -67,27 +81,31 @@ def _claim_oauth_state(jti):
 def oauth_start(event, connection_id):
     connection = _connection(connection_id)
     if not connection:
-        return http._json_response(404, {"error": "Connection not found"})
+        return _start_error(event, connection_id, 404, "Connection not found", "missing_connection")
     if connection["provider"] in connection_model.TOKEN_PROVIDERS:
-        return http._json_response(
-            400,
-            {"error": "This provider connects with a directly provided token; "
-                      "paste a new token in the connection form instead"},
+        return _start_error(
+            event, connection_id, 400,
+            "This provider connects with a directly provided token; "
+            "paste a new token in the connection form instead", "consent_unavailable",
         )
     if connection_model.is_zoom_webhook(connection):
-        return http._json_response(400, {"error": connection_model.ZOOM_WEBHOOK_SETUP_HINT})
+        return _start_error(
+            event, connection_id, 400, connection_model.ZOOM_WEBHOOK_SETUP_HINT, "consent_unavailable",
+        )
     redirect_uri = oauth_callback_url()
     if not redirect_uri:
-        return http._json_response(503, {"error": "OAuth callback URL is not configured"})
+        return _start_error(
+            event, connection_id, 503, "OAuth callback URL is not configured", "callback_configuration",
+        )
     provider_name = connection["provider"]
     try:
         scopes = connection_grant_scopes(provider_name, connection.get("scopes"))
     except oauth_providers.ProviderError as exc:
-        return http._json_response(400, {"error": str(exc)})
+        return _start_error(event, connection_id, 400, str(exc), "invalid_permissions")
     try:
         client_id, _ = oauth_clients.get(provider_name)
     except oauth_clients.ClientConfigError as exc:
-        return http._json_response(503, {"error": str(exc)})
+        return _start_error(event, connection_id, 503, str(exc), "client_configuration")
     verifier = session._b64encode(os.urandom(48))
     challenge = session._b64encode(hashlib.sha256(verifier.encode()).digest())
     state = session._sign({

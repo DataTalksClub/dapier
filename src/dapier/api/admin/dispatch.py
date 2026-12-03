@@ -8,7 +8,7 @@ match's response or ``None`` — so the branch order and resolution style
 unchanged.
 """
 import re
-from urllib.parse import unquote
+from urllib.parse import unquote, urlencode
 
 from ... import http
 from ...auth import actors, authz, session, visibility
@@ -16,6 +16,9 @@ from ...connections import oauth_flow
 from ...connections.oauth_flow import oauth_start
 from .. import agent, overview
 from . import login, routes  # noqa: F401 (resolved via the module ref)
+
+
+OAUTH_START_ROUTE = re.compile(r"/api/admin/oauth/([a-z0-9_-]+)/start")
 
 
 def _read_scope(payload):
@@ -47,6 +50,9 @@ def _pre_routes(event, method, path):
     if path.startswith("/api/agent/"):
         return agent.route(event, method, path)
     if not session.authenticated(event):
+        if method == "GET" and OAUTH_START_ROUTE.fullmatch(path) and oauth_flow.console_start_requested(event):
+            start = f"{path}?return=connections"
+            return http._redirect(f"/auth/login?{urlencode({'next': start})}")
         return http._json_response(401, {"error": "Authentication required"})
     if method == "GET" and path == "/api/admin/me":
         payload = session._session_payload(event)
@@ -279,7 +285,7 @@ def _route_triggers(event, method, path, operator_payload, operator_subject):
 def _route_connection_tokens(event, method, path, operator_payload, operator_subject):
     """The connection OAuth start plus the token revoke/delete/issue
 ops that sit at the chain's tail."""
-    match = re.fullmatch(r"/api/admin/oauth/([a-z0-9_-]+)/start", path)
+    match = OAUTH_START_ROUTE.fullmatch(path)
     if method == "GET" and match:
         return oauth_start(event, match.group(1))
     revoke_match = re.fullmatch(r"/api/admin/connections/([a-z0-9_-]+)/tokens", path)

@@ -263,6 +263,10 @@ function accountLabel(connection) {
     return 'Zoom webhook';
   }
   const account = accountIdentity(connection);
+  if (!account && connection.provider === 'zoom') {
+    const expected = String(connection.expected_account_id || '');
+    return expected.includes('@') ? expected : 'Zoom account';
+  }
   if (!account) return `Unfinished ${productList(connection) || connection.provider} setup`;
   return actsAsLabel(connection) ? `${account} · ${actsAsLabel(connection)}` : account;
 }
@@ -293,6 +297,12 @@ const pastesToken = (connection) => TOKEN_PROVIDERS.includes(connection.provider
    (oauth_consent): pasted-token providers — plugins add their own — and
    Zoom webhook connections never do. */
 const usesOAuthConsent = (connection) => connection.oauth_consent === true;
+const usesZoomOAuth = (connection) => connection.provider === 'zoom' && usesOAuthConsent(connection);
+
+function oauthStartHref(connectionId, sameTab) {
+  const start = `/api/admin/oauth/${encodeURIComponent(connectionId)}/start`;
+  return sameTab ? `${start}?return=connections` : start;
+}
 /* Google, YouTube, and Zoom API grants verify an account (email, channel,
    Zoom user) during consent; one without a verified identity never
    finished signing in. Token and no-auth providers have no identity to
@@ -391,9 +401,10 @@ const needsAttention = (connection) =>
 /* The status pill; a row missing permissions names them. */
 const connectionStatusHtml = (connection) => {
   const missing = missingScopes(connection);
-  const labels = missing.length
-    ? { ...CONNECTION_STATUS_LABELS, missing_scopes: `Missing permissions: ${missing.join(', ')}` }
-    : CONNECTION_STATUS_LABELS;
+  const labels = usesZoomOAuth(connection)
+    ? { ...CONNECTION_STATUS_LABELS, ready: 'Not authorized' }
+    : { ...CONNECTION_STATUS_LABELS };
+  if (missing.length) labels.missing_scopes = `Missing permissions: ${missing.join(', ')}`;
   return statusLine(effectiveStatus(connection), labels);
 };
 
@@ -466,6 +477,10 @@ const OAUTH_RESULTS = {
   session_expired: ['Setup link expired', 'Start connection setup again from this page. Consent links can only be used once.'],
   wrong_operator: ['Different operator account', 'Sign in with the account that started setup, then try again.'],
   incomplete: ['Setup could not finish', 'The connection or authorization code was missing. Retry setup.'],
+  missing_connection: ['Connection no longer available', 'Refresh the connection list before starting again.'],
+  consent_unavailable: ['This connection uses a different setup', 'Open Manage to see how to finish setup.'],
+  callback_configuration: ['Dapier authorization is unavailable', 'Dapier’s OAuth callback URL needs to be configured before this connection can authorize.'],
+  invalid_permissions: ['Requested permissions could not be loaded', 'Check the scopes under Manage, then retry.'],
   client_configuration: ['OAuth client needs attention', 'Check this provider’s client ID and secret in Credentials, then retry.'],
   exchange_failed: ['Provider authorization failed', 'The authorization code may have expired. Retry setup.'],
   missing_scopes: ['Permissions were not granted', 'Retry setup and approve every requested permission.'],
@@ -483,8 +498,8 @@ export function showOAuthResult(code, connectionId) {
   const [title, message] = OAUTH_RESULTS[code] || ['Setup could not finish', 'Return to Connections and try setup again.'];
   $('#oauth-result-title').textContent = title;
   $('#oauth-result-message').textContent = message;
-  const known = ((state.data || {}).connections || []).some((item) => item.connection_id === connectionId);
-  $('#oauth-retry').hidden = !known || code === 'client_configuration';
+  const known = Boolean(findConnection(connectionId));
+  $('#oauth-retry').hidden = !known || ['client_configuration', 'missing_connection', 'consent_unavailable'].includes(code);
   $('#oauth-retry').dataset.connection = known ? connectionId : '';
   $('#oauth-credentials').hidden = code !== 'client_configuration';
   banner.hidden = false;
@@ -502,7 +517,14 @@ function openOAuthWindow(url, connectionId) {
 
 $('#oauth-retry').addEventListener('click', (event) => {
   const connectionId = event.currentTarget.dataset.connection;
-  if (connectionId) openOAuthWindow(`/api/admin/oauth/${encodeURIComponent(connectionId)}/start`, connectionId);
+  if (!connectionId) return;
+  const connection = findConnection(connectionId);
+  if (connection && usesZoomOAuth(connection)) {
+    notice('Opening Zoom authorization…');
+    window.location.assign(oauthStartHref(connectionId, true));
+  } else {
+    openOAuthWindow(oauthStartHref(connectionId, false), connectionId);
+  }
 });
 $('#oauth-dismiss').addEventListener('click', () => { $('#oauth-result').hidden = true; });
 
@@ -641,11 +663,16 @@ async function addServiceToConnection(serviceId, connection) {
 }
 
 async function startNewOAuthConnection(meta) {
-  // Open during the click: browsers block windows opened after the PUT awaits.
-  const popup = window.open('', '_blank', 'width=680,height=760');
-  if (!popup) return notice('Allow pop-ups to add this connection, then try again.', true);
-  popup.document.title = `Connect ${meta.label}`;
-  if (popup.document.body) popup.document.body.textContent = 'Preparing connection…';
+  // Other providers still use their consent window. Zoom continues in this tab.
+  const sameTab = meta.provider === 'zoom';
+  const popup = sameTab ? null : window.open('', '_blank', 'width=680,height=760');
+  if (!sameTab && !popup) return notice('Allow pop-ups to add this connection, then try again.', true);
+  if (popup) {
+    popup.document.title = `Connect ${meta.label}`;
+    if (popup.document.body) popup.document.body.textContent = 'Preparing connection…';
+  } else {
+    notice('Preparing Zoom authorization…');
+  }
   let stopWatching = () => {};
   try {
     // Provision the new record with the service's standard scopes, then
@@ -664,8 +691,12 @@ async function startNewOAuthConnection(meta) {
       }),
     });
     const id = created.connection_id;
+    const startUrl = oauthStartHref(id, sameTab);
+    if (sameTab) {
+      window.location.assign(startUrl);
+      return;
+    }
     stopWatching = watchOAuthPopup(popup, id);
-    const startUrl = `/api/admin/oauth/${encodeURIComponent(id)}/start`;
     if (!popup.closed) {
       popup.location.assign(startUrl);
       popup.focus();
@@ -675,7 +706,7 @@ async function startNewOAuthConnection(meta) {
     await refreshConnections();
   } catch (error) {
     stopWatching();
-    if (!popup.closed) popup.close();
+    if (popup && !popup.closed) popup.close();
     notice(error.message, true);
   }
 }
@@ -851,7 +882,8 @@ export function openEditConnection(connectionId, serviceId = '') {
 
   const reconnect = $('#edit-connection-reconnect');
   reconnect.hidden = !usesOAuthConsent(connection) || connection.status === 'ready';
-  reconnect.href = `/api/admin/oauth/${encodeURIComponent(connectionId)}/start`;
+  reconnect.href = oauthStartHref(connectionId, usesZoomOAuth(connection));
+  reconnect.target = usesZoomOAuth(connection) ? '_self' : '_blank';
   $('#edit-connection-access').hidden = zoomWebhook;
   $('#edit-connection-google-tools').hidden = provider !== 'google';
   const revocable = ['connected', 'expired'].includes(connection.status)
@@ -899,7 +931,7 @@ function renderConnectionsNow(connections) {
     if (statusFilter === 'attention' && !needsAttention(connection)) return false;
     if (!query) return true;
     return [connection.connection_id, connection.provider,
-      connection.account_title, connection.verified_account_id, actsAsLabel(connection),
+      connection.account_title, connection.verified_account_id, connection.expected_account_id, actsAsLabel(connection),
       ...servicesFor(connection).flatMap((service) => [service.id, service.label]),
       ...(connection.used_in || []).map((entry) => entry.ref)].some((value) => String(value || '').toLowerCase().includes(query));
   });
@@ -944,8 +976,8 @@ function renderConnectionsNow(connections) {
     const needs = group.filter(needsAttention).length;
     const meta = [
       `${group.length} ${zoom ? 'connection' : 'account'}${group.length === 1 ? '' : 's'}`,
-      unfinished ? `${unfinished} not signed in` : '',
-      needs ? `${needs} ${needs === 1 ? 'needs' : 'need'} attention` : '',
+      serviceId !== 'zoom-api' && unfinished ? `${unfinished} not signed in` : '',
+      serviceId !== 'zoom-api' && needs ? `${needs} ${needs === 1 ? 'needs' : 'need'} attention` : '',
     ].filter(Boolean).join(' · ');
     return `<section class="data-panel service-panel" data-service="${escapeHtml(serviceId)}">
       <div class="section-head"><h2 class="service-panel-title">${serviceMark(zoom ? 'zoom' : serviceId)}<span>${escapeHtml(service?.label || serviceLabel(serviceId))}</span>${helpTip(service?.description || SERVICE_HELP[serviceId])}</h2>
@@ -983,8 +1015,8 @@ function usageLabel(connection) {
 function rowTitle(connection) {
   const identity = accountIdentity(connection);
   const unfinished = !identity && verifiesIdentity(connection);
-  return connection.provider === 'zoom' && !scopesOf(connection).length
-    ? accountLabel(connection) : identity || (unfinished ? 'Not signed in' : accountLabel(connection));
+  if (connection.provider === 'zoom') return accountLabel(connection);
+  return identity || (unfinished ? 'Not signed in' : accountLabel(connection));
 }
 
 function detailsId(connection, serviceId) {
@@ -1006,7 +1038,7 @@ function detailsFields(connection, { serviceId, primaryGroup, twin = false } = {
       .map((service) => service.label.replace(/^Google /, ''));
     if (others.length) rows.push(['Sign-in', `Same sign-in also covers ${others.join(', ')}`]);
   }
-  const usage = unfinished && !(connection.provider === 'zoom' && !scopesOf(connection).length)
+  const usage = unfinished && connection.provider !== 'zoom'
     ? 'Sign-in was never finished' : usageLabel(connection);
   rows.push(['Used in', usage]);
   const expires = formatTimestamp(connection.token_expires_at);
@@ -1073,7 +1105,12 @@ function nextActionHtml(connection) {
   const status = effectiveStatus(connection);
   const id = escapeHtml(connection.connection_id);
   if (usesOAuthConsent(connection) && status !== 'connected') {
-    return `<a class="dk-button dk-button--secondary dk-button--sm connection-oauth" href="/api/admin/oauth/${encodeURIComponent(connection.connection_id)}/start" data-connection="${id}" target="_blank" rel="noopener">${status === 'ready' ? 'Finish setup' : 'Reconnect'}</a>`;
+    const zoom = usesZoomOAuth(connection);
+    const variant = zoom ? 'primary' : 'secondary';
+    const target = zoom ? '' : ' target="_blank" rel="noopener"';
+    const label = status === 'ready' ? (zoom ? 'Authorize Zoom' : 'Finish setup')
+      : (zoom ? 'Reconnect Zoom' : 'Reconnect');
+    return `<a class="dk-button dk-button--${variant} dk-button--sm connection-oauth" href="${oauthStartHref(connection.connection_id, zoom)}" data-connection="${id}"${target}>${label}</a>`;
   }
   if (connection.provider === 'zoom' && status === 'ready') {
     return `<button class="dk-button dk-button--secondary dk-button--sm connection-finish" data-connection="${id}" type="button">Finish setup</button>`;
@@ -1084,10 +1121,10 @@ function nextActionHtml(connection) {
 function accountRow(connection, serviceId, { twin = false } = {}) {
     const status = effectiveStatus(connection);
     const identity = accountIdentity(connection);
-    const unfinished = !identity && verifiesIdentity(connection);
+    const removable = !identity && verifiesIdentity(connection) && !usesZoomOAuth(connection);
     const title = rowTitle(connection);
-    const actions = accountActions(connection, { unfinished, title });
-    return `<li class="service-account${unfinished ? ' has-remove' : ''}${actions.many ? ' has-many-actions' : ''}">
+    const actions = accountActions(connection, { unfinished: removable, title });
+    return `<li class="service-account${removable ? ' has-remove' : ''}${actions.many ? ' has-many-actions' : ''}">
     <div class="service-account-main">
       ${identityHead(connection, { serviceId, twin })}
     </div>
@@ -1114,6 +1151,11 @@ function openZoomWebhookSetup(connectionId) {
 
 function bindOAuthLinks() {
   $$('.connection-oauth').forEach((link) => link.addEventListener('click', (event) => {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    if (link.target !== '_blank') {
+      notice('Opening Zoom authorization…');
+      return;
+    }
     event.preventDefault();
     openOAuthWindow(link.href, link.dataset.connection);
   }));
@@ -1132,9 +1174,15 @@ function confirmRevoke(title, message, confirmLabel = 'Revoke') {
 }
 
 $('#edit-connection-reconnect').addEventListener('click', (event) => {
+  const id = $('#edit-connection-form').dataset.connectionId;
+  const connection = findConnection(id);
+  if (connection && usesZoomOAuth(connection)) {
+    notice('Opening Zoom authorization…');
+    return;
+  }
   $('#edit-connection-dialog').close();
   event.preventDefault();
-  openOAuthWindow(event.currentTarget.href, $('#edit-connection-form').dataset.connectionId);
+  openOAuthWindow(event.currentTarget.href, id);
 });
 
 /* Delete removes the connection record outright — revoke only clears the

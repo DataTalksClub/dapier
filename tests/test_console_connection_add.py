@@ -207,4 +207,18 @@ def test_new_zoom_api_connection_names_its_kind_and_leaves_scopes_to_the_api():
     start = JS[JS.index('async function startNewOAuthConnection('):JS.index('function watchOAuthPopup(')]
     assert "...(meta.kind ? { kind: meta.kind } : {})" in start
     assert "...(meta.scopes.length ? { scopes: meta.scopes } : {})" in start
-    assert "/api/admin/oauth/${encodeURIComponent(id)}/start" in start
+    assert "oauthStartHref(id, sameTab)" in start
+
+
+def test_zoom_group_counts_connections_without_repeating_the_row_state():
+    connections = [
+        {"connection_id": "zoom-api", "provider": "zoom", "status": "connected",
+         "account_title": "Example Host", "scopes": ["user:read:user"], "oauth_consent": True},
+        {"connection_id": "zoom-next", "provider": "zoom", "status": "ready",
+         "expected_account_id": "host@example.invalid", "scopes": ["user:read:user"],
+         "oauth_consent": True},
+    ]
+    register = _render(connections)['#connection-register']['innerHTML']
+    assert '<p class="sub">2 connections</p>' in register
+    assert 'needs attention' not in register and 'not signed in' not in register
+    assert 'Example Host' in register and 'host@example.invalid' in register
