@@ -611,6 +611,123 @@ def test_route_gmail_send_and_reply_dispatch(google_world, gmail_provider, monke
     assert resp["statusCode"] == 400  # message_id required
 
 
+@pytest.mark.parametrize("mode", ["send", "draft", "preview"])
+def test_cross_account_reply(google_world, gmail_provider, monkeypatch, mode):
+    source, sender, _ = google_world
+    source["granted_scopes"] = [GMAIL_READ]
+    sender["granted_scopes"] = [GMAIL_READ, GMAIL_SEND, GMAIL_MODIFY]
+    _operator_gate(monkeypatch, gmail_api, "gmail.reply")
+    gmail_provider.on("GET", "/messages/m1?format=metadata", _ORIGINAL_FULL)
+    gmail_provider.on("GET", "/users/me/profile", {"emailAddress": ACCOUNT_B})
+    gmail_provider.on("GET", "/threads/t1?format=metadata",
+                      {"id": "t1", "messages": [_ORIGINAL_FULL]})
+    gmail_provider.on("POST", "/users/me/messages/send", {"id": "sent", "threadId": "sender-thread"})
+    gmail_provider.on("POST", "/users/me/drafts",
+                      {"id": "draft", "message": {"threadId": "sender-thread"}})
+    resp = gmail_api.route_gmail({"body": json.dumps({
+        "account": ACCOUNT_B, "source_account": ACCOUNT_A, "message_id": "m1",
+        "text": "Plain ü", "html": "<p>HTML ü</p>",
+        "draft": mode == "draft", "preview": mode == "preview",
+    })}, "POST", "/api/agent/gmail/reply/cross-account")
+    assert resp["statusCode"] == 200
+    result = json.loads(resp["body"])
+    assert result["source_account"] == "google-a"
+    assert result["account"] == "google-b"
+    assert result["source_thread_id"] == "t1"
+    assert result["original_message_id"] == "m1"
+    assert result["reply_to"] == ["careers@corp.com"]
+    assert "token-google" not in resp["body"]
+    calls = gmail_provider.calls
+    assert [(call["method"], call["token"]) for call in calls[:2]] == [
+        ("GET", "token-google-a"), ("GET", "token-google-b")]
+    assert len(calls) == 3
+    if mode == "preview":
+        assert calls[-1]["method"] == "GET"
+        assert calls[-1]["token"] == "token-google-a"
+        assert calls[-1]["url"].endswith("/threads/t1?format=metadata&metadataHeaders=Message-ID")
+        assert result["in_reply_to"] == "<orig@corp.com>"
+        assert result["references"] == "<prev@corp.com> <orig@corp.com>"
+        assert result["from"] == ACCOUNT_B
+        assert result["preview"] and result["html"] and result["text"]
+        return
+    assert calls[-1]["method"] == "POST"
+    assert calls[-1]["token"] == "token-google-b"
+    payload = calls[-1]["payload"]
+    if mode == "draft":
+        payload = payload["message"]
+        assert result["draft_id"] == "draft"
+    else:
+        assert result["message_id"] == "sent"
+    assert set(payload) == {"raw"}
+    assert result["thread_id"] == "sender-thread"
+    mime = email.message_from_bytes(base64.urlsafe_b64decode(payload["raw"]),
+                                    policy=email.policy.default)
+    assert mime["From"] == ACCOUNT_B
+    assert mime["To"] == "careers@corp.com"
+    assert mime["Subject"] == "Re: Quarterly plan"
+    assert mime["In-Reply-To"] == "<orig@corp.com>"
+    assert mime["References"] == "<prev@corp.com> <orig@corp.com>"
+    assert mime.get_content_type() == "multipart/alternative"
+    assert [part.get_content().strip() for part in mime.iter_parts()] == [
+        "Plain ü", "<p>HTML ü</p>"]
+
+
+@pytest.mark.parametrize("denied_action", ["gmail.reply", "gmail.get_message", "gmail.send", "gmail.get_thread"])
+def test_cross_account_preview_requires_read_and_send_actions(
+    google_world, gmail_provider, monkeypatch, denied_action,
+):
+    from src.dapier.api.agent.common import _json_response
+
+    def gate(event, action):
+        if action == denied_action:
+            return None, _json_response(403, {"error": "denied"})
+        return "operator", None
+
+    monkeypatch.setattr(gmail_api, "require_operator", gate)
+    resp = gmail_api.route_gmail({"body": json.dumps({
+        "account": ACCOUNT_B, "source_account": ACCOUNT_A, "message_id": "m1",
+        "text": "Body", "preview": True,
+    })}, "POST", "/api/agent/gmail/reply/cross-account")
+    assert resp["statusCode"] == 403
+    assert gmail_provider.calls == []
+
+
+def test_cross_account_refuses_read_denial_without_sender_fallback(google_world, gmail_provider):
+    gmail_provider.on("GET", "/messages/m1?format=metadata", "permission denied", status=403)
+    with pytest.raises(gmail_ops.GmailOpsError) as error:
+        gmail_ops.reply(ACCOUNT_B, "m1", source_account=ACCOUNT_A, text="Body")
+    assert error.value.status == 403
+    assert [call["token"] for call in gmail_provider.calls] == ["token-google-a"]
+
+
+def test_cross_account_preview_fails_when_parent_is_missing_from_source_thread(google_world, gmail_provider):
+    gmail_provider.on("GET", "/messages/m1?format=metadata", _ORIGINAL_FULL)
+    gmail_provider.on("GET", "/users/me/profile", {"emailAddress": ACCOUNT_B})
+    gmail_provider.on("GET", "/threads/t1?format=metadata", {"id": "t1", "messages": []})
+    with pytest.raises(gmail_ops.GmailOpsError, match="parent message did not match"):
+        gmail_ops.reply(ACCOUNT_B, "m1", source_account=ACCOUNT_A, text="Body", preview=True)
+    assert [call["method"] for call in gmail_provider.calls] == ["GET", "GET", "GET"]
+
+
+def test_cross_account_refuses_read_only_sender(google_world, gmail_provider):
+    _, sender, _ = google_world
+    sender["granted_scopes"] = [GMAIL_READ]
+    with pytest.raises(gmail_ops.GmailOpsError, match="Gmail send permission") as error:
+        gmail_ops.reply(ACCOUNT_B, "m1", source_account=ACCOUNT_A, text="Body")
+    assert error.value.status == 403
+    assert gmail_provider.calls == []
+
+
+def test_cross_account_reply_guard_uses_sending_identity(google_world, gmail_provider):
+    gmail_provider.on("GET", "/messages/m1?format=metadata", _ORIGINAL_FULL)
+    gmail_provider.on("GET", "/users/me/profile", {"emailAddress": "alexey@datatalks.club"})
+    with pytest.raises(gmail_ops.GmailOpsError) as error:
+        gmail_ops.reply(ACCOUNT_B, "m1", source_account=ACCOUNT_A, text="Body",
+                        to="orin@dtcdev.click")
+    assert error.value.status == 403
+    assert [call["method"] for call in gmail_provider.calls] == ["GET", "GET"]
+
+
 def test_route_gdrive_dispatch_and_audit(google_world, gdrive_provider, monkeypatch):
     _operator_gate(monkeypatch, gdrive_api, "gdrive.list_files")
     gdrive_provider.on("GET", "/drive/v3/files", {"files": [{"id": "f1", "name": "x"}]})

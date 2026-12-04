@@ -22,6 +22,7 @@ const OPERATIONS = {
     ['Send email', 'POST', 'send', {to: '', subject: '', text: ''}],
     ['Reply directly', 'POST', 'reply', {message_id: '', text: '', reply_all: false}],
     ['Create reply draft', 'POST', 'reply', {message_id: '', text: '', reply_all: false, draft: true}],
+    ['Reply from a different account', 'POST', 'reply/cross-account', {source_account: '', message_id: '', text: '', html: '', preview: true}],
   ],
   gdrive: [
     ['Search or list files', 'GET', 'files', {max: 25}],
@@ -72,6 +73,7 @@ const SERVICE_LABELS = {
 };
 
 const SERVICE_HINTS = {
+  gmail: 'For a cross-account reply, select the sender connection and enter the parent mailbox in source_account. Apply with preview set to true to check the reply without sending.',
   calendar: 'Calendar notifications default to none. Set send_updates to notify guests.',
   'google-ads': 'Use List accessible customer IDs to find your Ads account. Set language and geo_target_ids to Google criterion IDs to narrow estimates. To fetch more ideas, pass nextPageToken from the result as page_token.',
 };
@@ -118,7 +120,7 @@ export function openGoogleTools(connection, serviceId) {
     find('[data-ids]').innerHTML = [...path.matchAll(/\{(\w+)\}/g)].map((m) =>
       `<label>${escapeHtml(m[1].replaceAll('_', ' '))}<input data-key="${m[1]}" required></label>`).join('');
     find('[name=files]').value = '';
-    find('[data-files]').hidden = !(service.value === 'gmail' && ['send', 'reply', 'drafts', 'drafts/{draft_id}'].includes(path) && method !== 'GET')
+    find('[data-files]').hidden = !(service.value === 'gmail' && ['send', 'reply', 'reply/cross-account', 'drafts', 'drafts/{draft_id}'].includes(path) && method !== 'GET')
       && !(service.value === 'gdrive' && ['POST', 'PATCH'].includes(method) && ['files', 'files/{file_id}'].includes(path));
     run.textContent = method === 'GET' || path === 'freebusy' || ['gsc', 'google-ads'].includes(service.value) ? 'Fetch' : 'Apply';
     result.textContent = '';

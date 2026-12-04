@@ -34,12 +34,11 @@ def _attach_arg(p):
                    help="Attach a file; repeat for several. Optional type: report.pdf;application/pdf")
 
 
-def _common_message(p):
+def _common_message(p, preview_help="Print the exact request body and exit — nothing is sent"):
     _body_args(p)
     _attach_arg(p)
     p.add_argument("--json", action="store_true", help="Print raw JSON")
-    p.add_argument("--preview", action="store_true",
-                   help="Print the exact request body and exit — nothing is sent")
+    p.add_argument("--preview", action="store_true", help=preview_help)
 
 
 def register(sub):
@@ -105,9 +104,11 @@ def register(sub):
     _recipient_args(send)
     _common_message(send)
 
-    reply = sub_p.add_parser("reply", help="Reply to a message in its thread (send or --draft)")
+    reply = sub_p.add_parser("reply", help="Reply to an existing message (send or --draft)")
     reply.add_argument("message_id")
     reply.add_argument("--account", required=True)
+    reply.add_argument("--source-account", help="Account containing the parent; --account selects the sender")
+    reply.add_argument("--html-file", help="Read HTML from a UTF-8 file (or - for stdin) alongside --file/--text")
     reply.add_argument("--to", help="Explicit recipients instead of the inferred reply recipients")
     reply.add_argument("--cc", help="Explicit Cc recipients")
     reply.add_argument("--bcc", help="Explicit Bcc recipients")
@@ -115,7 +116,8 @@ def register(sub):
                        help="Reply to all original recipients")
     reply.add_argument("--draft", action="store_true",
                        help="Create an editable reply draft instead of sending")
-    _common_message(reply)
+    _common_message(reply, "Check the reply and source thread without Gmail writes when "
+                          "--source-account is supplied, otherwise print the request")
 
     draft = sub_p.add_parser("draft", help="Drafts: create/update/list/get/delete/send")
     draft_sp = draft.add_subparsers(dest="draft_command", required=True)
@@ -210,9 +212,9 @@ def run(args, api_url, debug, child=None):
                             preview=getattr(args, "preview", False), debug=debug)
     if args.command == "reply":
         return c.gmail_reply(api_url, args.message_id, account=account, reply_all=args.reply_all,
-                             text=args.text, file=args.file, attach=args.attach,
+                             text=args.text, file=args.file, html_file=args.html_file, attach=args.attach,
                              draft=args.draft, to=args.to, cc=args.cc, bcc=args.bcc, as_json=args.json,
-                             preview=getattr(args, "preview", False), debug=debug)
+                             source_account=args.source_account, preview=args.preview, debug=debug)
     if args.command == "draft":
         return _run_draft(args, api_url, account, debug)
     return 2

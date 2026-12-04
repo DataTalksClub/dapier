@@ -389,9 +389,12 @@ def gmail_send(api_url, account=None, to=None, cc=None, bcc=None, subject=None,
 
 def gmail_reply(api_url, message_id, account=None, reply_all=False, text=None,
                 file=None, attach=None, draft=False, as_json=False, preview=False,
-                debug=False, to=None, cc=None, bcc=None):
+                debug=False, to=None, cc=None, bcc=None, source_account=None, html_file=None):
+    if file == "-" and html_file == "-":
+        raise api.ApiError("--file and --html-file cannot both read stdin")
     refuse_agent_mail(account, [to, cc, bcc])
-    _guard_message(api_url, message_id, account, debug)
+    if source_account is None:
+        _guard_message(api_url, message_id, account, debug)
     body = {"message_id": message_id, "reply_all": bool(reply_all),
             "draft": bool(draft), "attachments": _attachments(attach)}
     for name, value in (("to", to), ("cc", cc), ("bcc", bcc)):
@@ -402,10 +405,20 @@ def gmail_reply(api_url, message_id, account=None, reply_all=False, text=None,
     text = _body_text(text, file)
     if text:
         body["text"] = text
-    if preview:
+    if html_file:
+        body["html"] = _body_text(None, html_file)
+    if source_account is not None:
+        body["source_account"] = source_account
+        if preview:
+            body["preview"] = True
+    elif preview:
         return preview_body(body)
-    data = api.call(api_url, "POST", BASE + "/reply", body=body, debug=debug)
-    _print_sent(data, as_json)
+    path = "/reply" if source_account is None else "/reply/cross-account"
+    data = api.call(api_url, "POST", BASE + path, body=body, debug=debug)
+    if preview:
+        print_json(data)
+    else:
+        _print_sent(data, as_json)
     return 0
 
 

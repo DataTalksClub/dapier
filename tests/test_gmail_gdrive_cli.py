@@ -63,6 +63,32 @@ def test_gmail_cli_calls_agent_api_without_google(monkeypatch, tmp_path):
                                 + urlencode({"chunk_size": 1024 * 1024, "account": ACCOUNT_A}))
 
 
+def test_gmail_cross_account_preview_passes_source_and_html(monkeypatch, tmp_path, capsys):
+    from dapier_cli.cli import build_parser, gmail
+    from dapier_cli.commands import gmail as cmd
+
+    calls = []
+
+    def fake_call(api_url, method, path, body=None, debug=False):
+        calls.append((method, path, body))
+        return {"preview": True, "source_thread_id": "t1"}
+
+    monkeypatch.setattr(cmd.api, "call", fake_call)
+    html = tmp_path / "reply.html"
+    html.write_text("<p>Reply ü</p>", encoding="utf-8")
+    args = build_parser().parse_args([
+        "gmail", "reply", "M1", "--account", ACCOUNT_B, "--source-account", ACCOUNT_A,
+        "--text", "Reply ü", "--html-file", str(html), "--preview",
+    ])
+    assert gmail.run(args, "http://api", False) == 0
+    assert calls == [("POST", "/api/agent/gmail/reply/cross-account", {
+        "account": ACCOUNT_B, "source_account": ACCOUNT_A, "message_id": "M1",
+        "text": "Reply ü", "html": "<p>Reply ü</p>", "preview": True,
+        "reply_all": False, "draft": False, "attachments": [],
+    })]
+    assert '"source_thread_id": "t1"' in capsys.readouterr().out
+
+
 def test_gdrive_cli_calls_agent_api_without_google(monkeypatch, tmp_path):
     from dapier_cli.commands import gdrive as cmd
 

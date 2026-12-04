@@ -183,7 +183,7 @@ def send_api(event):
     return _json_response(200, payload)
 
 
-def reply_api(event):
+def reply_api(event, *, cross_account=False):
     subject, error = require_operator(event, "gmail.reply")
     if error:
         return error
@@ -193,18 +193,39 @@ def reply_api(event):
     message_id = str(body.get("message_id") or body.get("message") or "").strip()
     if not message_id:
         return _json_response(400, {"error": "message_id of the message to reply to is required"})
+    source_account = body.get("source_account")
+    if cross_account and (
+        not isinstance(source_account, str) or not source_account.strip()
+    ):
+        return _json_response(400, {"error": "source_account must name a Gmail account"})
+    preview = body.get("preview", False)
+    if not isinstance(preview, bool):
+        return _json_response(400, {"error": "preview must be a boolean"})
+    if not cross_account and (source_account is not None or preview):
+        return _json_response(400, {"error": "Use /gmail/reply/cross-account for source_account or preview"})
+    draft = bool(body.get("draft"))
+    if cross_account:
+        actions = ["gmail.get_message", "gmail.create_draft" if draft else "gmail.send"]
+        if preview:
+            actions.append("gmail.get_thread")
+        for action in actions:
+            _, error = require_operator(event, action)
+            if error:
+                return error
     try:
         payload = gmail_ops.reply(
             _account(event, body), message_id,
             reply_all=bool(body.get("reply_all")),
             text=body.get("text"), html=body.get("html"),
             attachments=body.get("attachments"),
-            draft=bool(body.get("draft")), to=body.get("to"),
-            cc=body.get("cc"), bcc=body.get("bcc"))
+            draft=draft, to=body.get("to"), cc=body.get("cc"), bcc=body.get("bcc"),
+            source_account=source_account, preview=preview)
     except (gmail_ops.GmailOpsError, GoogleAccountError) as exc:
         return _error(exc)
-    _audit(payload.get("account") or "gmail",
-           "gmail.reply_draft" if payload.get("draft") else "gmail.reply", subject)
+    if cross_account:
+        _audit(payload["source_account"], "gmail.reply_source", subject)
+    action = "gmail.reply_preview" if preview else "gmail.reply_draft" if draft else "gmail.reply"
+    _audit(payload.get("account") or "gmail", action, subject)
     return _json_response(200, payload)
 
 
@@ -322,6 +343,8 @@ def route_gmail(event, method, path):
         return send_api(event)
     if path == "/api/agent/gmail/reply" and method == "POST":
         return reply_api(event)
+    if path == "/api/agent/gmail/reply/cross-account" and method == "POST":
+        return reply_api(event, cross_account=True)
     match = re.fullmatch(r"/api/agent/gmail/messages/" + _ID, path)
     if match and method == "GET":
         return get_message_api(event, match.group(1))

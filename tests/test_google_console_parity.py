@@ -55,6 +55,7 @@ def test_google_tools_browser_preview_and_shared_request():
             calls.append(route.request)
             route.fulfill(json={'message_id': 'mock-send', 'thread_id': 'mock-thread'})
         page.route('**/api/admin/gmail/reply', reply)
+        page.route('**/api/admin/gmail/reply/cross-account', reply)
         page.goto(origin + '/')
         page.locator('#app').wait_for(state='visible')
         page.evaluate("""async () => {
@@ -79,6 +80,14 @@ def test_google_tools_browser_preview_and_shared_request():
         assert body['account'] == 'google-explicit'
         assert body['draft'] is True and body['message_id'] == 'm1'
         assert body['attachments'][0]['content_b64'] == '/wA='
+        dialog.locator('[name=operation]').select_option(label='Reply from a different account')
+        params = json.loads(dialog.locator('[name=parameters]').input_value())
+        assert params['preview'] is True
+        params.update(source_account='google-source', message_id='m2', text='Plain', html='<p>HTML</p>')
+        dialog.locator('[name=parameters]').fill(json.dumps(params))
+        with page.expect_request('**/api/admin/gmail/reply/cross-account') as request:
+            dialog.locator('[data-run]').click()
+        assert request.value.post_data_json == {**params, 'account': 'google-explicit'}
         browser.close()
 
 

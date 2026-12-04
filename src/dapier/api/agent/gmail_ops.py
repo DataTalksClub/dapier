@@ -415,13 +415,13 @@ def _parse_addresses(value):
 
 
 def _compose(token, *, to, cc=None, bcc=None, subject, text=None, html=None,
-             attachments=None, in_reply_to=None, references=None):
+             attachments=None, in_reply_to=None, references=None, sender=None):
     """The base64url raw MIME document for a send/draft."""
     if not to:
         raise GmailOpsError("a to address is required")
     if not text and not html:
         raise GmailOpsError("a text or html body is required")
-    sender = _sender(token)
+    sender = sender or _sender(token)
     refuse_agent_mail(sender, [to, cc, bcc], subject)
     message = _raw_message(sender, _parse_addresses(to), _parse_addresses(cc),
                            _parse_addresses(bcc), [], subject, text or "", html or "",
@@ -448,25 +448,47 @@ def send(account, *, to, cc=None, bcc=None, subject=None, text=None, html=None,
 
 
 def reply(account, message_id, *, reply_all=False, text=None, html=None,
-          attachments=None, draft=False, to=None, cc=None, bcc=None):
-    """Reply to one message in its thread: recipients from Reply-To/From
-    (reply-all adds the original To+Cc minus the account itself), ``Re:``
-    subject, In-Reply-To/References from the original, and the original
-    threadId so Gmail threads it. ``draft`` parks it as a reply draft
-    instead of sending."""
-    _connection_id, _connection, token = _connection_and_token(account)
+          attachments=None, draft=False, to=None, cc=None, bcc=None,
+          source_account=None, preview=False):
+    """Build the reply from the source mailbox and compose with the sender."""
+    connection_id, connection, token = _connection_and_token(account)
+    if source_account is None:
+        source_id, source_connection, source_token = connection_id, connection, token
+    else:
+        source_id, source_connection, source_token = _connection_and_token(source_account)
+        allowed = {"https://mail.google.com/", GMAIL_MODIFY_SCOPE,
+                   _SCOPE_URL_PREFIX + "gmail.compose"}
+        if not draft:
+            allowed.add(_SCOPE_URL_PREFIX + "gmail.send")
+        granted = set(connection.get("granted_scopes") or [])
+        if granted and not granted.intersection(allowed):
+            operation = "draft" if draft else "send"
+            raise GmailOpsError(
+                f"Gmail reply needs Gmail {operation} permission on {connection_id}", status=403)
 
-    original = _call(token, "GET",
-                     f"/users/me/messages/{quote(str(message_id), safe='')}?format=full")
+    path = f"/users/me/messages/{quote(str(message_id), safe='')}"
+    if source_account is None:
+        params = "format=full"
+    else:
+        params = urlencode({"format": "metadata", "metadataHeaders": [
+            "From", "Reply-To", "To", "Cc", "Subject", "Message-ID", "References",
+        ]}, doseq=True)
+    original = _call(source_token, "GET", f"{path}?{params}")
     headers = _headers_of(original.get("payload") if isinstance(original.get("payload"), dict) else {})
+    message_id_header = (headers.get("message-id") or "").strip()
+    if source_account is not None and not re.fullmatch(r"<[^<>\s@]+@[^<>\s@]+>", message_id_header):
+        raise GmailOpsError("the source message has no usable Message-ID header", status=422)
     sender = _sender(token)
     reply_address = headers.get("reply-to") or headers.get("from") or ""
     recipients = _parse_addresses(reply_address)
     if reply_all:
         everyone = _parse_addresses(headers.get("to")) + _parse_addresses(headers.get("cc"))
         seen = {address.lower() for address in recipients}
+        seen.add(sender.lower())
+        if source_id != connection_id:
+            seen.add(str(source_connection.get("verified_account_id") or "").lower())
         for address in everyone:
-            if address.lower() not in seen and address.lower() != sender.lower():
+            if address.lower() not in seen:
                 recipients.append(address)
                 seen.add(address.lower())
     if to is not None:
@@ -476,24 +498,44 @@ def reply(account, message_id, *, reply_all=False, text=None, html=None,
     subject = headers.get("subject") or "(no subject)"
     if not re.match(r"^\s*(re|aw|fwd)\s*:", subject, re.IGNORECASE):
         subject = "Re: " + subject
-    message_id_header = (headers.get("message-id") or "").strip()
     references = " ".join(part for part in
                           (headers.get("references") or "", message_id_header) if part.strip())
     raw = _compose(token, to=", ".join(recipients), cc=cc, bcc=bcc, subject=subject, text=text,
                    html=html, attachments=attachments,
                    in_reply_to=message_id_header or None,
-                   references=references or None)
+                   references=references or None, sender=sender)
+    source_thread_id = original.get("threadId")
+    result = {"account": connection_id, "reply_to": recipients, "subject": subject,
+              "original_message_id": original.get("id")}
+    if source_account is not None:
+        result.update(source_account=source_id, source_thread_id=source_thread_id)
+    if preview:
+        if not source_thread_id:
+            raise GmailOpsError("the source message has no thread ID", status=502)
+        path = (f"/users/me/threads/{quote(source_thread_id, safe='')}"
+                "?format=metadata&metadataHeaders=Message-ID")
+        thread = _call(source_token, "GET", path)
+        matched = any(
+            item.get("id") == message_id
+            and _headers_of(item.get("payload")).get("message-id", "").strip() == message_id_header
+            for item in thread.get("messages") or []
+        )
+        if thread.get("id") != source_thread_id or not matched:
+            raise GmailOpsError("the parent message did not match in the source thread", status=502)
+        return {**result, "preview": True, "draft": draft, "from": sender,
+                "cc": _parse_addresses(cc), "bcc": _parse_addresses(bcc),
+                "in_reply_to": message_id_header, "references": references,
+                "text": bool(text), "html": bool(html)}
+
+    payload = {"raw": raw}
+    if source_id == connection_id:
+        payload["threadId"] = source_thread_id
     if draft:
-        data = _call(token, "POST", "/users/me/drafts", {
-            "message": {"raw": raw, "threadId": original.get("threadId")}})
-        return {"draft_id": data.get("id"), "thread_id": (data.get("message") or {}).get("threadId"),
-                "reply_to": recipients, "subject": subject, "draft": True,
-                "original_message_id": original.get("id")}
-    data = _call(token, "POST", "/users/me/messages/send",
-                 {"raw": raw, "threadId": original.get("threadId")})
-    return {"message_id": data.get("id"), "thread_id": data.get("threadId"),
-            "reply_to": recipients, "subject": subject,
-            "original_message_id": original.get("id")}
+        data = _call(token, "POST", "/users/me/drafts", {"message": payload})
+        return {**result, "draft_id": data.get("id"), "draft": True,
+                "thread_id": (data.get("message") or {}).get("threadId")}
+    data = _call(token, "POST", "/users/me/messages/send", payload)
+    return {**result, "message_id": data.get("id"), "thread_id": data.get("threadId")}
 
 
 def create_draft(account, *, to, cc=None, bcc=None, subject=None, text=None,
