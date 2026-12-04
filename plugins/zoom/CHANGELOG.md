@@ -16,6 +16,14 @@ keeps its previous grant. `dapier connections connect` points Zoom at the
 Marketplace app's enabled permissions instead of Google's admin-restriction
 hint.
 
+A grant the token endpoint rejects at refresh (`invalid_grant`) now marks
+the stored token, so the connection reads **Needs reconnect** (health
+`expired`) in the console and `dapier connections show|list`, and the daily
+expiry digest lists it with its re-auth link. Before, such a connection
+kept reading connected and healthy until someone ran a Test or a workflow
+failed on it. A transient token-endpoint failure marks nothing, and the
+next stored grant (a successful refresh or a consent) replaces the mark.
+
 ## 1.0.0 — 2026-10-03
 
 First release as a plugin. No behavior change: the meeting/webinar/

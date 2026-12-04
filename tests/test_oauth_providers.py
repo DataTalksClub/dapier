@@ -120,6 +120,27 @@ def test_exchange_code_provider_error_is_redacted():
     assert "super-secret-value" not in str(exc.value)
 
 
+def test_provider_error_names_the_standard_oauth_code():
+    def rejection(status, payload):
+        return fake_transport([], status=status, payload=payload)
+
+    with pytest.raises(ProviderError) as exc:
+        exchange_code(
+            "youtube", code="c", client_id="cid", client_secret="s",
+            redirect_uri="https://x.example.test/cb",
+            transport=rejection(400, {"error": "invalid_grant"}),
+        )
+    assert exc.value.code == "invalid_grant"
+
+    with pytest.raises(ProviderError) as exc:
+        exchange_code(
+            "youtube", code="c", client_id="cid", client_secret="s",
+            redirect_uri="https://x.example.test/cb",
+            transport=rejection(503, {"error": "temporarily_unavailable"}),
+        )
+    assert exc.value.code is None
+
+
 def test_http_error_response_reports_safe_oauth_error(monkeypatch):
     def rejected(request, timeout):
         raise urllib.error.HTTPError(

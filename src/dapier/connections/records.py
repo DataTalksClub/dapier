@@ -40,6 +40,13 @@ STATUS_CONNECTED = "connected"
 # revocation; the connection must be reconnected before any use.
 STATUS_REVOKED = "revoked"
 
+# Key the token lifecycle (connections.tokens) sets on the stored token value
+# when the provider rejected its refresh with ``invalid_grant``: the grant is
+# dead until a new consent. It lives beside the token, not on the connection
+# item, because the worker may write this record but not operator connections;
+# the next stored grant (a successful refresh or a consent) has no such key.
+REFRESH_REJECTED = "refresh_rejected"
+
 # Providers that authenticate with a directly supplied token instead of an
 # OAuth consent round-trip (see importing.save_token_connection). Slack used
 # to be one of these; since the user-token OAuth flow (see oauth_providers)
@@ -291,13 +298,16 @@ def auto_refresh(item, stored=None):
 def health(item, stored=None, *, now=None):
     """Offline health: expiry needs consent only without automatic renewal.
 
-    A stored refresh credential allows get_access_token to renew on demand.
-    This is capability metadata, not a live provider check; revoked grants
-    still need reconnection, and provider rejection surfaces when used/tested.
+    A stored refresh credential allows get_access_token to renew on demand,
+    except one the provider already rejected at refresh (``REFRESH_REJECTED``
+    on the stored value): that grant has no renewal left and reads expired
+    until a new consent. This is capability metadata, not a live provider
+    check; other revoked grants still need reconnection, and their rejection
+    surfaces when used/tested.
     """
-    if item.get("status") == STATUS_REVOKED:
-        return "expired"
     stored = stored or {}
+    if item.get("status") == STATUS_REVOKED or stored.get(REFRESH_REJECTED):
+        return "expired"
     if auto_refresh(item, stored) or "expires_at" not in stored:
         return "ok"
     return "expired" if oauth_providers.is_expired(stored, now=now) else "ok"

@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from src.dapier.connections import tokens
+from src.dapier.connections import records, tokens
 from src.dapier.connections.records import BindingError
 from src.dapier.connections.credentials import VersionConflict
 from src.dapier.connections.tokens import TokenError, get_access_token, refresh_and_store, revoke_connection
@@ -75,13 +75,13 @@ def configure_store(monkeypatch, record, writes=None, conflicts=0):
     return state
 
 
-def transport_for(monkeypatch, *, token_response=None, verify_payload=None):
+def transport_for(monkeypatch, *, token_response=None, verify_payload=None, token_status=200):
     calls = []
 
     def fake(method, url, *, headers=None, body=None, timeout=15):
         calls.append({"method": method, "url": url, "headers": headers, "body": body})
         if "oauth2.googleapis.com/token" in url or "api.dropboxapi.com/oauth2/token" in url:
-            return 200, json.dumps(token_response or {}).encode()
+            return token_status, json.dumps(token_response or {}).encode()
         if "googleapis.com/youtube" in url or "api.dropboxapi.com/2/users/get_current_account" in url:
             return 200, json.dumps(verify_payload or {}).encode()
         raise AssertionError(f"unexpected url {url}")
@@ -236,6 +236,68 @@ def test_persistent_conflict_raises_token_error(monkeypatch):
     )
     with pytest.raises(TokenError):
         get_access_token(connection())
+
+
+def test_rejected_refresh_marks_the_stored_grant(monkeypatch):
+    writes = []
+    configure_client(monkeypatch)
+    configure_store(monkeypatch, stored_token(expires_at=100), writes=writes)
+    transport_for(
+        monkeypatch, token_status=400, token_response={"error": "invalid_grant"},
+        verify_payload={"items": [{"id": "UC1", "snippet": {}}]},
+    )
+    with pytest.raises(TokenError) as exc:
+        get_access_token(connection())
+    assert "invalid_grant" in str(exc.value)
+    # The token itself is untouched; the verdict rides beside it.
+    assert writes[0]["refresh_token"] == "refresh-1"
+    assert writes[0]["refresh_rejected"]["error"] == "invalid_grant"
+    assert records.health(connection(), writes[0]) == "expired"
+
+
+def test_transient_refresh_failure_marks_nothing(monkeypatch):
+    writes = []
+    configure_client(monkeypatch)
+    configure_store(monkeypatch, stored_token(expires_at=100), writes=writes)
+    transport_for(
+        monkeypatch, token_status=503, token_response={"error": "temporarily_unavailable"},
+        verify_payload={"items": [{"id": "UC1", "snippet": {}}]},
+    )
+    with pytest.raises(TokenError):
+        get_access_token(connection())
+    assert writes == []
+
+
+def test_successful_refresh_clears_the_rejection(monkeypatch):
+    writes = []
+    configure_client(monkeypatch)
+    configure_store(monkeypatch, stored_token(expires_at=100, refresh_rejected={
+        "error": "invalid_grant", "at": "2026-12-03T16:15:11+00:00"}), writes=writes)
+    transport_for(
+        monkeypatch,
+        token_response={"access_token": "a2", "expires_in": 3600},
+        verify_payload={"items": [{"id": "UC1", "snippet": {}}]},
+    )
+    token, _ = get_access_token(connection())
+    assert token == "a2"
+    assert "refresh_rejected" not in writes[0]
+
+
+def test_rejection_record_failure_does_not_mask_the_token_error(monkeypatch):
+    configure_client(monkeypatch)
+    configure_store(monkeypatch, stored_token(expires_at=100), conflicts=99)
+    transport_for(monkeypatch, token_status=400, token_response={"error": "invalid_grant"})
+    with pytest.raises(TokenError) as exc:
+        get_access_token(connection())
+    assert "invalid_grant" in str(exc.value)
+
+
+def test_rejected_grant_reads_needs_reconnect():
+    marked = stored_token(refresh_rejected={"error": "invalid_grant", "at": "earlier"})
+    assert records.health(connection(), marked["value"]) == "expired"
+    assert records.public_view(connection(), marked["value"])["health"] == "expired"
+    # Without the verdict the same value is a renewable, healthy grant.
+    assert records.health(connection(), stored_token()["value"]) == "ok"
 
 
 def test_missing_refresh_token_fails(monkeypatch):

@@ -6,10 +6,15 @@
   connection's binding: a different account never yields a token.
 - Concurrent refreshes cannot regress the stored secret: writes are
   version-conditional with one retry after re-reading.
+- A refresh the provider rejects (``invalid_grant``) marks the stored grant
+  as dead, so every surface reads the connection as needing reconnection.
 - Revocation clears tokens provider-side (best effort) and locally, so
   subsequent requests fail.
 """
 
+import logging
+
+from ..clock import now_iso
 from . import records as connections
 from .providers import oauth_clients, oauth_providers
 from .records import BindingError
@@ -19,7 +24,11 @@ from .credentials import (
     put_credential_if_version,
 )
 
+logger = logging.getLogger(__name__)
+
 STATUS_REVOKED = connections.STATUS_REVOKED
+# The token endpoint's verdict on a refresh token it no longer accepts.
+REJECTED_GRANT = "invalid_grant"
 PROVIDER_TOKEN_HANDLERS = {}
 
 
@@ -101,8 +110,10 @@ def _client_credentials(connection, stored):
 def refresh_and_store(connection, record, *, transport=None):
     """Refresh, verify, bind-check, then store. Returns ``(stored, refreshed)``.
 
-    Raises TokenError (transient/verify problems, nothing stored) or
-    BindingError (account mismatch, nothing stored, caller must audit loudly).
+    Raises TokenError (transient/verify problems, nothing stored; a grant
+    the provider rejected only marks the stored value, see
+    ``_mark_rejected_grant``) or BindingError (account mismatch, nothing
+    stored, caller must audit loudly).
     """
     stored = _stored_tokens(record)
     refresh_token = stored.get("refresh_token")
@@ -118,6 +129,8 @@ def refresh_and_store(connection, record, *, transport=None):
             transport=transport,
         )
     except oauth_providers.ProviderError as exc:
+        if exc.code == REJECTED_GRANT:
+            _mark_rejected_grant(connection, record, stored)
         raise TokenError(str(exc))
     normalized = oauth_providers.normalize_token_data(
         response, previous_refresh_token=refresh_token,
@@ -140,6 +153,25 @@ def refresh_and_store(connection, record, *, transport=None):
     except VersionConflict:
         raise
     return new_value, True, account_id, account_title
+
+
+def _mark_rejected_grant(connection, record, stored):
+    """Note the token endpoint's rejection on the stored value, best effort.
+
+    The unchanged value plus ``REFRESH_REJECTED``, written like a refresh:
+    a concurrent write that already replaced the record wins, and a failure
+    to record never masks the refresh result itself.
+    """
+    try:
+        put_credential_if_version(
+            f"oauth#{connection['connection_id']}",
+            {**stored, connections.REFRESH_REJECTED: {
+                "error": REJECTED_GRANT, "at": now_iso()}},
+            provider=connection["provider"], expected_version=record.get("version", 0),
+        )
+    except Exception:  # noqa: BLE001 — reporting must not mask the refresh result
+        logger.warning("refresh rejection record failed",
+                       extra={"connection_id": connection.get("connection_id")})
 
 
 def get_access_token(connection, *, transport=None, _retry=True):

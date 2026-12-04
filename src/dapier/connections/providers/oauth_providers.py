@@ -17,7 +17,16 @@ import urllib.request
 
 
 class ProviderError(Exception):
-    """A provider call failed. The message is already redacted."""
+    """A provider call failed. The message is already redacted.
+
+    ``code`` is the standard OAuth error code when the token endpoint
+    returned one (``invalid_grant`` for a grant it no longer accepts),
+    else None.
+    """
+
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
 
 
 class UnknownProviderError(KeyError):
@@ -289,7 +298,7 @@ def _form_post(url, fields, *, transport, timeout=15, headers=None):
             "unauthorized_client", "unsupported_grant_type", "invalid_scope",
         } else None
         suffix = f" ({safe_error})" if safe_error else ""
-        raise ProviderError(f"token endpoint returned HTTP {status}{suffix}")
+        raise ProviderError(f"token endpoint returned HTTP {status}{suffix}", code=safe_error)
     if data.get("error"):
         raise ProviderError("token endpoint returned an error")
     return data
