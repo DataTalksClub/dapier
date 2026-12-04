@@ -134,9 +134,12 @@ def _record_consent_attempt(connection_id, attempt, outcome, **detail):
     """Store the outcome of one consent attempt on the connection item.
 
     The browser only ever sees a redirect, so this is the CLI's (and the
-    console's) way to learn why a connect did not produce a new grant. Only
-    the ``last_consent`` attribute is written: no version or ``updated_at``
-    bump, so a failed attempt never looks like a stored grant.
+    console's) way to learn why a connect did not produce the grant it asked
+    for. Writing the ``last_consent`` attribute never bumps the version or
+    ``updated_at`` by itself, so a refused attempt never looks like a stored
+    grant. The one outcome that does store a grant (a partial one, kept
+    because the provider retired the previous token; see
+    ``oauth_callback``) says so with ``stored``.
     """
     if not connection_id:
         return
@@ -219,16 +222,26 @@ def oauth_callback(event):
         # scope extension existed.
         requested = set(connection.get("scopes") or [])
     granted_raw = token_data.get("scope")
+    missing = []
     if granted_raw:
         granted = set(str(granted_raw).split())
         missing = sorted(requested - granted)
-        if missing:
-            session._audit_event(connection["connection_id"], audit_log.CALLBACK, operator,
-                         outcome="error", error="missing scopes")
-            return finish("missing_scopes", requested=sorted(requested),
-                      granted=sorted(granted), missing=missing)
     else:
         granted = requested
+    # A partial grant is refused and the connection keeps the grant it had.
+    # That is only safe while the provider still honors the stored refresh
+    # token. Where a consent retires it (Zoom), the pair just minted is the
+    # only one the provider will accept, so it is verified, bound and stored
+    # below like a full grant, and the missing scopes are only reported.
+    keeps_stored_grant = not (
+        previous.get("refresh_token")
+        and oauth_providers.consent_retires_stored_refresh_token(connection["provider"])
+    )
+    if missing and keeps_stored_grant:
+        session._audit_event(connection["connection_id"], audit_log.CALLBACK, operator,
+                     outcome="error", error="missing scopes")
+        return finish("missing_scopes", requested=sorted(requested),
+                      granted=sorted(granted), missing=missing)
     try:
         account_id, account_title = oauth_providers.verify_account(
             connection["provider"], token_data["access_token"],
@@ -266,5 +279,10 @@ def oauth_callback(event):
                      outcome="error", error=str(exc))
         return finish("wrong_account")
     boto3.resource("dynamodb").Table(os.environ["CONNECTIONS_TABLE"]).put_item(Item=updated)
+    if missing:
+        session._audit_event(connection["connection_id"], audit_log.CALLBACK, operator,
+                             outcome="error", error="missing scopes")
+        return finish("missing_scopes", requested=sorted(requested),
+                      granted=sorted(granted), missing=missing, stored=True)
     session._audit_event(connection["connection_id"], audit_log.CALLBACK, operator, outcome="ok")
     return finish("connected", granted=sorted(granted))

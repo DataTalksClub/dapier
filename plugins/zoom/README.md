@@ -81,6 +81,14 @@ requested scope must be enabled on the Zoom app, or consent fails with
 "Permissions were not granted". Add write or webinar scopes later in
 Manage → Advanced or with `dapier connections edit --scopes`.
 
+Zoom accepts only the most recently issued refresh token, so a repeat
+consent that lacks a requested scope cannot leave the previous token in
+place: Dapier stores the token Zoom just issued, the connection keeps
+working with the permissions it does have, and its row (and
+`dapier connections connect`) names the missing one. Enable the scope in
+the Zoom app and reconnect to add it. A first consent that lacks a scope
+stores nothing.
+
 Check the Zoom account on the consent screen before approving. Dapier verifies
 the Zoom user ID and display name, then stores the OAuth access and refresh
 tokens write-only. Inspect `uv run dapier connections show zoom-api` to check

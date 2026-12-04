@@ -482,6 +482,25 @@ def test_connect_names_missing_scopes(monkeypatch, capsys):
     assert "NOT connected" in out and "Missing scopes: gmail.modify" in out
 
 
+def test_connect_names_partial_zoom_grant_that_was_stored(monkeypatch, capsys):
+    item = {"connection_id": "zoom-api", "provider": "zoom", "status": "connected",
+            "updated_at": "new", "granted_scopes": ["a"],
+            "last_consent": {"attempt": "t1", "outcome": "missing_scopes", "stored": True,
+                             "missing": ["meeting:delete:meeting"], "granted": ["a"]}}
+    _connect_run(monkeypatch, [
+        {"connection_id": "zoom-api", "provider": "zoom", "updated_at": "old"},
+        {"authorize_url": "u", "attempt": "t1", "requested_scopes": ["a", "meeting:delete:meeting"]},
+        item,
+    ])
+    assert commands.connections_connect("https://api.example.test", "zoom-api", "x") == 6
+    out, _ = capsys.readouterr()
+    assert "NOT connected" in out and "stored the grant the provider issued" in out
+    assert "kept its previous grant" not in out
+    assert "Missing scopes: meeting:delete:meeting" in out
+    assert "Zoom Marketplace app" in out
+    assert "Google withholds" not in out
+
+
 TRIGGER = {
     "name": "consulting",
     "address": "consulting@dtcdev.click",

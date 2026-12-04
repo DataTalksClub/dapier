@@ -24,6 +24,17 @@ def test_unknown_provider():
         get("myspace")
 
 
+def test_only_zoom_consent_retires_the_stored_refresh_token():
+    assert oauth_providers.consent_retires_stored_refresh_token("zoom")
+    for provider in ("dropbox", "google", "youtube", "slack"):
+        assert not oauth_providers.consent_retires_stored_refresh_token(provider)
+
+
+def test_retirement_rule_needs_a_known_provider():
+    with pytest.raises(UnknownProviderError):
+        oauth_providers.consent_retires_stored_refresh_token("myspace")
+
+
 def test_normalize_scopes_sorts_and_dedupes():
     assert normalize_scopes("dropbox", ["b", "a", "b", " "]) == ["a", "b"]
 

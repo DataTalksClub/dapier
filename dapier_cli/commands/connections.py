@@ -175,16 +175,28 @@ CONSENT_FAILURES = {
 }
 
 
-def _consent_failure(connection_id, report, requested):
+def _consent_failure(connection_id, report, requested, provider=None):
     outcome = report.get("outcome", "unknown")
-    print(f"NOT connected: {connection_id} kept its previous grant. "
-          f"{CONSENT_FAILURES.get(outcome, outcome)} (callback outcome: {outcome}).")
+    if report.get("stored"):
+        # The provider retires the stored token at every consent, so the
+        # callback kept the partial grant rather than strand the connection.
+        print(f"NOT connected: {connection_id} stored the grant the provider issued, "
+              f"but {CONSENT_FAILURES.get(outcome, outcome)} (callback outcome: {outcome}). "
+              f"The grant replaced the previous token and works with the permissions it has.")
+    else:
+        print(f"NOT connected: {connection_id} kept its previous grant. "
+              f"{CONSENT_FAILURES.get(outcome, outcome)} (callback outcome: {outcome}).")
     missing = report.get("missing") or []
     if missing:
         print("Missing scopes: " + " ".join(missing))
-        print("Google withholds a scope when the Workspace admin restricts it "
-              "(Admin console > Security > API controls) or the OAuth client's consent "
-              "screen does not list it; granular consent also lets the user untick it.")
+        if provider == "zoom":
+            print("Zoom grants only the permissions enabled on the Zoom Marketplace app: "
+                  "enable them there, or remove them from the connection "
+                  "(`dapier connections edit --scopes`) and connect again.")
+        else:
+            print("Google withholds a scope when the Workspace admin restricts it "
+                  "(Admin console > Security > API controls) or the OAuth client's consent "
+                  "screen does not list it; granular consent also lets the user untick it.")
     if report.get("granted"):
         print("Granted this time: " + " ".join(report["granted"]))
     return 6
@@ -222,7 +234,8 @@ def connections_connect(api_url, connection_id, agent, timeout=300, debug=False)
         if not attempt or report.get("attempt") != attempt:
             continue
         if report.get("outcome") != "connected":
-            return _consent_failure(connection_id, report, requested)
+            return _consent_failure(connection_id, report, requested,
+                                    before.get("provider"))
         missing = sorted(set(requested) - set(item.get("granted_scopes") or []))
         if item.get("updated_at") == before.get("updated_at") or missing:
             print(f"NOT connected: {connection_id} reported success but the stored "

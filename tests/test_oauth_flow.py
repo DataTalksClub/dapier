@@ -274,6 +274,93 @@ def test_callback_rejects_missing_scopes(monkeypatch):
         connections.items["youtube-personal"]["version"] == 1
 
 
+ZOOM_REQUESTED = ["meeting:delete:meeting", "meeting:read:meeting", "user:read:user"]
+ZOOM_GRANTED = "meeting:read:meeting user:read:user"
+
+
+def zoom_flow(monkeypatch, *, previous=None, status="ready"):
+    """A Zoom connection with a consent round ready to call back. The token
+    endpoint grants every requested scope but ``meeting:delete:meeting``."""
+    import urllib.request
+
+    connections, executions, stored, requests = configure(monkeypatch)
+
+    def zoom_urlopen(request, timeout=15):
+        if "zoom.us/v2/users/me" in request.full_url:
+            return TokenResponse({"id": "zoom-user-1", "first_name": "Ada"})
+        return TokenResponse({"access_token": "at-new", "refresh_token": "rt-new",
+                              "expires_in": 3600, "scope": ZOOM_GRANTED})
+
+    monkeypatch.setattr(urllib.request, "urlopen", zoom_urlopen)
+    seed_connection(
+        connections,
+        connection_id="zoom-api", provider="zoom", display_name="Zoom API",
+        scopes=list(ZOOM_REQUESTED),
+        granted_scopes=[] if previous is None else sorted(ZOOM_GRANTED.split()),
+        status=status, credential_id="oauth#zoom-api",
+    )
+    if previous is not None:
+        stored["oauth#zoom-api"] = dict(previous)
+    response = oauth_flow.oauth_start(start_event(), "zoom-api")
+    assert response["statusCode"] == 302
+    return connections, executions, stored, requests, response
+
+
+def zoom_callback(response):
+    result = oauth_flow.oauth_callback(callback_event(response))
+    assert result["statusCode"] == 302
+    return result
+
+
+def test_callback_keeps_zoom_pair_that_retires_the_stored_token(monkeypatch):
+    previous = {"access_token": "at-old", "refresh_token": "rt-old",
+                "expires_at": 1, "scope": ZOOM_GRANTED}
+    connections, _, stored, _, response = zoom_flow(monkeypatch, previous=previous, status="connected")
+
+    result = zoom_callback(response)
+
+    assert result["headers"]["location"] == "/connections?oauth=missing_scopes&connection=zoom-api"
+    # Zoom no longer accepts rt-old once it issued rt-new: keeping the old
+    # pair would leave a connected-looking connection that cannot refresh.
+    assert stored["oauth#zoom-api"]["refresh_token"] == "rt-new"
+    assert stored["oauth#zoom-api"]["access_token"] == "at-new"
+    item = connections.items["zoom-api"]
+    assert item["status"] == "connected"
+    assert item["verified_account_id"] == "zoom-user-1"
+    assert item["granted_scopes"] == sorted(ZOOM_GRANTED.split())
+    assert item["version"] == 2
+    report = item["last_consent"]
+    assert report["outcome"] == "missing_scopes"
+    assert report["missing"] == ["meeting:delete:meeting"]
+    assert report["stored"] is True
+
+
+def test_callback_refuses_partial_first_zoom_consent(monkeypatch):
+    connections, _, stored, _, response = zoom_flow(monkeypatch)
+
+    result = zoom_callback(response)
+
+    assert result["headers"]["location"] == "/connections?oauth=missing_scopes&connection=zoom-api"
+    assert stored == {}
+    item = connections.items["zoom-api"]
+    assert item["status"] == "ready"
+    assert item["version"] == 1
+    assert "stored" not in item["last_consent"]
+
+
+def test_callback_partial_zoom_grant_still_needs_the_bound_account(monkeypatch):
+    previous = {"access_token": "at-old", "refresh_token": "rt-old",
+                "expires_at": 1, "scope": ZOOM_GRANTED}
+    connections, _, stored, _, response = zoom_flow(monkeypatch, previous=previous, status="connected")
+    connections.items["zoom-api"]["expected_account_id"] = "zoom-user-2"
+
+    result = zoom_callback(response)
+
+    assert result["headers"]["location"] == "/connections?oauth=wrong_account&connection=zoom-api"
+    assert stored["oauth#zoom-api"] == previous
+    assert connections.items["zoom-api"]["version"] == 1
+
+
 def test_callback_rejects_expired_state(monkeypatch):
     import time as _time
 

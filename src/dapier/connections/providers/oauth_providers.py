@@ -96,6 +96,9 @@ PROVIDERS = {
         # Zoom's confidential token requests authenticate with HTTP Basic
         # credentials; the client secret never travels in the body.
         "auth": "basic",
+        # Zoom accepts only the most recently issued refresh token, so a
+        # consent that mints a new pair retires the pair stored before it.
+        "retires_stored_refresh_token": True,
     },
     "slack": {
         "authorization_url": SLACK_AUTHORIZATION_URL,
@@ -122,6 +125,17 @@ def get(provider_name):
         return PROVIDERS[provider_name]
     except KeyError:
         raise UnknownProviderError(provider_name)
+
+
+def consent_retires_stored_refresh_token(provider_name):
+    """Whether a completed authorization retires the refresh token already
+    stored for the connection.
+
+    True where the provider accepts only its newest refresh token (Zoom):
+    a callback that declines the pair just minted leaves the stored one
+    rejected with ``invalid_grant`` at the next refresh.
+    """
+    return bool(get(provider_name).get("retires_stored_refresh_token"))
 
 
 def normalize_scopes(provider_name, scopes):
