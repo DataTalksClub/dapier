@@ -206,6 +206,20 @@ def test_callback_success_is_single_use(monkeypatch):
     assert replay["headers"]["location"] == "/connections?oauth=session_expired&connection=youtube-personal"
 
 
+def test_callback_replaces_a_rejected_grant(monkeypatch):
+    connections, _, stored, _, response = start_flow(monkeypatch)
+    stored["oauth#youtube-personal"] = {
+        "access_token": "at-old", "refresh_token": "rt-old", "expires_at": 1,
+        "refresh_rejected": {"error": "invalid_grant", "at": "earlier"}}
+
+    result = oauth_flow.oauth_callback(callback_event(response))
+
+    assert result["headers"]["location"] == "/connections?oauth=connected"
+    # The new grant carries no verdict from the one it replaces.
+    assert "refresh_rejected" not in stored["oauth#youtube-personal"]
+    assert stored["oauth#youtube-personal"]["refresh_token"] == "rt"
+
+
 def test_callback_rejects_wrong_operator(monkeypatch):
     _, _, _, _, response = start_flow(monkeypatch)
     event = callback_event(response, subject="subject-2")

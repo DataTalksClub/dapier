@@ -374,3 +374,18 @@ def test_digest_excludes_renewable_tokens_but_keeps_revoked(monkeypatch, expiry)
         _connection("revoked", provider="dropbox", status="revoked"),
     ]))
     assert [(row["connection_id"], row["expires_state"]) for row in rows] == [("revoked", "expired")]
+
+
+@pytest.mark.parametrize("expiry", [REAL_NOW - timedelta(hours=2), REAL_NOW + timedelta(hours=12)])
+def test_digest_keeps_a_grant_the_provider_rejected(monkeypatch, expiry):
+    # A refresh token is stored, so the grant looks renewable; the token
+    # endpoint already rejected it, which is what the digest must say.
+    _expiring_store(monkeypatch, {
+        "zoom-api": {"access_token": "at", "refresh_token": "rt",
+                     "expires_at": int(expiry.timestamp()),
+                     "refresh_rejected": {"error": "invalid_grant", "at": "earlier"}},
+    })
+    rows = connection_digest.expiring(48, now=REAL_NOW, table=FakeTable([
+        _connection("zoom-api", provider="zoom"),
+    ]))
+    assert [(row["connection_id"], row["expires_state"]) for row in rows] == [("zoom-api", "expired")]
