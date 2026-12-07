@@ -413,7 +413,7 @@ _LEAN_SCAN = {
 }
 
 
-def _scan_items(filtered=False, lean=False):
+def _scan_items(filtered=False, lean=False, workflow_id=None, since=None, before=None):
     """The scanned window for a list call: ``(items, bounded)``.
 
     Each pull is bounded and the walk stops at the table's end or the page
@@ -431,10 +431,30 @@ def _scan_items(filtered=False, lean=False):
     callers that only count and label runs, such as the error digest: a
     20-page failure scan otherwise holds thousands of full payloads in memory.
     The rows then have no ``event_summary``/``delayed_until``.
+
+    ``workflow_id``/``since``/``before`` are pushed to DynamoDB as a
+    server-side FilterExpression when given: the scan still walks the same
+    pages, but only matching executions travel back. A workflow-filtered list
+    with a recent time range (the dev-mailbox CLI) otherwise pulls thousands
+    of full payloads and times out before the API responds. Client-side
+    filtering stays authoritative — the server filter is a conservative
+    superset (legacy rows without ``workflow_id`` still come back).
     """
     table = _table()
     items = []
     kwargs = {"Limit": SCAN_PAGE_SIZE, **(_LEAN_SCAN if lean else {})}
+    filt = None
+    if workflow_id:
+        workflow_match = Attr("workflow_id").eq(workflow_id) | Attr("workflow_id").not_exists()
+        filt = workflow_match if filt is None else (filt & workflow_match)
+    if since:
+        cond = Attr("started_at").gte(str(since))
+        filt = cond if filt is None else (filt & cond)
+    if before:
+        cond = Attr("started_at").lt(str(before))
+        filt = cond if filt is None else (filt & cond)
+    if filt is not None:
+        kwargs["FilterExpression"] = filt
     budget = MAX_FILTERED_SCAN_PAGES if filtered else MAX_SCAN_PAGES
     for _ in range(budget):
         page = table.scan(**kwargs)
@@ -444,6 +464,44 @@ def _scan_items(filtered=False, lean=False):
             return items, False
         kwargs["ExclusiveStartKey"] = last
     return items, True
+
+
+def _hydrate_page(page_runs):
+    """Fill display-only fields for a lean-scanned page.
+
+    A lean scan drops ``input``/``output`` to keep the window transfer small;
+    the list rows still carry the console/CLI ``event_summary`` line and the
+    parked-run ``delayed_until`` moment, which both need those payloads. One
+    GSI query per page row (``limit`` rows, not the whole window) rebuilds
+    just those two fields from the run's full steps. Failures keep the lean
+    row — the scan already proved the run exists.
+    """
+    if not page_runs:
+        return page_runs
+    table = _table()
+    for run in page_runs:
+        run_id = run.get("run_id")
+        if not run_id:
+            continue
+        try:
+            full_items = table.query(
+                IndexName=GSI_NAME,
+                KeyConditionExpression=Key("run_id").eq(run_id),
+            ).get("Items", [])
+        except Exception:
+            continue
+        if not full_items:
+            continue
+        try:
+            full = run_summary(run_id, full_items)
+        except Exception:
+            continue
+        run["event_summary"] = full.get("event_summary")
+        if full.get("delayed_until") is not None:
+            run["delayed_until"] = full.get("delayed_until")
+        else:
+            run.pop("delayed_until", None)
+    return page_runs
 
 
 def _export_window(max_rows):
@@ -612,17 +670,60 @@ def api_list(limit=25, workflow_id=None, status=None, since=None, before=None,
         return 400, {"error": "Invalid page token"}
     query = str(q or "").strip().lower()
     narrowed = bool(workflow_id or status or since or before or query)
-    scan_args = {"lean": True} if lean and not query else {}
-    items, clipped = _scan_items(filtered=narrowed, **scan_args)
-    grouped = _grouped(items)
-    runs = [run_summary(run_id, group) for run_id, group in grouped.items()]
-    _derive_recovered(runs)
-    runs = [run for run in runs
-            if _wanted(run, workflow_id=workflow_id, status=status,
-                       since=since, before=before)]
     if query:
+        # Content search needs the recorded payloads; push the cheap
+        # server-side narrowings so the full scan carries less.
+        items, clipped = _scan_items(filtered=narrowed, lean=False,
+                                     workflow_id=workflow_id,
+                                     since=since, before=before)
+        grouped = _grouped(items)
+        runs = [run_summary(run_id, group) for run_id, group in grouped.items()]
+        _derive_recovered(runs)
+        runs = [run for run in runs
+                if _wanted(run, workflow_id=workflow_id, status=status,
+                           since=since, before=before)]
         runs = [run for run in runs
                 if query in _search_blob(run["run_id"], grouped[run["run_id"]])]
+    elif lean:
+        # Explicit lean callers (error digest, latest-by-workflow) keep the
+        # payload-free rows; they never show event_summary/delayed_until.
+        items, clipped = _scan_items(filtered=narrowed, lean=True,
+                                     workflow_id=workflow_id,
+                                     since=since, before=before)
+        grouped = _grouped(items)
+        runs = [run_summary(run_id, group) for run_id, group in grouped.items()]
+        _derive_recovered(runs)
+        runs = [run for run in runs
+                if _wanted(run, workflow_id=workflow_id, status=status,
+                           since=since, before=before)]
+    else:
+        # Default list: lean scan (small transfer) then hydrate only the page
+        # rows' display fields. A workflow + since list otherwise pulls
+        # thousands of full executions and times out the Lambda/API Gateway.
+        items, clipped = _scan_items(filtered=narrowed, lean=True,
+                                     workflow_id=workflow_id,
+                                     since=since, before=before)
+        grouped = _grouped(items)
+        runs = [run_summary(run_id, group) for run_id, group in grouped.items()]
+        _derive_recovered(runs)
+        runs = [run for run in runs
+                if _wanted(run, workflow_id=workflow_id, status=status,
+                           since=since, before=before)]
+        runs.sort(key=_sort_key, reverse=True)
+        if token_key is not None:
+            runs = [run for run in runs if _sort_key(run) < token_key]
+        page = runs[:limit]
+        more = len(runs) > limit
+        _hydrate_page(page)
+        return 200, {
+            "runs": page,
+            "paging": {
+                "next": _encode_token(page[-1]) if more and page else None,
+                "limit": limit,
+                "filtered": bool(narrowed or next_token),
+                "bounded": clipped,
+            },
+        }
     runs.sort(key=_sort_key, reverse=True)
     if token_key is not None:
         runs = [run for run in runs if _sort_key(run) < token_key]
