@@ -77,6 +77,16 @@ ARMED_RULES = {
     "steps.get-hub-refresh-url.output.value": {"prefix": "http"},
     "steps.get-hub-refresh-token.output.value": {"exists": True},
 }
+# dev-mailbox reads GrokBot usage only for a wake event (routine alerts and
+# drills never route to Hub, so they must not spend the request).
+DEV_WAKE_RULE = {"steps.classify-email.output.result.wake": {"equals": True}}
+WAKE_CLASSIFIED = {"classify-email": {"status": "completed", "output": {"result": {"wake": True}}}}
+
+
+def _armed_rules(workflow_id):
+    return {**DEV_WAKE_RULE, **ARMED_RULES} if workflow_id == "dev-mailbox" else ARMED_RULES
+
+
 ARMED_GETTERS = (
     "get-hub-usage-url", "get-hub-messages-url", "get-hub-api-token",
     "get-hub-recipient", "get-hub-refresh-url", "get-hub-refresh-token",
@@ -134,7 +144,7 @@ def test_fallback_definition(workflow_id, role, recipient):
 
     armed = next(a for a in wf["actions"] if a.get("id") == "grok-fallback-armed")
     assert armed["type"] == "condition"
-    assert armed.get("when") == ARMED_RULES
+    assert armed.get("when") == _armed_rules(workflow_id)
     check = armed.get("then") or []
     assert [a.get("id") for a in check] == ["check-grokbot-usage"]
     assert check[0]["method"] == "GET"
@@ -211,14 +221,18 @@ def test_fallback_armed_only_when_fully_configured(workflow_id, role, recipient)
     wf = _load(workflow_id)
     armed = next(a for a in wf["actions"] if a.get("id") == "grok-fallback-armed")
     rules = predicate_rules(armed)
-    assert rules == ARMED_RULES
-    data = {"steps": HUB_KEYS_CONFIGURED}
+    assert rules == _armed_rules(workflow_id)
+    configured = {**HUB_KEYS_CONFIGURED, **WAKE_CLASSIFIED}
+    data = {"steps": configured}
     assert evaluate_rules(rules, data) is True
     for missing in ARMED_GETTERS:
-        partial = {k: v for k, v in HUB_KEYS_CONFIGURED.items() if k != missing}
+        partial = {k: v for k, v in configured.items() if k != missing}
         assert evaluate_rules(rules, {"steps": partial}) is False
-        empty = {**HUB_KEYS_CONFIGURED, missing: {"status": "completed", "output": {"value": "", "found": False}}}
+        empty = {**configured, missing: {"status": "completed", "output": {"value": "", "found": False}}}
         assert evaluate_rules(rules, {"steps": empty}) is False
+    if workflow_id == "dev-mailbox":
+        routine = {**configured, "classify-email": {"status": "completed", "output": {"result": {"wake": False}}}}
+        assert evaluate_rules(rules, {"steps": routine}) is False
 
 
 # --- decide-grok-route: the divert decision ---------------------------------
@@ -659,6 +673,10 @@ def test_dev_chain_routine_alert_ingests_oncall_only():
     urls = [c["url"] for c in calls]
     assert "https://bot.example.invalid/hook" not in urls
     assert "https://hub.dtcdev.click/api/messages" not in urls
+    # No GrokBot usage read either: a routine run never touches Hub, so an
+    # expired Hub bearer cannot stamp it with an HTTP 401.
+    assert "https://hub.dtcdev.click/api/quota/grokbot" not in urls
+    assert step_outputs["grok-fallback-armed"]["output"]["branch"] == "else"
     assert urls.count("https://hub.dtcdev.click/webhooks/oncall") == 1
     assert step_outputs["verify-delivery"]["status"] == "completed"
     assert step_outputs["verify-delivery"]["output"]["result"]["routed_to"] == "none"

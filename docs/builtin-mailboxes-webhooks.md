@@ -272,7 +272,10 @@ Hub-side contract (agent-hub intake 408b585e, deployed on the same Hub):
 Workflow behavior (all three mailboxes, `route` condition):
 
 - `grok-fallback-armed` runs the usage check only when all six hub storage
-  keys below are provisioned; otherwise no Hub call is made.
+  keys below are provisioned; otherwise no Hub call is made. In `dev-mailbox`
+  it also requires the classifier's `wake: true`: routine alerts and drills
+  never route to Hub, so they make no Hub call (and an expired Hub bearer
+  cannot mark their runs with an HTTP 401).
 - `decide-grok-route` diverts only when the check completed with
   `below_threshold: true` **and** `fresh: true`. Fail-safe by design: a Hub
   outage (skipped/failed check), stale evidence, or half-provisioned storage

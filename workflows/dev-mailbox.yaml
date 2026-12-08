@@ -448,7 +448,13 @@ actions:
         on_error: continue
   - id: grok-fallback-armed
     type: condition
+    # Only a wake event reads GrokBot usage: decide-grok-route ignores the
+    # check for routine/drill mail (route none) and for a failed ingest
+    # (webhook fallback), so asking Hub on every alert only spent a request
+    # and stamped each routine run with the usage check's error.
     when:
+      steps.classify-email.output.result.wake:
+        equals: true
       steps.get-hub-usage-url.output.value:
         prefix: "http"
       steps.get-hub-messages-url.output.value:
