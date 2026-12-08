@@ -30,12 +30,13 @@ class _LateBinding:
 
 
 from ...auth import actors, api_tokens, authz, device_sessions, visibility
-from ...auth.dtc_auth import auth_config
+from ...auth.dtc_auth import auth_config, is_issuer_token
 from ...http import bearer_token as _bearer
 from .. import designer_store
 
 audit = _LateBinding("audit")
 verify_id_token = _LateBinding("verify_id_token")
+verify_issuer_token = _LateBinding("verify_issuer_token")
 
 
 RATE_WINDOW_SECONDS = 60
@@ -95,11 +96,13 @@ def _client_ip(event):
 def authenticate(event):
     """Return ``(subject, None)`` or ``(None, error_response)``.
 
-    Three bearer kinds: a Dapier-issued API token (``dap_…``) authenticates
-    as its machine subject, a device session (``dapd_…``) as the operator
-    DTC subject that approved the pairing, and any other value is verified
-    as a DTC ID token. API tokens work even where CLI token issuance is
-    unconfigured.
+    Bearer kinds: a Dapier-issued API token (``dap_…``) authenticates as
+    its machine subject; a shared-issuer access token (oauth.dtcdev.click,
+    audience = this API, what ``dapier auth login`` stores) as the signed-in
+    person's DTC subject; a legacy device session (``dapd_…``, issued before
+    sign-in moved to the shared issuer) as the operator that approved it;
+    and any other value is verified as a DTC Cognito ID token. API tokens
+    and issuer tokens work even where Cognito CLI issuance is unconfigured.
     """
     token = _bearer(event)
     if not token:
@@ -118,6 +121,17 @@ def authenticate(event):
             return None, _json_response(401, {"error": "Invalid Dapier device session"})
         event["_dtc_claims"] = {"sub": paired["subject"], "email": paired["email"]}
         return str(paired["subject"]), None
+
+    if is_issuer_token(token):
+        try:
+            claims = verify_issuer_token(token)
+        except Exception:
+            return None, _json_response(401, {"error": "Invalid DTC identity"})
+        subject = claims.get("sub")
+        if not subject:
+            return None, _json_response(401, {"error": "Invalid DTC identity"})
+        event["_dtc_claims"] = claims
+        return str(subject), None
 
     cli_client_id = auth_config().get("cli_client_id", "")
     if not cli_client_id:

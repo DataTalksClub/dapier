@@ -41,15 +41,18 @@ modules inside Dapier are welcome so no single admin module grows indefinitely.
 1. Human operators use DTC shared auth. Keep the existing web OIDC flow. Add
    an explicit operator authorization check after authentication; a valid DTC
    account alone does not grant credential administration.
-2. The CLI uses the same DTC issuer. Default: device pairing — the CLI shows
-   a code, the operator approves it on the dapier `/device` page after DTC
-   sign-in, and the API issues a revocable, rotating device session that
-   authenticates as the operator's stable subject (Cognito has no native
-   RFC 8628 grant). Alternative: authorization-code + PKCE with a loopback
-   callback and a dedicated public/native CLI client registered in the
-   shared-auth stack. Neither flow copies a web session cookie or stores a
-   DTC password in the CLI. The API verifies the operator's subject and
-   expiry on every call.
+2. The CLI signs in on the shared DTC issuer (oauth.dtcdev.click), the same
+   path as `dataops login`: the issuer's RFC 8628 device grant through
+   DataTalksClub/auth `dtc_device_login.issuer`, approved on the issuer's
+   `/device` page (Google SSO, verified `@datatalks.club` only). The API
+   accepts the issuer's RS256 access token when its audience is the Dapier
+   resource (`DAPIER_RESOURCE`, `https://dapier.dtcdev.click`) and
+   `token_use` is `access`; its subject is the shared Cognito subject, so
+   grants and operator checks are unchanged. Dapier runs no pairing page or
+   pairing endpoints; device sessions issued before the switch still resolve,
+   rotate and revoke until they expire. The CLI never copies a web session
+   cookie or stores a DTC password. The API verifies the subject and expiry on
+   every call.
 3. Store connection grants keyed by stable DTC subject and agent identity, with
    explicit connection ID and allowed operation (`use`, `connect`, `admin`).
    Deny by default. A caller cannot name an arbitrary agent to gain its grants.

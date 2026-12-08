@@ -56,9 +56,6 @@ def _static(path):
         "/terms": ("terms.html", "text/html; charset=utf-8"),
         DESIGNER_APP_VIEW: ("designer.html", "text/html; charset=utf-8"),
         "/assets/email-message.html": ("email-message.html", "text/html; charset=utf-8"),
-        # The CLI device-pairing page (dapier auth login).
-        "/device": ("device.html", "text/html; charset=utf-8"),
-        "/assets/js/device.js": ("js/device.js", "text/javascript; charset=utf-8"),
         "/assets/app.css": ("app.css", "text/css; charset=utf-8"),
         "/assets/public.css": ("public.css", "text/css; charset=utf-8"),
         "/assets/app.js": ("app.js", "text/javascript; charset=utf-8"),
@@ -640,10 +637,31 @@ def _telegram_hook(event, name, body):
     return _response(200, {"accepted": True, "event_id": event_id})
 
 
+def _device_moved(query):
+    """CLI sign-in is approved on the shared issuer; Dapier has no device page.
+
+    Old links and muscle memory land here, so send them (code kept) to the
+    issuer's approval page, the same one `dataops login` uses.
+    """
+    from urllib.parse import urlencode
+
+    from ..auth.dtc_auth import issuer_config
+
+    code = str((query or {}).get("code") or "").strip()
+    target = f"{issuer_config()['issuer']}/device"
+    if code:
+        target = f"{target}?{urlencode({'code': code})}"
+    return _response(302, "", "text/plain; charset=utf-8",
+                     headers={"location": target, "cache-control": "no-store"})
+
+
 def handler(event, _context):
     request = event.get("requestContext", {}).get("http", {})
     method, path = request.get("method"), request.get("path", "")
     query = event.get("queryStringParameters") or {}
+
+    if method == "GET" and path == "/device":
+        return _device_moved(query)
 
     if method == "GET":
         static = _static(path)

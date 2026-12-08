@@ -32,7 +32,7 @@ from ... import audit  # noqa: F401
 from .. import overview, runs  # noqa: F401
 from ...engine import usage  # noqa: F401
 from ...auth import api_tokens, authz, session  # noqa: F401
-from ...auth.dtc_auth import verify_id_token  # noqa: F401
+from ...auth.dtc_auth import verify_id_token, verify_issuer_token  # noqa: F401
 from ...connections import tokens  # noqa: F401
 
 # require_operator and authenticate call these through common's namespace;
@@ -40,6 +40,7 @@ from ...connections import tokens  # noqa: F401
 # caller (the facade imports below keep the real functions for direct use).
 common.authenticate = common._LateBinding("authenticate")
 common.verify_id_token = common._LateBinding("verify_id_token")
+common.verify_issuer_token = common._LateBinding("verify_issuer_token")
 common.audit = common._LateBinding("audit")
 
 
@@ -78,14 +79,9 @@ def _route(event, method, path):
         return typed
     if method == "GET" and path == "/api/agent/config":
         return public_config()
-    if method == "POST" and path == "/api/agent/device/start":
-        return device_start(event)
-    if method == "POST" and path == "/api/agent/device/token":
-        return device_token(event)
-    if method == "GET" and path == "/api/agent/device/pending":
-        return device_pending(event)
-    if method == "POST" and path == "/api/agent/device/approve":
-        return device_approve(event)
+    if path in ("/api/agent/device/start", "/api/agent/device/token",
+                "/api/agent/device/pending", "/api/agent/device/approve"):
+        return device_pairing_moved(event)
     if method == "POST" and path == "/api/agent/device/refresh":
         return device_refresh(event)
     if method == "POST" and path == "/api/agent/device/revoke":

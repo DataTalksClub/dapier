@@ -191,6 +191,10 @@ Globals:
         # declared gmail.readonly/gmail.send; empty keeps the declaration.
         GMAIL_SCOPES: !Ref GmailScopes
         AUTH_ISSUER: !Ref AuthIssuer
+        # CLI human sign-in: the shared DTC issuer's access tokens, bound to
+        # this API's registered resource (src/dapier/auth/dtc_auth.py).
+        SHARED_ISSUER_URL: https://oauth.dtcdev.click
+        DAPIER_RESOURCE: !Sub https://${DomainName}
         AUTH_JWKS_URL: !Ref AuthJwksUrl
         OPERATOR_EMAILS: !Ref OperatorEmails
         OPERATOR_SUBJECTS: !Ref OperatorSubjects
@@ -565,7 +569,8 @@ Resources:
         DesignerEmbed:
           Type: HttpApi
           Properties: {ApiId: !Ref Api, Path: '/designer/{proxy+}', Method: GET}
-        # The CLI device-pairing page (dapier auth login).
+        # Old CLI device-page links: redirected to the shared issuer's
+        # https://oauth.dtcdev.click/device (router._device_moved).
         DevicePairing:
           Type: HttpApi
           Properties: {ApiId: !Ref Api, Path: /device, Method: GET}
@@ -1546,8 +1551,8 @@ Resources:
         - {AttributeName: key, KeyType: RANGE}
       PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
 
-  # Pending CLI device pairings and issued CLI device sessions
-  # (src/dapier/auth/device_sessions.py). Everything carries a TTL.
+  # Legacy CLI device sessions issued before `dapier auth login` moved to the
+  # shared issuer (src/dapier/auth/device_sessions.py). Everything carries a TTL.
   DeviceSessionsTable:
     Type: AWS::DynamoDB::Table
     Properties:
