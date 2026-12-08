@@ -6,9 +6,9 @@
 # ages only) and mails dev@ and Alexey when the backlog is older than
 # 10 minutes, the poller heartbeat is older than 5 minutes or missing, Hub is
 # unreachable, the oldest unprocessed oncall item is older than 30 minutes, or
-# ops-watchdog has failed 3+ times in a row. One incident = one mail (4h
-# reminder at most, even if the problem set changes); a recovery mail follows
-# after 5 minutes of continuous green. Drill bodies mail dev@ only.
+# ops-watchdog has failed 3+ times in a row. One incident = one mail, however
+# long it lasts and even if the problem set changes; a recovery mail follows
+# after 5 minutes (300s) of continuous green. Drill bodies mail dev@ only.
 id: hub-oncall-watchdog
 enabled: true
 description: Every 5 minutes, alert dev@ and Alexey once per incident when the Hub2 oncall drain is stalled, the oncall backlog is older than 30m, ops-watchdog keeps failing, the poller heartbeat is stale or missing, or Hub is unreachable; mail again after 5m of green
@@ -43,16 +43,15 @@ actions:
     type: code
     code: |
       # Episode state machine (alert-coverage audit GAP-02): one incident =
-      # one [hub-drain-down] mail on open, one 4h reminder at most, one
-      # recovery mail after >=5m of continuous green. Problems merge the Hub
+      # exactly one [hub-drain-down] mail per incident (no reminders), one
+      # recovery mail after >=300s of continuous green. Problems merge the Hub
       # health endpoint's own list with thresholds computed here:
       #   oldest_unprocessed_age_sec > 1800, watchdog_consecutive_failures >= 3,
       # and a monitoring gap when Hub answers without a poller heartbeat.
       # A body flagged drill (or a [DRILL] drill marker) is ops-only: the
       # mail goes to dev@ with a [DRILL] subject and never to Alexey.
       from datetime import datetime, timezone
-      REMIND_EVERY = 4 * 3600
-      GREEN_FOR = 270            # 5m schedule tick minus jitter
+      GREEN_FOR = 300            # 5m of continuous green, never less
       BACKLOG_SEC = 1800
       WATCHDOG_FAILS = 3
       now = datetime.now(timezone.utc)
@@ -87,14 +86,17 @@ actions:
       green_raw = str(((steps.get("get-green-since") or {}).get("output") or {}).get("value") or "")
       green_since = _when(green_raw)
       in_episode = bool(last_raw)
-      alert = remind = recover = False
+      # A drill episode stays a drill until it recovers, even when the green
+      # health body no longer carries the drill flag: its recovery mail is
+      # ops-only too.
+      if in_episode and last_reason.startswith("drill:"):
+          drill = True
+      alert = recover = False
       set_green = clear_green = False
       if problems:
           clear_green = bool(green_raw)          # a flap resets the green clock
           if not in_episode:
-              alert = True                       # open: one mail
-          elif last is None or (now - last).total_seconds() >= REMIND_EVERY:
-              alert = remind = True              # reminder, 4h max
+              alert = True                       # open: the incident's only mail
       else:
           if in_episode:
               if green_since is None:
@@ -126,19 +128,19 @@ actions:
           "On the Hetzner host: systemctl --user status agent-hub-oncall-poller.timer ops-watchdog.service",
           "journalctl --user -u agent-hub-oncall-poller.service -u ops-watchdog.service -n 50",
           "Runbook: agent-hub docs/NODE-VM-DEPLOY.md (oncall section). Dapier workflow: hub-oncall-watchdog.",
-          "One mail per incident; 4h reminder at most; a recovery mail follows after 5m of green.",
+          "One mail per incident; a recovery mail follows after 5m of continuous green.",
       ]
       prefix = "[DRILL] " if drill else ""
       output = {
           "now": now.isoformat(timespec="seconds"),
           "alert": bool(alert and not drill),
           "alert_drill": bool(alert and drill),
-          "reminder": bool(remind),
           "recover": bool(recover and not drill),
           "recover_drill": bool(recover and drill),
           "set_green": bool(set_green),
           "clear_green": bool(clear_green),
-          "marker": (last_at if in_episode and not remind and last else now.isoformat(timespec="seconds")) + "|" + reason,
+          "marker": ((last_at if in_episode and last else now.isoformat(timespec="seconds"))
+                     + "|" + ("drill:" if drill else "") + reason),
           "subject": prefix + "[hub-drain-down] Hub2 oncall drain unhealthy: " + reason,
           "text": "\n".join(lines),
       }
@@ -171,6 +173,10 @@ actions:
         to: dev@dtcdev.click
         subject: "{steps.decide.output.result.subject}"
         text: "{steps.decide.output.result.text}"
+      - id: set-alerted-drill
+        type: storage_set
+        key: last_alert
+        value: "{steps.decide.output.result.marker}"
     else: []
   - id: maybe-set-green
     type: condition
@@ -209,6 +215,25 @@ actions:
         type: storage_delete
         key: last_alert
       - id: clear-green-after-recovery
+        type: storage_delete
+        key: green_since
+    else: []
+  - id: maybe-recover-drill
+    type: condition
+    when:
+      steps.decide.output.result.recover_drill:
+        equals: true
+    then:
+      - id: send-recovered-drill
+        type: email_send
+        sender: alerts@dtcdev.click
+        to: dev@dtcdev.click
+        subject: "[DRILL] [hub-drain-recovered] Hub2 oncall drain is healthy again"
+        text: "{steps.decide.output.result.text}"
+      - id: clear-alerted-drill
+        type: storage_delete
+        key: last_alert
+      - id: clear-green-after-recovery-drill
         type: storage_delete
         key: green_since
     else: []

@@ -266,6 +266,13 @@ actions:
                   return found.group(1)
           return ""
 
+      # Hard drill guard beats the principal-drill path: a drill that carries
+      # a user-facing outage marker is an outage drill, so it stays ops-only
+      # (drill_alert, wake=False) even from the allowlisted drill sender.
+      if drill_mail and any(m in haystack for m in user_markers):
+          drill_mail = False
+          simulate = ""
+
       output = None
       if drill_mail or principal_mail:
           # Mail the principal sends to dev@ always wakes Developer and gets a
@@ -517,7 +524,14 @@ actions:
       route = "webhook"
       reason = "routine_oncall_only"
       simulate = str(classification.get("simulate") or "")
-      if ingest_failed:
+      if ingest_failed and (classification.get("kind") == "drill_alert"
+                            or classification.get("reason") == "drill_alert"):
+          # A drill is ops-only even when the ingest fails: never fall back
+          # to the Developer webhook. verify-delivery still fails the run on
+          # the missing ingest, so Dapier retries it.
+          route = "none"
+          reason = "oncall_ingest_failed_drill_ops_only"
+      elif ingest_failed:
           reason = "oncall_ingest_failed_fallback"
       elif simulate:
           # Drill only (allowlisted drill sender): the Developer wake is

@@ -747,6 +747,33 @@ def test_dev_classifier_allowlisted_drill_sender_takes_the_principal_path(subjec
     }
 
 
+@pytest.mark.parametrize("subject", [
+    "[DRILL] [OUTAGE] prod down",
+    "[drill] [drill:grok-fail] [USER-FACING] checkout broken",
+    "[drill] [drill:route-none] UF_user_flow_5xx firing",
+    "[drill] Alarm: \"dapier-api-5xx\" -> ALARM",
+])
+def test_dev_classifier_outage_drill_from_the_drill_sender_never_wakes(subject):
+    data = {"route": "dev", "sender": {"addresses": ["no-reply@dtcdev.click"]},
+            "recipients": {"matched": ["dev@dtcdev.click"]},
+            "message_id": "<010201a2drill@eu-west-1.amazonses.com>"}
+    result = _classify(subject, data=data)
+    assert result["wake"] is False
+    assert result["reason"] == "drill_alert" and result["kind"] == "drill_alert"
+    assert "principal" not in result and not result.get("simulate")
+
+
+def test_decide_drill_alert_never_falls_back_to_the_developer_webhook():
+    failed = {"status": "failed", "output": {}, "error": "http_request returned HTTP 503"}
+    drill = {"wake": False, "reason": "drill_alert", "kind": "drill_alert"}
+    result = _decide(drill, failed)
+    assert result["route"] == "none"
+    assert result["reason"] == "oncall_ingest_failed_drill_ops_only"
+    # Non-drill mail keeps the fail-safe webhook fallback.
+    routine = _decide({"wake": False, "reason": "routine_alert"}, failed)
+    assert (routine["route"], routine["reason"]) == ("webhook", "oncall_ingest_failed_fallback")
+
+
 @pytest.mark.parametrize("data,subject", [
     ({"route": "dev", "sender": {"addresses": ["no-reply@dtcdev.click"]}}, "no drill marker"),
     ({"route": "dev", "sender": {"addresses": ["no-reply@dtcdev.click"]}}, "Dapier run failed: [drill] x"),

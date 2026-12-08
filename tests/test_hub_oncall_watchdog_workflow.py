@@ -71,16 +71,20 @@ def _ago(**kw):
     return (datetime.now(timezone.utc) - timedelta(**kw)).isoformat(timespec="seconds")
 
 
-def test_watchdog_one_incident_one_alert_with_four_hour_reminder():
+def test_watchdog_one_incident_one_alert_without_reminders():
     # Inside an open episode the problem set may change without re-alerting.
     open_ep = _ago(minutes=10) + "|backlog_stale,poller_stale"
     assert _decide(_ok(STALLED), open_ep)["alert"] is False
     changed = {**STALLED, "problems": ["poller_stale"]}
     assert _decide(_ok(changed), open_ep)["alert"] is False
-    # Not even after an hour: reminders are 4h apart.
-    assert _decide(_ok(STALLED), _ago(minutes=61) + "|backlog_stale,poller_stale")["alert"] is False
-    reminder = _decide(_ok(STALLED), _ago(hours=5) + "|backlog_stale,poller_stale")
-    assert reminder["alert"] is True and reminder["reminder"] is True
+    # However long the incident lasts, it never mails again.
+    for hours in (1, 4, 5, 30):
+        opened_at = _ago(hours=hours)
+        late = _decide(_ok(STALLED), opened_at + "|backlog_stale,poller_stale")
+        assert late["alert"] is False and late["alert_drill"] is False
+        assert "reminder" not in late
+        # The stored open time is kept, so the episode never restarts.
+        assert late["marker"].split("|")[0] == opened_at
 
 
 def test_watchdog_triggers_on_oldest_unprocessed_over_30_minutes():
@@ -118,7 +122,11 @@ def test_watchdog_recovers_only_after_five_minutes_of_green():
     assert first["set_green"] is True and first["recover"] is False
     # Green for less than 5m: still no recovery.
     assert _decide(_ok(HEALTHY), episode, _ago(minutes=2))["recover"] is False
+    # Under 300s of green never recovers (no tick-jitter discount).
+    for seconds in (270, 275, 299):
+        assert _decide(_ok(HEALTHY), episode, _ago(seconds=seconds))["recover"] is False
     # Green for >= 5m: one recovery.
+    assert _decide(_ok(HEALTHY), episode, _ago(seconds=300))["recover"] is True
     done = _decide(_ok(HEALTHY), episode, _ago(minutes=5, seconds=5))
     assert done["recover"] is True and done["alert"] is False
     # Flap: a problem during the green window resets the clock and does not re-alert.
@@ -135,7 +143,7 @@ def test_watchdog_drill_is_ops_only_and_never_mails_alexey():
     assert drill["alert"] is False and drill["alert_drill"] is True
     assert drill["subject"].startswith("[DRILL] [hub-drain-down]")
     branch = next(a for a in wf["actions"] if a["id"] == "maybe-alert-drill")
-    (send,) = branch["then"]
+    send = branch["then"][0]
     assert send["to"] == "dev@dtcdev.click"
     assert "alexey" not in send["to"]
 
@@ -160,3 +168,22 @@ def test_dev_drill_is_fixed_sender_recipient_and_forces_the_drill_prefix():
     assert send["to"] == "dev@dtcdev.click"
     assert send["subject"].startswith("[drill] ")
     assert "do not perform any task actions" in send["text"]
+
+
+def test_watchdog_drill_episode_alerts_once_and_recovers_ops_only():
+    wf = _wf("hub-oncall-watchdog")
+    opened = _decide(_ok({**STALLED, "drill": True}))
+    assert opened["alert_drill"] is True and opened["marker"].endswith("|drill:backlog_stale,poller_stale")
+    branch = next(a for a in wf["actions"] if a["id"] == "maybe-alert-drill")
+    assert [a["id"] for a in branch["then"]] == ["send-alert-drill", "set-alerted-drill"]
+    # The drill episode is stored, so the next stalled tick does not mail again.
+    again = _decide(_ok({**STALLED, "drill": True}), opened["marker"])
+    assert again["alert_drill"] is False and again["alert"] is False
+    # Recovery of a drill episode is ops-only even when the green body drops the flag.
+    rec = _decide(_ok(HEALTHY), opened["marker"], _ago(minutes=6))
+    assert rec["recover"] is False and rec["recover_drill"] is True
+    branch = next(a for a in wf["actions"] if a["id"] == "maybe-recover-drill")
+    send = branch["then"][0]
+    assert send["to"] == "dev@dtcdev.click"
+    assert send["subject"].startswith("[DRILL] ")
+    assert {a["id"] for a in branch["then"]} >= {"clear-alerted-drill", "clear-green-after-recovery-drill"}
