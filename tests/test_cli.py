@@ -44,35 +44,274 @@ def test_session_roundtrip_restricted(isolated_home):
     assert config.load_session() is None
 
 
-def test_pkce_challenge_is_s256():
-    import base64
-    import hashlib
-
-    verifier, challenge = auth.build_pkce()
-    expected = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-    assert challenge == expected
+def _jwt(claims):
+    def part(obj):
+        return base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=").decode()
+    return f"{part({'alg': 'RS256', 'kid': 'k'})}.{part(claims)}.sig"
 
 
-def test_authorize_url_params():
-    import urllib.parse
-
-    url = auth.authorize_url("https://auth.example.test", "cli-id",
-                             auth.REDIRECT_URI, "st", "nn", "ch")
-    assert "code_challenge=ch" in url
-    assert "code_challenge_method=S256" in url
-    assert f"redirect_uri={urllib.parse.quote(auth.REDIRECT_URI, safe='')}" in url
-    assert "nonce=nn" in url
+ISSUER = "https://oauth.dtcdev.click"
+RESOURCE = "https://dapier.dtcdev.click"
 
 
-def test_redirect_uri_satisfies_cognito_loopback_rules():
-    # Cognito whitelists cleartext loopback redirects only as http://localhost
-    # on a fixed port; the shared-auth stack registers exactly this URL.
-    import urllib.parse
+def issuer_tokens(email="op@datatalks.club", sub="Google_1", exp=4102444800, refresh="mcpr_1"):
+    return {"access_token": _jwt({"iss": ISSUER, "aud": RESOURCE, "sub": sub, "email": email,
+                                  "exp": exp, "token_use": "access"}),
+            "refresh_token": refresh, "expires_in": 3600, "token_type": "Bearer"}
 
-    parts = urllib.parse.urlparse(auth.REDIRECT_URI)
-    assert parts.scheme == "http"
-    assert parts.hostname == "localhost"
-    assert parts.port == auth.LOOPBACK_PORT and parts.path == "/callback"
+
+def issuer_transport(script):
+    """Scripted issuer: keyed by endpoint suffix, values or callables."""
+    calls = []
+
+    def post(url, body, *rest):
+        calls.append({"url": url, "body": dict(body)})
+        for suffix, response in script.items():
+            if url.endswith(suffix):
+                return response() if callable(response) else response
+        raise AssertionError(f"unexpected POST {url}")
+
+    return post, calls
+
+
+@pytest.fixture
+def announced_config(monkeypatch):
+    """The Dapier API announces the shared issuer and its resource."""
+    monkeypatch.setattr(auth, "_get_json", lambda url, timeout=20: {
+        "sign_in": "shared-issuer", "issuer_url": ISSUER, "resource": RESOURCE})
+
+
+START = (200, {"device_code": "mcpd_secret", "user_code": "BCDF-GHJK",
+               "verification_uri": f"{ISSUER}/device",
+               "verification_uri_complete": f"{ISSUER}/device?code=BCDF-GHJK",
+               "expires_in": 600, "interval": 5})
+
+
+def test_login_runs_the_shared_issuer_device_grant(isolated_home, announced_config, capsys):
+    post, calls = issuer_transport({"/oauth/device": START, "/oauth/token": (200, issuer_tokens())})
+
+    session = auth.login("https://dapier.dtcdev.click", sleeper=lambda s: None, transport=post)
+
+    assert calls[0]["url"] == f"{ISSUER}/oauth/device"
+    assert calls[0]["body"] == {"client_id": "dtc-cli", "resource": RESOURCE,
+                                "scope": "openid email profile offline_access mcp admin"}
+    assert calls[1]["url"] == f"{ISSUER}/oauth/token"
+    assert calls[1]["body"]["device_code"] == "mcpd_secret"
+    assert session["kind"] == "issuer"
+    assert session["email"] == "op@datatalks.club" and session["subject"] == "Google_1"
+    assert session["resource"] == RESOURCE and session["issuer"] == ISSUER
+    assert session["refresh_token"] == "mcpr_1"
+    assert config.load_session() == session
+    output = capsys.readouterr().out
+    # The approval page is the issuer's, never a Dapier page.
+    assert f"{ISSUER}/device?code=BCDF-GHJK" in output
+    assert "dapier.dtcdev.click/device" not in output
+
+
+def test_login_replaces_a_legacy_device_session(isolated_home, announced_config):
+    config.save_session({"token": "dapd_old", "kind": "device", "subject": "Google_alexey",
+                         "email": "alexey@datatalks.club", "expires_at": 4102444800})
+    post, _ = issuer_transport({"/oauth/device": START,
+                                "/oauth/token": (200, issuer_tokens(email="orin@datatalks.club"))})
+
+    auth.login("https://dapier.dtcdev.click", sleeper=lambda s: None, transport=post)
+
+    stored = config.load_session()
+    assert stored["email"] == "orin@datatalks.club"
+    assert "dapd_old" not in json.dumps(stored)
+
+
+def test_login_without_announced_config_uses_the_production_issuer(isolated_home, monkeypatch):
+    def unreachable(url, timeout=20):
+        raise OSError("down")
+
+    monkeypatch.setattr(auth, "_get_json", unreachable)
+    monkeypatch.delenv("DTC_OAUTH_ISSUER", raising=False)
+    assert auth.sign_in_target("https://dapier.dtcdev.click") == (ISSUER, RESOURCE)
+
+
+def test_login_reports_denial_and_expiry(isolated_home, announced_config):
+    post, _ = issuer_transport({"/oauth/device": START,
+                                "/oauth/token": (400, {"error": "access_denied"})})
+    with pytest.raises(auth.LoginError, match="denied"):
+        auth.login("https://dapier.dtcdev.click", sleeper=lambda s: None, transport=post)
+
+    post, _ = issuer_transport({"/oauth/device": START,
+                                "/oauth/token": (400, {"error": "expired_token"})})
+    with pytest.raises(auth.LoginError, match="expired"):
+        auth.login("https://dapier.dtcdev.click", sleeper=lambda s: None, transport=post)
+
+
+def test_login_surfaces_an_issuer_refusal_at_start(isolated_home, announced_config):
+    post, _ = issuer_transport({"/oauth/device": (400, {
+        "error": "invalid_target",
+        "error_description": "Unknown or unregistered resource indicator"})})
+    with pytest.raises(auth.LoginError, match=r"Device login start failed at "
+                       r"https://oauth\.dtcdev\.click/oauth/device \(HTTP 400\): "
+                       r"Unknown or unregistered resource indicator"):
+        auth.login("https://dapier.dtcdev.click", sleeper=lambda s: None, transport=post)
+
+
+def test_login_names_who_denied_it(isolated_home, announced_config):
+    post, _ = issuer_transport({"/oauth/device": START, "/oauth/token": (400, {
+        "error": "access_denied", "error_description": "Denied by op@datatalks.club."})})
+    with pytest.raises(auth.LoginError) as caught:
+        auth.login("https://dapier.dtcdev.click", sleeper=lambda s: None, transport=post)
+    assert str(caught.value).startswith("Denied by op@datatalks.club. Nothing was authorized")
+
+
+HANDSHAKE = "_ssl.c:1015: The handshake operation timed out"
+
+
+def test_login_retries_a_tls_handshake_timeout_and_5xx(isolated_home, announced_config):
+    import urllib.error
+    polls = []
+
+    def post(url, body, *rest):
+        if url.endswith("/oauth/device"):
+            return START
+        polls.append(url)
+        if len(polls) == 1:
+            raise urllib.error.URLError(TimeoutError(HANDSHAKE))
+        if len(polls) == 2:
+            raise ConnectionResetError(104, "Connection reset by peer")
+        if len(polls) == 3:
+            return 502, {"message": "Internal Server Error"}
+        if len(polls) == 4:
+            return 400, {"error": "authorization_pending"}
+        return 200, issuer_tokens()
+
+    session = auth.login("https://dapier.dtcdev.click", sleeper=lambda s: None, transport=post)
+    assert session["kind"] == "issuer"
+    assert len(polls) == 5
+
+
+def test_login_reports_a_dead_network_without_a_traceback(isolated_home, announced_config,
+                                                          monkeypatch, capsys):
+    import urllib.error
+
+    issuer = auth._issuer()
+
+    def dead(url, body, *rest):
+        raise urllib.error.URLError(TimeoutError(HANDSHAKE))
+
+    monkeypatch.setattr(issuer, "poster", dead)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    code = main.main(["--api-url", "https://dapier.dtcdev.click", "auth", "login"])
+    out = capsys.readouterr().out
+    assert code == 3
+    assert f"Could not reach {ISSUER}/oauth/device" in out
+    assert "handshake operation timed out" in out
+    assert "Traceback" not in out
+
+
+def test_login_error_messages_are_concrete():
+    flow = auth._shared_device_login()
+    expired = auth.login_error_message(flow.DeviceLoginError("x", "expired_token"), ISSUER)
+    assert "expired" in expired and "dapier auth login" in expired
+    timeout = auth.login_error_message(flow.DeviceLoginError("x", "timeout"), ISSUER)
+    assert "@datatalks.club" in timeout
+
+
+def test_login_timeout_defaults_to_the_code_life():
+    args = main.build_parser().parse_args(["auth", "login"])
+    assert args.timeout is None
+
+
+def test_no_browser_or_pairing_login_left():
+    # Sign-in has one path: the shared issuer. No loopback or pairing flow.
+    for name in ("login_device", "authorize_url", "build_pkce", "server_config",
+                 "rewrite_verification_uri"):
+        assert not hasattr(auth, name), name
+    with pytest.raises(SystemExit):
+        main.build_parser().parse_args(["auth", "login", "--browser"])
+
+
+def test_issuer_session_refreshes_under_the_lock(isolated_home):
+    config.save_session({"kind": "issuer", "issuer": ISSUER, "resource": RESOURCE,
+                         "access_token": "old", "refresh_token": "mcpr_1",
+                         "subject": "Google_1", "email": "op@datatalks.club", "expires_at": 1})
+    post, calls = issuer_transport({"/oauth/token": (200, issuer_tokens(refresh="mcpr_2"))})
+
+    refreshed = auth.refresh_session("https://dapier.dtcdev.click", config.load_session(),
+                                     transport=post)
+
+    assert calls[0]["body"]["grant_type"] == "refresh_token"
+    assert calls[0]["body"]["refresh_token"] == "mcpr_1"
+    assert calls[0]["body"]["resource"] == RESOURCE
+    assert refreshed["refresh_token"] == "mcpr_2"
+    assert config.load_session()["refresh_token"] == "mcpr_2"
+    assert refreshed["access_token"] != "old"
+
+
+def test_issuer_refresh_adopts_a_rotation_by_another_process(isolated_home):
+    mine = {"kind": "issuer", "issuer": ISSUER, "resource": RESOURCE, "access_token": "old",
+            "refresh_token": "mcpr_1", "expires_at": 1}
+    rotated = dict(mine, access_token="theirs", refresh_token="mcpr_2", expires_at=4102444800)
+    config.save_session(rotated)
+    post, calls = issuer_transport({})
+
+    refreshed = auth.refresh_session("https://dapier.dtcdev.click", dict(mine), transport=post)
+
+    assert calls == []  # the burned refresh token is never replayed
+    assert refreshed["access_token"] == "theirs"
+
+
+def test_issuer_refresh_refused_means_sign_in_again(isolated_home):
+    config.save_session({"kind": "issuer", "issuer": ISSUER, "resource": RESOURCE,
+                         "access_token": "old", "refresh_token": "mcpr_1", "expires_at": 1})
+    post, _ = issuer_transport({"/oauth/token": (400, {"error": "invalid_grant"})})
+    assert auth.refresh_session("https://dapier.dtcdev.click", config.load_session(),
+                                transport=post) is None
+
+
+def test_api_call_refreshes_an_expiring_issuer_token_first(isolated_home, monkeypatch):
+    config.save_session({"kind": "issuer", "issuer": ISSUER, "resource": RESOURCE,
+                         "access_token": "old", "refresh_token": "mcpr_1",
+                         "expires_at": int(time.time()) + 10})
+    fresh = issuer_tokens(refresh="mcpr_2")
+    seen = {}
+
+    def fake_refresh(api_url, session, transport=None):
+        session.update({"access_token": fresh["access_token"], "expires_at": 4102444800})
+        return session
+
+    def fake_request(api_url, method, path, session, body=None, timeout=20, debug=False):
+        from dapier_cli import api
+        seen["bearer"] = api.session_bearer(session)
+        return 200, {}
+
+    monkeypatch.setattr(auth, "refresh_session", fake_refresh)
+    monkeypatch.setattr(commands.api, "_request", fake_request)
+    commands.api.call("https://api.example.test", "GET", "/api/agent/connections")
+    assert seen["bearer"] == fresh["access_token"]
+
+
+def test_logout_revokes_an_issuer_session_at_the_issuer(isolated_home, monkeypatch):
+    issuer = auth._issuer()
+    revoked = []
+    monkeypatch.setattr(issuer, "revoke", lambda token, **kw: revoked.append((token, kw)))
+    config.save_session({"kind": "issuer", "issuer": ISSUER, "access_token": "a",
+                         "refresh_token": "mcpr_bye", "expires_at": 9})
+
+    import argparse
+    assert cli_auth.run(argparse.Namespace(command="logout"), "https://api.example.test") == 0
+    assert revoked == [("mcpr_bye", {"issuer": ISSUER})]
+    assert config.load_session() is None
+
+
+def test_logout_forgets_a_legacy_id_token_session(isolated_home, monkeypatch):
+    config.save_session({
+        "id_token": "alexey-token", "subject": "Google_alexey",
+        "email": "alexey@datatalks.club", "expires_at": 4102444800, "obtained_at": 1,
+    })
+    monkeypatch.setattr(auth, "revoke_session", lambda api_url, session: None)
+
+    import argparse
+    code = cli_auth.run(argparse.Namespace(command="logout"), "https://api.example.test")
+
+    assert code == 0
+    assert config.load_session() is None
 
 
 def device_poster(script):
@@ -89,250 +328,6 @@ def device_poster(script):
     return poster, calls
 
 
-def test_login_device_replaces_the_stored_account(isolated_home, monkeypatch):
-    """A new device login is the stored identity. The previous account
-    does not stay behind just because its session file already exists."""
-    config.save_session({
-        "id_token": "alexey-token", "subject": "Google_alexey",
-        "email": "alexey@datatalks.club", "expires_at": 4102444800, "obtained_at": 1,
-    })
-    poster, _ = device_poster({
-        "/device/start": (200, {"device_code": "dapd_secret", "user_code": "TQ62-SD46",
-                                "expires_in": 900, "interval": 5}),
-        "/device/token": (200, {"token": "dapd_orin", "status": "approved",
-                                "subject": "Google_orin", "email": "orin@datatalks.club",
-                                "expires_at": 4102444800}),
-    })
-    monkeypatch.setattr(auth, "_post_json", poster)
-
-    session = auth.login_device("https://api.example.test/", sleeper=lambda seconds: None)
-
-    stored = config.load_session()
-    assert stored["email"] == "orin@datatalks.club"
-    assert stored["token"] == "dapd_orin"
-    assert stored is not None and "alexey-token" not in json.dumps(stored)
-    assert session["email"] == "orin@datatalks.club"
-
-
-def test_logout_forgets_a_browser_session(isolated_home, monkeypatch):
-    config.save_session({
-        "id_token": "alexey-token", "subject": "Google_alexey",
-        "email": "alexey@datatalks.club", "expires_at": 4102444800, "obtained_at": 1,
-    })
-    monkeypatch.setattr(auth, "revoke_session", lambda api_url, session: None)
-
-    import argparse
-    code = cli_auth.run(argparse.Namespace(command="logout"), "https://api.example.test")
-
-    assert code == 0
-    assert config.load_session() is None
-
-
-def test_login_device_happy_path(isolated_home, monkeypatch, capsys):
-    poster, calls = device_poster({
-        "/device/start": (200, {"device_code": "dapd_secret", "user_code": "ABCD-EFGH",
-                                "verification_uri": "https://api.example.test/device",
-                                "verification_uri_complete": "https://api.example.test/device?code=ABCD-EFGH",
-                                "expires_in": 900, "interval": 5}),
-        "/device/token": (200, {"token": "dapd_tok",
-                                "subject": "Google_1", "email": "op@datatalks.club",
-                                "expires_at": 4102444800}),
-    })
-    monkeypatch.setattr(auth, "_post_json", poster)
-
-    session = auth.login_device("https://api.example.test/", sleeper=lambda seconds: None,
-                                label="grace@laptop")
-
-    assert session == {"token": "dapd_tok", "kind": "device", "subject": "Google_1",
-                       "email": "op@datatalks.club", "expires_at": 4102444800,
-                       "obtained_at": session["obtained_at"]}
-    assert config.load_session() == session
-    assert calls[0]["url"] == "https://api.example.test/api/agent/device/start"
-    # The machine label travels in the start body for the operator to review.
-    assert calls[0]["body"] == {"label": "grace@laptop"}
-    assert calls[1]["body"] == {"grant_type": auth._shared_device_login().GRANT_TYPE,
-                                "device_code": "dapd_secret"}
-    output = capsys.readouterr().out
-    assert "https://api.example.test/device?code=ABCD-EFGH" in output
-    assert "ABCD-EFGH" in output
-    assert "valid for 15 minutes" in output
-
-
-def test_default_label_is_user_at_host(monkeypatch):
-    import getpass
-    import socket
-
-    monkeypatch.setattr(getpass, "getuser", lambda: "grace")
-    monkeypatch.setattr(socket, "gethostname", lambda: "build-box")
-    assert auth.default_label() == "grace@build-box"
-
-    def broken():
-        raise KeyError("no user")
-
-    monkeypatch.setattr(getpass, "getuser", broken)
-    assert auth.default_label() == "build-box"
-
-
-def test_rewrite_verification_uri_moves_a_lambda_host_to_the_api_origin():
-    assert auth.rewrite_verification_uri(
-        "https://raw.lambda-url.eu-west-1.on.aws/device?code=ABCD-EFGH",
-        "https://api.example.test",
-    ) == "https://api.example.test/device?code=ABCD-EFGH"
-    assert auth.rewrite_verification_uri(
-        "https://api.example.test/device?code=ABCD-EFGH",
-        "https://api.example.test",
-    ) == "https://api.example.test/device?code=ABCD-EFGH"
-    assert auth.rewrite_verification_uri("/device?code=ABCD-EFGH", "https://api.example.test") \
-        == "https://api.example.test/device?code=ABCD-EFGH"
-
-
-def test_login_device_waits_out_the_code_life():
-    # The CLI must never give up before the code does: a 15-minute pairing is
-    # waited out in full even if --timeout were still at the old 10-minute
-    # default; without a server-reported expiry, --timeout rules as before.
-    assert auth._wait_seconds(600, 900) == 915
-    assert auth._wait_seconds(900, 900) == 915
-    assert auth._wait_seconds(30, None) == 30
-    assert auth._wait_seconds(0, 0) == 0
-
-
-def test_login_timeout_default_matches_the_code_life():
-    args = main.build_parser().parse_args(["auth", "login"])
-    assert args.timeout == 900
-
-
-def test_login_device_polls_until_approved(isolated_home, monkeypatch):
-    polls = []
-
-    def poster(url, body, bearer=None, timeout=20):
-        if url.endswith("/device/start"):
-            return 200, {"device_code": "dapd_secret", "user_code": "ABCD-EFGH"}
-        if url.endswith("/device/token"):
-            polls.append(body)
-            if len(polls) >= 3:
-                return (200, {"token": "dapd_tok",
-                              "subject": "Google_1", "email": "op@x", "expires_at": 4102444800})
-            return (400, {"error": "authorization_pending"})
-        raise AssertionError(url)
-
-    monkeypatch.setattr(auth, "_post_json", poster)
-    sleeps = []
-    session = auth.login_device("https://api.example.test", sleeper=sleeps.append, timeout=30)
-    assert session["token"] == "dapd_tok"
-    assert len(polls) == 3 and len(sleeps) == 3
-
-
-def test_login_device_expired_and_timeout(isolated_home, monkeypatch):
-    poster, _ = device_poster({
-        "/device/start": (200, {"device_code": "dapd_secret", "user_code": "ABCD-EFGH"}),
-        "/device/token": (400, {"error": "expired_token"}),
-    })
-    monkeypatch.setattr(auth, "_post_json", poster)
-    with pytest.raises(auth.LoginError, match="expired"):
-        auth.login_device("https://api.example.test", sleeper=lambda s: None)
-
-    def pending_forever(url, body, bearer=None, timeout=20):
-        if url.endswith("/device/start"):
-            return 200, {"device_code": "dapd_secret", "user_code": "ABCD-EFGH"}
-        return (400, {"error": "authorization_pending"})
-
-    monkeypatch.setattr(auth, "_post_json", pending_forever)
-    with pytest.raises(auth.LoginError, match="Timed out"):
-        auth.login_device("https://api.example.test", sleeper=lambda s: None, timeout=0)
-
-
-def test_login_device_honors_slow_down(isolated_home, monkeypatch):
-    poster, _ = device_poster({
-        "/device/start": (200, {"device_code": "dapd_secret", "user_code": "ABCD-EFGH"}),
-        "/device/token": (429, {"error": "slow_down"}),
-    })
-    monkeypatch.setattr(auth, "_post_json", poster)
-    sleeps = []
-
-    def sleeper(seconds):
-        sleeps.append(seconds)
-        if len(sleeps) >= 2:
-            raise KeyboardInterrupt  # stop the wait loop after two intervals
-
-    with pytest.raises(KeyboardInterrupt):
-        auth.login_device("https://api.example.test", sleeper=sleeper, timeout=60)
-    assert sleeps == [5, 10]
-
-
-def test_login_device_reports_a_browser_denial(isolated_home, monkeypatch):
-    poster, _ = device_poster({
-        "/device/start": (200, {"device_code": "dapd_secret", "user_code": "ABCD-EFGH"}),
-        "/device/token": (400, {"error": "access_denied"}),
-    })
-    monkeypatch.setattr(auth, "_post_json", poster)
-    with pytest.raises(auth.LoginError, match="denied"):
-        auth.login_device("https://api.example.test", sleeper=lambda s: None)
-
-
-def test_login_device_names_who_denied_it(isolated_home, monkeypatch):
-    poster, _ = device_poster({
-        "/device/start": (200, {"device_code": "dapd_secret", "user_code": "ABCD-EFGH"}),
-        "/device/token": (400, {"error": "access_denied",
-                                "error_description": "Denied on the device page by op@datatalks.club."}),
-    })
-    monkeypatch.setattr(auth, "_post_json", poster)
-    with pytest.raises(auth.LoginError) as caught:
-        auth.login_device("https://api.example.test", sleeper=lambda s: None)
-    assert str(caught.value).startswith("Denied on the device page by op@datatalks.club. Nothing was authorized")
-
-
-HANDSHAKE = "_ssl.c:1015: The handshake operation timed out"
-
-
-def test_login_device_retries_a_tls_handshake_timeout_and_5xx(isolated_home, monkeypatch):
-    import urllib.error
-    polls = []
-
-    def poster(url, body, bearer=None, timeout=20):
-        if url.endswith("/device/start"):
-            return 200, {"device_code": "dapd_secret", "user_code": "ABCD-EFGH", "interval": 1}
-        polls.append(url)
-        if len(polls) == 1:
-            raise urllib.error.URLError(TimeoutError(HANDSHAKE))
-        if len(polls) == 2:
-            raise ConnectionResetError(104, "Connection reset by peer")
-        if len(polls) == 3:
-            return 502, {"message": "Internal Server Error"}
-        if len(polls) == 4:
-            return 400, {"error": "authorization_pending"}
-        return 200, {"token": "dapd_tok", "subject": "Google_1", "email": "op@x",
-                     "expires_at": 4102444800}
-
-    monkeypatch.setattr(auth, "_post_json", poster)
-    session = auth.login_device("https://api.example.test", sleeper=lambda s: None, timeout=30)
-    assert session["token"] == "dapd_tok"
-    assert len(polls) == 5
-
-
-def test_login_device_reports_a_dead_network_without_a_traceback(isolated_home, monkeypatch, capsys):
-    import urllib.error
-
-    def poster(url, body, bearer=None, timeout=20):
-        raise urllib.error.URLError(TimeoutError(HANDSHAKE))
-
-    monkeypatch.setattr(auth, "_post_json", poster)
-    monkeypatch.setattr(time, "sleep", lambda s: None)
-    code = main.main(["--api-url", "https://api.example.test", "auth", "login"])
-    out = capsys.readouterr().out
-    assert code == 3
-    assert "Error: Could not reach Dapier at https://api.example.test" in out
-    assert "handshake operation timed out" in out
-    assert "Traceback" not in out
-
-
-def test_login_error_messages_are_concrete():
-    flow = auth._shared_device_login()
-    expired = auth.login_error_message(flow.DeviceLoginError("x", "expired_token"), "https://a")
-    assert "expired" in expired and "dapier auth login" in expired
-    timeout = auth.login_error_message(flow.DeviceLoginError("x", "timeout"), "https://a")
-    assert "@datatalks.club" in timeout
-
-
 def test_refresh_device_session_rotates(isolated_home, monkeypatch):
     config.save_session({"token": "dapd_old", "kind": "device", "subject": "s",
                          "email": "e", "expires_at": 1, "obtained_at": 1})
@@ -346,22 +341,6 @@ def test_refresh_device_session_rotates(isolated_home, monkeypatch):
     assert refreshed["token"] == "dapd_new"
     assert calls[0]["bearer"] == "dapd_old"
     assert config.load_session()["token"] == "dapd_new"
-
-
-def test_refresh_dt_session_still_uses_cognito(isolated_home, monkeypatch):
-    config.save_session({"id_token": "idt", "refresh_token": "rt", "kind": "dtc",
-                         "subject": "s", "expires_at": 1, "obtained_at": 1})
-    monkeypatch.setattr(auth, "server_config", lambda api_url: {
-        "auth_base_url": "https://auth.example.test", "cli_client_id": "cid",
-        "issuer": "iss", "jwks_url": "jwks"})
-    monkeypatch.setattr(auth, "_post_form", lambda url, fields, timeout=20: (
-        200, b'{"id_token": "idt2"}'))
-    monkeypatch.setattr(auth, "verify_session_token", lambda *a, **k: {"sub": "s"})
-
-    refreshed = auth.refresh_session("https://api.example.test", config.load_session())
-
-    assert refreshed["id_token"] == "idt2"
-    assert config.load_session()["id_token"] == "idt2"
 
 
 def test_api_call_sends_device_bearer(isolated_home, monkeypatch):
@@ -405,6 +384,17 @@ def test_main_auth_status_exit_codes(isolated_home, capsys):
     assert main.main(["auth", "status"]) == 0
     out, _ = capsys.readouterr()
     assert "id_token" not in out and "\"x\"" not in out
+
+
+def test_auth_status_for_an_issuer_session(isolated_home, capsys):
+    config.save_session({"kind": "issuer", "issuer": ISSUER, "access_token": "secret-a",
+                         "refresh_token": "secret-r", "subject": "Google_1",
+                         "email": "op@datatalks.club", "expires_at": 1})
+    # An expired access token with a refresh token is still a live session.
+    assert main.main(["auth", "status"]) == 0
+    out, _ = capsys.readouterr()
+    assert "op@datatalks.club" in out and "shared issuer" in out and ISSUER in out
+    assert "secret" not in out
 
 
 def test_import_rejects_missing_files(isolated_home):

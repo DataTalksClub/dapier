@@ -48,7 +48,7 @@ def _request(api_url, method, path, session, body=None, timeout=20, debug=False)
 
 def session_bearer(session):
     """The bearer value for a stored session, whichever kind it is."""
-    return (session.get("token") or session.get("id_token") or "").strip()
+    return (session.get("access_token") or session.get("token") or session.get("id_token") or "").strip()
 
 
 def call(api_url, method, path, body=None, timeout=20, debug=False):
@@ -56,6 +56,8 @@ def call(api_url, method, path, body=None, timeout=20, debug=False):
     session = config.load_session()
     if not session or not session_bearer(session):
         raise ApiError("Not signed in; run `dapier auth login`", status=401)
+    if auth.needs_refresh(session):
+        auth.refresh_session(api_url, session)
     status, data = _request(api_url, method, path, session, body, timeout, debug)
     if status == 401 and auth.refresh_session(api_url, session):
         status, data = _request(api_url, method, path, session, body, timeout, debug)

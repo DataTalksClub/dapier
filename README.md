@@ -309,17 +309,23 @@ CLI stdout and stderr use UTF-8, including when piped or redirected on Windows.
 Read saved output as UTF-8 to preserve Unicode message bodies and JSON values;
 no `PYTHONUTF8` or `PYTHONIOENCODING` setting is required.
 
-`dapier auth login` pairs the device: it prints a short code and opens
-`https://dapier.dtcdev.click/device`, where you enter the code after signing in
-through DTC (GitHub-style device flow — no localhost listener). Approving
-issues the CLI a dapier-issued device session that acts as your DTC subject;
-it rotates on every refresh and `dapier auth logout` revokes it server-side.
-`dapier auth login --browser` uses the classic loopback flow instead (the
-shared-auth stack registers `http://localhost:8471/callback` for its
-`dapier-cli` client; the API publishes the client ID at `/api/agent/config`):
+`dapier auth login` signs you in exactly like `dataops login`: the RFC 8628
+device grant on the shared DTC issuer. It prints a code and
+`https://oauth.dtcdev.click/device?code=…`; open that on any machine, sign in
+with your verified `@datatalks.club` Google account and approve. The issuer's
+page shows the concrete reason when a sign-in is refused (wrong or unverified
+Google account, cancelled consent). The CLI stores a one-hour access token
+bound to `https://dapier.dtcdev.click` and a single-use rotating refresh token
+in `~/.config/dapier/session.json` (owner-only), refreshes it before expiry
+under a cross-process lock, and `dapier auth logout` revokes it at the issuer.
+The client is DataTalksClub/auth `dtc_device_login.issuer` (the
+`dtc-shared-auth` dependency), shared with every DTC CLI; Dapier runs no
+device page of its own (`/device` redirects to the issuer's). Device sessions
+(`dapd_…`) issued before the switch keep working until they expire or the next
+`dapier auth login` replaces them; `dap_…` API tokens are unaffected.
 
 ```bash
-pip install .
+uv tool install --force .   # or: pip install .
 dapier auth login
 dapier connections list
 dapier connections show youtube datatalks

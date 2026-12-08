@@ -70,26 +70,23 @@ def test_oidc_login_requests_only_the_signin_scope_set(monkeypatch):
 
 
 def test_signin_entrypoints_parity(monkeypatch):
-    # Console sign-in and the CLI loopback login are the two DTC sign-in
-    # entrypoints; both must present the identical identity-only request to
-    # the shared auth server (scope, response type, PKCE, authorize path).
-    # The Google connections consent is deliberately different — its grant is
-    # connection_grant_scopes() (see test_oauth_flow.py), never these scopes.
+    # Console sign-in is the Cognito identity-only request (scope, response
+    # type, PKCE). CLI sign-in has no Cognito client of its own any more: it is
+    # the shared issuer's device grant (dtc_device_login.issuer), the same path
+    # as `dataops login`. The Google connections consent is deliberately
+    # different — its grant is connection_grant_scopes() (see test_oauth_flow.py).
     from urllib.parse import parse_qs, urlparse
 
     import dapier_cli.auth as cli_auth
 
-    assert cli_auth.SCOPES == "openid email profile"
-    assert cli_auth.authorize_url(
-        "https://auth.example.test", "cli-id", cli_auth.REDIRECT_URI,
-        "st", "nn", "ch",
-    ).startswith("https://auth.example.test/oauth2/authorize?")
+    assert not hasattr(cli_auth, "authorize_url")
+    assert cli_auth.DEFAULT_RESOURCE == "https://dapier.dtcdev.click"
 
     configure_oidc(monkeypatch)
     monkeypatch.setattr(session, "_credentials", lambda: {"password": "session-secret"})
     start = login.auth_login(request("GET", "/auth/login"))
     query = parse_qs(urlparse(start["headers"]["location"]).query)
-    assert query["scope"] == [cli_auth.SCOPES]
+    assert query["scope"] == ["openid email profile"]
     assert query["response_type"] == ["code"]
     assert query["code_challenge_method"] == ["S256"]
 
