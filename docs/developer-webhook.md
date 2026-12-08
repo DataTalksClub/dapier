@@ -89,11 +89,13 @@ ingest failed, `principal-alert` mails dev@ and Alexey from
 `alerts@dtcdev.click` (`[dev-mail-undelivered]`). `verify-delivery` records
 `work_handler` and `developer_wake` for every run.
 
-Drills: the `dev-drill` webhook sends `[drill] …` mail from the already
-allowlisted `no-reply@dtcdev.click`; dev-mailbox runs the principal path in
-drill mode (the Hetzner session is told to take no task actions).
-`[drill:grok-fail]` / `[drill:route-none]` in the subject simulate a failed or
-unrouted Developer wake without waking the bot.
+Drills: any drill marker (`[drill]`, `[drill:…]`, `[obs drill`, `drill=true`,
+`drill="true"`, `[canary-drill]`) in the subject or body makes the mail
+`drill_alert` with `wake=False`, whoever sent it (principal, the allowlisted
+`no-reply@dtcdev.click` used by the `dev-drill` webhook, `[bot-msg]`,
+`[principal-ping]`, `[hub-drain-down]`) and even when it carries an outage
+marker. A drill only rides the direct oncall ingest: no Developer wake, no
+Hetzner work session, no mail to Alexey.
 
 `hub-oncall-watchdog` (schedule `rate(5 minutes)`) reads Hub2
 `/api/oncall-alerts/health` and mails dev@ and Alexey (`[hub-drain-down]`)
