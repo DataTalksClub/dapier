@@ -204,18 +204,6 @@ actions:
       automated = str(input.get("message_id") or "").strip().lower().endswith("amazonses.com>")
       principal_mail = (single_sender in ("alexey@datatalks.club", "alexey.s.grigoriev@gmail.com")
                         and "dev@dtcdev.click" in matched and not automated)
-      # Drill (intake 9c30a5dd AC10): the already-allowlisted Dapier sender
-      # no-reply@dtcdev.click with a subject that starts with [drill] (the
-      # dev-drill workflow forces both) exercises the principal path end to
-      # end. Only a drill may simulate failures.
-      drill_mail = (single_sender == "no-reply@dtcdev.click" and "dev@dtcdev.click" in matched
-                    and lowered_subject.lstrip().startswith("[drill]"))
-      simulate = ""
-      if drill_mail and "[drill:grok-fail]" in lowered_subject:
-          simulate = "wake_failure"
-      elif drill_mail and "[drill:route-none]" in lowered_subject:
-          simulate = "route_none"
-
       now = datetime.now(timezone.utc)
       now_iso = now.isoformat(timespec="seconds")
       message_id = str(payload.get("message_id") or input.get("message_id") or "")
@@ -238,9 +226,10 @@ actions:
       plus = state.get("plus") if isinstance(state.get("plus"), dict) else {}
       before = json.dumps(state, sort_keys=True)
 
-      DRILL_MARKERS = ("[drill]", "[obs drill", "drill=true", 'drill="true"', "[canary-drill]")
-      drill_in_subject = any(m in lowered_subject for m in DRILL_MARKERS)
-      is_drill = drill_in_subject or any(m in haystack for m in DRILL_MARKERS)
+      # Drill markers anywhere in the subject or body (the legacy
+      # [drill:grok-fail] / [drill:route-none] tags count as drills too).
+      DRILL_MARKERS = ("[drill]", "[drill:", "[obs drill", "drill=true", 'drill="true"', "[canary-drill]")
+      is_drill = any(m in haystack for m in DRILL_MARKERS)
       user_markers = (
           "prod is down", "production is down", "prod down", "production down",
           "site is down", "site down", "website is down", "down for users",
@@ -266,24 +255,18 @@ actions:
                   return found.group(1)
           return ""
 
-      # Hard drill guard beats the principal-drill path: a drill that carries
-      # a user-facing outage marker is an outage drill, so it stays ops-only
-      # (drill_alert, wake=False) even from the allowlisted drill sender.
-      if drill_mail and any(m in haystack for m in user_markers):
-          drill_mail = False
-          simulate = ""
-
       output = None
-      if drill_mail or principal_mail:
+      if is_drill:
+          # Hard drill guard, first and for every sender (principal, the
+          # allowlisted no-reply drill sender, [principal-ping], [bot-msg],
+          # [hub-drain-down]): a drill never wakes Developer, never starts a
+          # work session and never reaches Alexey, even when it embeds
+          # [OUTAGE]. It still rides the direct oncall ingest (ops-only).
+          output = {"wake": False, "reason": "drill_alert", "kind": "drill_alert"}
+      elif principal_mail:
           # Mail the principal sends to dev@ always wakes Developer and gets a
           # Hetzner work session (dev_work on the oncall ingest) alongside.
-          output = {"wake": True, "reason": "drill_principal_mail" if drill_mail else "principal_mail",
-                    "principal": True, "drill": drill_mail, "simulate": simulate}
-      elif is_drill and (drill_in_subject or not ("[principal-ping]" in lowered_subject
-                                                  or "[bot-msg]" in lowered_subject)):
-          # Hard drill guard, before any wake match: a drill never wakes
-          # Developer or reaches Alexey, even when it embeds [OUTAGE].
-          output = {"wake": False, "reason": "drill_alert", "kind": "drill_alert"}
+          output = {"wake": True, "reason": "principal_mail", "principal": True}
       elif "[principal-ping]" in lowered_subject:
           output = {"wake": True, "reason": "principal_ping"}
       elif "[bot-msg]" in lowered_subject:
@@ -415,7 +398,6 @@ actions:
           payload["dev_work"] = {
               "handler": "hetzner_session",
               "reason": str(classification.get("reason") or ""),
-              "drill": classification.get("drill") is True,
               "note": ("A Hetzner work session is started for this mail by the Hub host poller "
                        "(Hub session name dev-mail-<first 12 chars of sha256(Message-ID)>). "
                        "Developer: supervise it, confirm it started and is working; "
@@ -523,7 +505,6 @@ actions:
 
       route = "webhook"
       reason = "routine_oncall_only"
-      simulate = str(classification.get("simulate") or "")
       if ingest_failed and (classification.get("kind") == "drill_alert"
                             or classification.get("reason") == "drill_alert"):
           # A drill is ops-only even when the ingest fails: never fall back
@@ -533,12 +514,6 @@ actions:
           reason = "oncall_ingest_failed_drill_ops_only"
       elif ingest_failed:
           reason = "oncall_ingest_failed_fallback"
-      elif simulate:
-          # Drill only (allowlisted drill sender): the Developer wake is
-          # treated as failed / never routed, so the principal alert and the
-          # Hetzner fallback are exercised without waking the real bot.
-          route = "none"
-          reason = "drill_simulated_" + simulate
       elif not wake:
           route = "none"
           reason = "routine_oncall_only:" + str(classification.get("reason") or "unclassified")
@@ -655,11 +630,10 @@ actions:
                               + str(decide.get("reason") or "") + ")")
           if not ingest_ok:
               problems.append("Hub oncall ingest failed, so no Hetzner work session was requested")
-      drill = classification.get("drill") is True
       subject = str(payload.get("subject") or "")[:150]
       output = {
           "alert": bool(problems),
-          "subject": ("[DRILL] " if drill else "") + "[dev-mail-undelivered] Principal mail to dev@ not delivered to Developer: " + subject,
+          "subject": "[dev-mail-undelivered] Principal mail to dev@ not delivered to Developer: " + subject,
           "text": "\n".join([
               "Mail from the principal to dev@dtcdev.click did not reach every handler.",
               "",
@@ -672,7 +646,6 @@ actions:
               "Hetzner work session: " + ("requested via the Hub oncall ingest; the host poller starts it and queues a notice for agent:dev"
                                           if ingest_ok else "NOT requested"),
               "",
-              "This is a drill (intake 9c30a5dd): no action needed." if drill else
               "Check the dapier dev-mailbox run and `hub sessions list` for dev-mail-* sessions.",
           ]),
           "developer_wake": "completed" if wake_ok else "not_delivered",

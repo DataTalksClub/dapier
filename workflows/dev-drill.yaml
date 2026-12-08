@@ -1,13 +1,14 @@
 # Drill sender for the dev@ principal-mail path (intake 9c30a5dd AC10).
 # Webhook `dev-drill` sends one SES mail from the already-allowlisted
 # no-reply@dtcdev.click to dev@dtcdev.click. The subject always starts with
-# [drill], which dev-mailbox treats as a drill of principal mail: Developer
-# wake (or a simulated failure with [drill:grok-fail] / [drill:route-none]),
-# a Hetzner work session told to take no task actions, and the alerts.
-# Never sends from or to Alexey's mailboxes.
+# [drill]. dev-mailbox's hard drill guard classifies it as drill_alert
+# (wake=False): it rides the direct oncall ingest only, never wakes
+# Developer, never starts a work session and never mails Alexey
+# (alert audit Chunk 1, intake 695e560a). Never sends from or to Alexey's
+# mailboxes.
 id: dev-drill
 enabled: true
-description: Drill mail for the dev@ principal path; fixed sender no-reply@dtcdev.click, fixed recipient dev@dtcdev.click, subject forced to start with [drill]
+description: Ops-only drill mail to dev@ (drill_alert, never wakes); fixed sender no-reply@dtcdev.click, fixed recipient dev@dtcdev.click, subject forced to start with [drill]
 trigger:
   connector: webhook
   event: request.received

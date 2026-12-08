@@ -704,7 +704,7 @@ def test_dev_classifier_wakes_on_principal_mail(address):
         "route": "dev", "sender": {"header": header, "addresses": [address.upper()]},
         "recipients": {"matched": ["dev@dtcdev.click"]},
         "message_id": "<CAJx1@mail.gmail.com>",
-    }) == {"wake": True, "reason": "principal_mail", "principal": True, "drill": False, "simulate": ""}
+    }) == {"wake": True, "reason": "principal_mail", "principal": True}
 
 
 @pytest.mark.parametrize("extra", [
@@ -732,35 +732,37 @@ def test_dev_classifier_principal_mail_wins_over_routine_and_wake_markers():
     assert result["principal"] is True
 
 
-@pytest.mark.parametrize("subject,simulate", [
-    ("[drill] fallback canary", ""),
-    ("[drill] [drill:grok-fail] fallback canary", "wake_failure"),
-    ("[drill] [drill:route-none] alert canary", "route_none"),
-])
-def test_dev_classifier_allowlisted_drill_sender_takes_the_principal_path(subject, simulate):
-    data = {"route": "dev", "sender": {"addresses": ["no-reply@dtcdev.click"]},
-            "recipients": {"matched": ["dev@dtcdev.click"]},
-            "message_id": "<010201a2drill@eu-west-1.amazonses.com>"}
-    assert _classify(subject, data=data) == {
-        "wake": True, "reason": "drill_principal_mail", "principal": True, "drill": True,
-        "simulate": simulate,
-    }
+_DRILL_SENDER = {"route": "dev", "sender": {"addresses": ["no-reply@dtcdev.click"]},
+                 "recipients": {"matched": ["dev@dtcdev.click"]},
+                 "message_id": "<010201a2drill@eu-west-1.amazonses.com>"}
+_PRINCIPAL = {"route": "dev", "sender": {"addresses": ["alexey.s.grigoriev@gmail.com"]},
+              "recipients": {"matched": ["dev@dtcdev.click"]}, "message_id": "<p@mail.gmail.com>"}
 
 
-@pytest.mark.parametrize("subject", [
-    "[DRILL] [OUTAGE] prod down",
-    "[drill] [drill:grok-fail] [USER-FACING] checkout broken",
-    "[drill] [drill:route-none] UF_user_flow_5xx firing",
-    "[drill] Alarm: \"dapier-api-5xx\" -> ALARM",
+@pytest.mark.parametrize("data,subject,text", [
+    # The allowlisted dev-drill sender: plain canaries and legacy simulate tags.
+    (_DRILL_SENDER, "[drill] fallback canary", ""),
+    (_DRILL_SENDER, "[DRILL] fallback canary", ""),
+    (_DRILL_SENDER, "[drill] [drill:grok-fail] fallback canary", ""),
+    (_DRILL_SENDER, "[drill] [drill:route-none] alert canary", ""),
+    (_DRILL_SENDER, "[DRILL] [hub-drain-down] Hub2 oncall drain unhealthy", ""),
+    (_DRILL_SENDER, "[DRILL] [OUTAGE] prod down", ""),
+    (_DRILL_SENDER, "[drill] [drill:grok-fail] [USER-FACING] checkout broken", ""),
+    (_DRILL_SENDER, "[drill] [drill:route-none] UF_user_flow_5xx firing", ""),
+    (_DRILL_SENDER, "[drill] Alarm: \"dapier-api-5xx\" -> ALARM", ""),
+    # Principal mail to plain dev@ carrying a drill marker.
+    (_PRINCIPAL, "[DRILL] [OUTAGE] prod down", ""),
+    (_PRINCIPAL, "[drill] please ignore", ""),
+    (_PRINCIPAL, "Quick question", "drill=true"),
+    # Bot protocol and principal-ping mail with the marker only in the body.
+    (None, "[bot-msg] [OUTAGE] relay test", "drill=true"),
+    (None, "[bot-msg] hello", "[OBS DRILL] canary"),
+    (None, "[principal-ping] [USER-FACING] x", 'drill="true"'),
+    (None, "[hub-drain-down] Hub2 oncall drain stalled", "drill=true"),
 ])
-def test_dev_classifier_outage_drill_from_the_drill_sender_never_wakes(subject):
-    data = {"route": "dev", "sender": {"addresses": ["no-reply@dtcdev.click"]},
-            "recipients": {"matched": ["dev@dtcdev.click"]},
-            "message_id": "<010201a2drill@eu-west-1.amazonses.com>"}
-    result = _classify(subject, data=data)
-    assert result["wake"] is False
-    assert result["reason"] == "drill_alert" and result["kind"] == "drill_alert"
-    assert "principal" not in result and not result.get("simulate")
+def test_dev_classifier_drill_never_wakes_whoever_sends_it(data, subject, text):
+    result = _classify(subject, text=text, data=data)
+    assert result == {"wake": False, "reason": "drill_alert", "kind": "drill_alert"}
 
 
 def test_decide_drill_alert_never_falls_back_to_the_developer_webhook():
@@ -774,17 +776,9 @@ def test_decide_drill_alert_never_falls_back_to_the_developer_webhook():
     assert (routine["route"], routine["reason"]) == ("webhook", "oncall_ingest_failed_fallback")
 
 
-@pytest.mark.parametrize("data,subject", [
-    ({"route": "dev", "sender": {"addresses": ["no-reply@dtcdev.click"]}}, "no drill marker"),
-    ({"route": "dev", "sender": {"addresses": ["no-reply@dtcdev.click"]}}, "Dapier run failed: [drill] x"),
-    ({"route": "dev", "sender": {"addresses": ["alerts@dtcdev.click"]}}, "[drill] [drill:grok-fail] x"),
-    ({"route": "dev", "sender": {"addresses": ["someone@example.test"]}}, "[drill] [drill:grok-fail] x"),
-    ({"route": "dev", "sender": {"addresses": ["alexey@datatalks.club"]}}, "[drill:route-none] x"),
-])
-def test_dev_classifier_only_the_drill_sender_can_drill_or_simulate(data, subject):
-    result = _classify(subject, data=data)
-    assert result.get("drill") is not True
-    assert not result.get("simulate")
+def test_dev_classifier_drill_sender_without_a_marker_is_routine():
+    result = _classify("no drill marker", data=_DRILL_SENDER)
+    assert result["wake"] is False and "principal" not in result
 
 
 def test_dev_classifier_wakes_developer_when_the_hub_drain_is_down():
@@ -802,9 +796,9 @@ def _dev_payload(classification):
 
 
 def test_dev_payload_marks_principal_mail_for_the_hetzner_work_session():
-    marked = _dev_payload({"wake": True, "reason": "principal_mail", "principal": True, "drill": False})
+    marked = _dev_payload({"wake": True, "reason": "principal_mail", "principal": True})
     assert marked["dev_work"]["handler"] == "hetzner_session"
-    assert marked["dev_work"]["drill"] is False
+    assert "drill" not in marked["dev_work"]
     assert "do not do the task yourself" in marked["dev_work"]["note"]
     assert marked["subject"] == "S"
     routine = _dev_payload({"wake": False, "reason": "routine_alert"})
@@ -819,13 +813,9 @@ def _decide(classification, ingest=None):
     return run_code(action, {"connector": "email", "data": {}}, steps=steps)["result"]
 
 
-def test_decide_drill_simulations_never_route_the_developer_wake():
-    base = {"wake": True, "reason": "drill_principal_mail", "principal": True, "drill": True}
-    for simulate in ("wake_failure", "route_none"):
-        result = _decide({**base, "simulate": simulate})
-        assert result["route"] == "none"
-        assert result["reason"] == "drill_simulated_" + simulate
-    assert _decide({**base, "simulate": ""})["route"] == "webhook"
+def test_decide_drill_alert_routes_nowhere():
+    result = _decide({"wake": False, "reason": "drill_alert", "kind": "drill_alert"})
+    assert result["route"] == "none"
     assert _decide({"wake": True, "reason": "principal_mail", "principal": True})["route"] == "webhook"
 
 
@@ -843,7 +833,7 @@ def _principal_check(classification, decide, extra=None):
 
 
 def test_principal_mail_routed_nowhere_alerts_dev_and_alexey():
-    principal = {"wake": True, "reason": "principal_mail", "principal": True, "drill": False}
+    principal = {"wake": True, "reason": "principal_mail", "principal": True}
     result = _principal_check(principal, ("none", "routine_oncall_only:routine_alert"))
     assert result["alert"] is True
     assert "[dev-mail-undelivered]" in result["subject"]
@@ -870,13 +860,11 @@ def test_routine_mail_routed_nowhere_does_not_alert():
     assert result["work_handler"] == ""
 
 
-def test_drill_alert_is_labelled_as_a_drill():
-    drill = {"wake": True, "reason": "drill_principal_mail", "principal": True, "drill": True,
-             "simulate": "wake_failure"}
-    result = _principal_check(drill, ("none", "drill_simulated_wake_failure"))
-    assert result["alert"] is True
-    assert result["subject"].startswith("[DRILL] [dev-mail-undelivered]")
-    assert "no action needed" in result["text"]
+def test_drill_alert_never_triggers_the_principal_alert():
+    result = _principal_check({"wake": False, "reason": "drill_alert", "kind": "drill_alert"},
+                              ("none", "routine_oncall_only:drill_alert"))
+    assert result["alert"] is False
+    assert result["work_handler"] == ""
 
 
 def test_principal_alert_mails_dev_and_alexey_from_alerts():
