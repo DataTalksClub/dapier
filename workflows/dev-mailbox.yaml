@@ -1,6 +1,6 @@
 id: dev-mailbox
 enabled: true
-description: Developer mailbox dev@dtcdev.click -> direct oncall ingest always; Developer wake for principal mail (plus a Hetzner work session via the Hub host poller), [principal-ping], [bot-msg], [hub-drain-down], and explicit user-facing outages; principal mail that misses a handler alerts dev@ and Alexey
+description: Developer mailbox dev@dtcdev.click -> direct oncall ingest always (except telegram-relay-deadman episode noise and plus-address floods); Developer wake for principal mail (plus a Hetzner work session via the Hub host poller), [principal-ping], [bot-msg], [hub-drain-down], and user-facing outages/critical-flow 5xx (60m per-incident dedupe; drills never wake); principal mail that misses a handler alerts dev@ and Alexey
 # A failed delivery leg (Hub briefly unreachable) retries as a fresh queue
 # message two minutes later. Without a policy the event waits out the event
 # queue's 900s visibility timeout per redelivery, which trips the 900s
@@ -55,6 +55,9 @@ actions:
     type: storage_get
     key: hub_refresh_token
     secret: true
+  - id: get-wake-state
+    type: storage_get
+    key: wake_state
   - id: format-email
     type: code
     code: |
@@ -157,14 +160,33 @@ actions:
     code: |
       # Classify the mail into delivery buckets. Wake the Developer (Grok)
       # bot webhook for principal mail, Hub principal-pings, [bot-msg] bot
-      # protocol mail and explicit user-facing outages. Routine infra/CMP
-      # workers/release follower/poller alerts, deadman FAIL/RECOVERED,
-      # telegram relay heartbeats, disk WARN, GitHub Actions failures,
-      # digests, and Dapier failure notices ride the direct oncall ingest.
+      # protocol mail, [hub-drain-down] and real user-facing outages /
+      # critical-flow 5xx (alert-coverage audit GAP-01). Drills never wake
+      # (hard guard, evaluated before any wake match). Routine infra/CMP
+      # workers/release follower/poller alerts, deadman RECOVERED, telegram
+      # relay heartbeats, disk WARN, GitHub Actions failures, digests and
+      # Dapier failure notices ride the direct oncall ingest only.
+      # Cross-run state (wake dedupe, relay episode, plus-address flood
+      # counters) is one small JSON blob read by get-wake-state and written
+      # back by save-wake-state when "state_changed" is true.
+      import json
+      import re
+      from datetime import datetime, timezone
+
+      WAKE_COOLDOWN = 3600          # one incident = one wake per 60m
+      RECOVERY_WINDOW = 6 * 3600    # a recovery wakes only if a wake opened this recently
+      RELAY_OPEN_AFTER = 3          # consecutive deadman mails to open an episode
+      RELAY_CLOSE_AFTER = 300       # >=5m green to close
+      RELAY_STALE_AFTER = 7200      # a streak with a 2h gap starts over
+      RELAY_REMINDER = 86400        # at most one reminder per 24h
+      PLUS_WINDOW = 3600
+      PLUS_ALLOW = 3                # mails per (sender, tag family) per window delivered
+
       payload = ((steps.get("format-email") or {}).get("output") or {}).get("result") or {}
       subject = str(payload.get("subject") or "")
       text = str(payload.get("text") or "")[:4000]
       lowered_subject = subject.lower()
+      haystack = (subject + "\n" + text).lower()
       sender = input.get("sender") or {}
       addresses = sender.get("addresses") if isinstance(sender, dict) else None
       single_sender = (
@@ -194,11 +216,67 @@ actions:
       elif drill_mail and "[drill:route-none]" in lowered_subject:
           simulate = "route_none"
 
-      if principal_mail or drill_mail:
+      now = datetime.now(timezone.utc)
+      now_iso = now.isoformat(timespec="seconds")
+      message_id = str(payload.get("message_id") or input.get("message_id") or "")
+
+      def _age(iso):
+          try:
+              return (now - datetime.fromisoformat(str(iso))).total_seconds()
+          except (TypeError, ValueError):
+              return None
+
+      raw_state = str((((steps.get("get-wake-state") or {}).get("output")) or {}).get("value") or "")
+      try:
+          state = json.loads(raw_state) if raw_state else {}
+      except ValueError:
+          state = {}
+      if not isinstance(state, dict):
+          state = {}
+      wakes = state.get("wake") if isinstance(state.get("wake"), dict) else {}
+      relay = state.get("relay") if isinstance(state.get("relay"), dict) else {}
+      plus = state.get("plus") if isinstance(state.get("plus"), dict) else {}
+      before = json.dumps(state, sort_keys=True)
+
+      DRILL_MARKERS = ("[drill]", "[obs drill", "drill=true", 'drill="true"', "[canary-drill]")
+      drill_in_subject = any(m in lowered_subject for m in DRILL_MARKERS)
+      is_drill = drill_in_subject or any(m in haystack for m in DRILL_MARKERS)
+      user_markers = (
+          "prod is down", "production is down", "prod down", "production down",
+          "site is down", "site down", "website is down", "down for users",
+          "user-facing outage", "[user-facing]", "[outage]",
+          "[contabo-deadman] fail (ext-", "[contabo-deadman] fail (deadman)",
+          "[coolify-healthcheck] fail (svc-",
+          "uf_user_flow_5xx", "uf_site_5xx_any", "uf_app_5xx_any",
+          "f4_no_healthy_backend", "f4_prod_service_no_healthy_backend",
+          "f4_catchall_503_burst", "f4_all_backends_down", "f4_5xx_rate_high",
+          'alarm: "cf-5xx-', 'alarm: "academy-signup-5xx', 'alarm: "dataops-api-5xx',
+          'alarm: "dapier-api-5xx',
+          "cf-5xx-", "academy-signup-5xx", "dataops-api-5xx", "dapier-api-5xx",
+      )
+      resolved = (lowered_subject.lstrip().startswith("[obs resolved]")
+                  or "recovered (" in lowered_subject
+                  or ("alarm:" in lowered_subject and "-> ok" in lowered_subject)
+                  or "state is now ok" in haystack)
+
+      def _svc(blob):
+          for pattern in (r'alarm:\s*"([^"]+)"', r"\(([a-z0-9_.-]+)\)"):
+              found = re.search(pattern, blob)
+              if found:
+                  return found.group(1)
+          return ""
+
+      output = None
+      if drill_mail or principal_mail:
           # Mail the principal sends to dev@ always wakes Developer and gets a
           # Hetzner work session (dev_work on the oncall ingest) alongside.
           output = {"wake": True, "reason": "drill_principal_mail" if drill_mail else "principal_mail",
                     "principal": True, "drill": drill_mail, "simulate": simulate}
+      elif is_drill and (drill_in_subject or not ("[principal-ping]" in lowered_subject
+                                                  or "[bot-msg]" in lowered_subject)):
+          # Hard drill guard, before any wake match: a drill never wakes
+          # Developer or reaches Alexey, even when it embeds [OUTAGE].
+          output = {"wake": False, "reason": "drill_alert", "kind": "drill_alert"}
       elif "[principal-ping]" in lowered_subject:
           output = {"wake": True, "reason": "principal_ping"}
       elif "[bot-msg]" in lowered_subject:
@@ -209,30 +287,113 @@ actions:
           # hub-oncall-watchdog: the oncall drain itself is down, so the
           # routine path would never be seen. Wake Developer directly.
           output = {"wake": True, "reason": "hub_drain_down"}
+      elif "telegram-relay-deadman" in lowered_subject:
+          # N5: 18-26 mails/day. One episode = one delivered alert: open on the
+          # 3rd consecutive deadman mail, close on a green mail >=5m after the
+          # last failure, one reminder per 24h. Infra only, never wakes.
+          green = any(w in lowered_subject for w in ("recover", "resolved", "healthy", " ok"))
+          fails = int(relay.get("fails") or 0)
+          last_age = _age(relay.get("last"))
+          is_open = bool(relay.get("open"))
+          deliver, kind = False, "relay_deadman_suppressed"
+          if green:
+              if is_open and last_age is not None and last_age >= RELAY_CLOSE_AFTER:
+                  deliver, kind, relay = True, "relay_deadman_recovered", {}
+              elif not is_open:
+                  relay = {}
+          else:
+              if last_age is None or last_age > RELAY_STALE_AFTER:
+                  fails = 0
+                  is_open = False
+              fails += 1
+              relay = {"fails": fails, "last": now_iso, "open": is_open,
+                       "opened": relay.get("opened") or ""}
+              if not is_open and fails >= RELAY_OPEN_AFTER:
+                  relay.update({"open": True, "opened": now_iso})
+                  deliver, kind = True, "relay_deadman_open"
+              elif is_open:
+                  opened_age = _age(relay.get("opened"))
+                  if opened_age is not None and opened_age >= RELAY_REMINDER:
+                      relay["opened"] = now_iso
+                      deliver, kind = True, "relay_deadman_reminder"
+          output = {"wake": False, "reason": "routine_alert", "kind": kind}
+          if not deliver:
+              output["deliver_oncall"] = False
       else:
-          markers = (
-              "prod is down",
-              "production is down",
-              "prod down",
-              "production down",
-              "site is down",
-              "site down",
-              "website is down",
-              "down for users",
-              "user-facing outage",
-              "[user-facing]",
-              "[outage]",
-          )
-          haystack = (subject + "\n" + text).lower()
           hit = ""
-          for marker in markers:
+          for marker in user_markers:
               if marker in haystack:
                   hit = marker
                   break
-          if hit:
-              output = {"wake": True, "reason": "user_facing_outage:" + hit}
+          svc = _svc(lowered_subject) or _svc(haystack)
+          # Prune wake state: drop entries older than the recovery window.
+          wakes = {k: v for k, v in wakes.items()
+                   if isinstance(v, dict) and (_age(v.get("at")) or 0) < RECOVERY_WINDOW}
+          if hit and not resolved:
+              key = hit + "|" + svc
+              entry = wakes.get(key)
+              age = _age(entry.get("at")) if entry else None
+              if entry and age is not None and age < WAKE_COOLDOWN and entry.get("mid") != message_id:
+                  # Same open incident inside the cooldown: no second wake.
+                  output = {"wake": False, "reason": "user_facing_dedupe:" + hit,
+                            "kind": "outage_dedupe"}
+              else:
+                  if not entry or age is None or age >= WAKE_COOLDOWN:
+                      wakes[key] = {"at": now_iso, "mid": message_id, "svc": svc, "m": hit}
+                  output = {"wake": True, "reason": "user_facing_outage:" + hit, "kind": "outage"}
+          elif resolved:
+              closed = [k for k, v in wakes.items()
+                        if (v.get("svc") and v["svc"] in haystack) or (not v.get("svc") and v.get("m") in haystack)]
+              for k in closed:
+                  wakes.pop(k, None)
+              if closed:
+                  output = {"wake": True, "reason": "user_facing_recovered", "kind": "outage_recovered"}
+              else:
+                  output = {"wake": False, "reason": "routine_alert"}
           else:
               output = {"wake": False, "reason": "routine_alert"}
+              # N7: unallowed plus-addressed test mail (dev+<tag>@) from one
+              # sender floods the event queue. Deliver the first few per
+              # window, quarantine the rest (no oncall ingest, no wake).
+              tags = [a.split("@")[0].split("+", 1)[1] for a in matched
+                      if a.endswith("@dtcdev.click") and a.startswith("dev+")]
+              if tags and not automated and single_sender:
+                  family = single_sender + "|" + tags[0].split("-")[0]
+                  slot = plus.get(family) if isinstance(plus.get(family), dict) else {}
+                  slot_age = _age(slot.get("at"))
+                  in_window = slot_age is not None and slot_age < PLUS_WINDOW
+                  count = (int(slot.get("n") or 0) if in_window else 0) + 1
+                  plus[family] = {"at": slot["at"] if in_window else now_iso, "n": count}
+                  if count > PLUS_ALLOW:
+                      output = {"wake": False, "reason": "plus_address_flood", "kind": "plus_address_quarantine",
+                                "deliver_oncall": False}
+
+      new_state = {}
+      if wakes:
+          new_state["wake"] = wakes
+      if relay:
+          new_state["relay"] = relay
+      if plus:
+          new_state["plus"] = {k: v for k, v in plus.items()
+                               if isinstance(v, dict) and (_age(v.get("at")) or 0) < PLUS_WINDOW}
+          if not new_state["plus"]:
+              del new_state["plus"]
+      after = json.dumps(new_state, sort_keys=True)
+      if after != before:
+          output["state"] = json.dumps(new_state, sort_keys=True, separators=(",", ":"))
+          output["state_changed"] = True
+  - id: save-wake-state
+    type: condition
+    when:
+      steps.classify-email.output.result.state_changed:
+        equals: true
+    then:
+      - id: store-wake-state
+        type: storage_set
+        key: wake_state
+        value: "{steps.classify-email.output.result.state}"
+        ttl_seconds: 604800
+    else: []
   - id: dev-payload
     type: code
     code: |
@@ -265,17 +426,26 @@ actions:
       if not _identity:
           _identity = json.dumps(_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
       output = hashlib.sha256(_identity.encode("utf-8")).hexdigest()
-  - id: post-oncall-ingest
-    type: http_request
-    method: POST
-    url: "{steps.get-oncall-url.output.value}"
-    auth_type: bearer
-    auth_token: "{steps.get-oncall-token.output.value}"
-    headers:
-      X-Delivery-Id: "{steps.oncall-delivery-id.output.result}"
-    content_type: application/json
-    body: "{steps.dev-payload.output.result}"
-    on_error: continue
+  # Mail the classifier marks deliver_oncall=false (telegram-relay-deadman
+  # episode suppression, plus-addressed flood quarantine) skips the ingest.
+  - id: oncall-ingest-gate
+    type: condition
+    when:
+      steps.classify-email.output.result.deliver_oncall:
+        equals: false
+    then: []
+    else:
+      - id: post-oncall-ingest
+        type: http_request
+        method: POST
+        url: "{steps.get-oncall-url.output.value}"
+        auth_type: bearer
+        auth_token: "{steps.get-oncall-token.output.value}"
+        headers:
+          X-Delivery-Id: "{steps.oncall-delivery-id.output.result}"
+        content_type: application/json
+        body: "{steps.dev-payload.output.result}"
+        on_error: continue
   - id: grok-fallback-armed
     type: condition
     when:
@@ -331,10 +501,12 @@ actions:
       # so its run-history id nests under that branch.
       check = steps.get("grok-fallback-armed.then.check-grokbot-usage") or {}
 
-      ingest = steps.get("post-oncall-ingest") or {}
+      ingest = steps.get("oncall-ingest-gate.else.post-oncall-ingest") or steps.get("post-oncall-ingest") or {}
       ingest_duplicate = (ingest.get("status") == "failed"
                           and "HTTP 409" in str(ingest.get("error") or ""))
-      ingest_failed = ingest.get("status") != "completed" and not ingest_duplicate
+      ingest_skipped = classification.get("deliver_oncall") is False
+      ingest_failed = (ingest.get("status") != "completed" and not ingest_duplicate
+                       and not ingest_skipped)
 
       route = "webhook"
       reason = "routine_oncall_only"
@@ -452,7 +624,7 @@ actions:
       route = str(decide.get("route") or "")
       leg = {"hub_session": "route.then.notify-hub-session",
              "webhook": "route.else.wake-webhook.then.post-webhook"}.get(route)
-      ingest = steps.get("post-oncall-ingest") or {}
+      ingest = steps.get("oncall-ingest-gate.else.post-oncall-ingest") or steps.get("post-oncall-ingest") or {}
       ingest_ok = ingest.get("status") == "completed" or (
           ingest.get("status") == "failed" and "HTTP 409" in str(ingest.get("error") or ""))
       wake_ok = leg is not None and (steps.get(leg) or {}).get("status") == "completed"
@@ -528,17 +700,20 @@ actions:
       # reached Hub but its response timed out, and the retry resends the
       # format-email output recovered from run history, whose key order is
       # not preserved. The email is already in Hub's queue, so it counts.
-      ingest = steps.get("post-oncall-ingest") or {}
+      ingest = steps.get("oncall-ingest-gate.else.post-oncall-ingest") or steps.get("post-oncall-ingest") or {}
       ingest_duplicate = (ingest.get("status") == "failed"
                           and "HTTP 409" in str(ingest.get("error") or ""))
-      if ingest.get("status") != "completed" and not ingest_duplicate:
+      ingest_skipped = (((steps.get("classify-email") or {}).get("output") or {})
+                        .get("result") or {}).get("deliver_oncall") is False
+      if ingest.get("status") != "completed" and not ingest_duplicate and not ingest_skipped:
           failed.append("post-oncall-ingest")
       if failed:
           raise ValueError("dev-mailbox delivery failed for: " + ", ".join(failed))
       check = ((steps.get("principal-delivery-check") or {}).get("output") or {}).get("result") or {}
       output = {"routed_to": route,
                 "decide_reason": str(decide.get("reason") or ""),
-                "oncall_ingest": "already_delivered" if ingest_duplicate else "completed",
+                "oncall_ingest": ("skipped" if ingest_skipped else
+                                  "already_delivered" if ingest_duplicate else "completed"),
                 "work_handler": str(check.get("work_handler") or ""),
                 "developer_wake": str(check.get("developer_wake") or "")}
 
