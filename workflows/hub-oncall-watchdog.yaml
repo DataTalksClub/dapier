@@ -132,7 +132,9 @@ actions:
       ]
       prefix = "[DRILL] " if drill else ""
       output = {
-          "now": now.isoformat(timespec="seconds"),
+          # Full precision: a seconds-floored green_since would let recovery
+          # fire after 299.x s of real green instead of the full 300s.
+          "now": now.isoformat(),
           "alert": bool(alert and not drill),
           "alert_drill": bool(alert and drill),
           "recover": bool(recover and not drill),
