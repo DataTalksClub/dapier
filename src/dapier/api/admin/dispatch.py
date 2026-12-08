@@ -42,7 +42,7 @@ def _pre_routes(event, method, path):
     if method == "GET" and path == "/auth/callback":
         return login.auth_callback(event)
     if method == "GET" and path == "/auth/error":
-        return login.auth_error()
+        return login.auth_error(event)
     if method == "GET" and path == "/auth/logout":
         return login.auth_logout()
     if method == "GET" and path == "/oauth/callback":

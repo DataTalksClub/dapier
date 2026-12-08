@@ -1,4 +1,6 @@
 import json
+
+import pytest
 import boto3
 from decimal import Decimal
 
@@ -110,7 +112,7 @@ def test_oidc_callback_rejects_token_without_email(monkeypatch):
     callback = begin_oidc(monkeypatch, {"sub": "Google_115538746644348324376"})
 
     assert callback["statusCode"] == 303
-    assert callback["headers"]["location"] == "/auth/error"
+    assert callback["headers"]["location"] == "/auth/error?reason=no_email"
     assert not any(value.startswith("dapier_session=") for value in callback["cookies"])
 
 
@@ -119,7 +121,7 @@ def test_oidc_callback_rejects_invalid_state(monkeypatch):
     monkeypatch.setattr(session, "_credentials", lambda: {"password": "session-secret"})
     response = login.auth_callback(request("GET", "/auth/callback"))
     assert response["statusCode"] == 303
-    assert response["headers"]["location"] == "/auth/error"
+    assert response["headers"]["location"] == "/auth/error?reason=state_expired"
     assert response["headers"]["cache-control"] == "no-store"
     assert response["headers"]["referrer-policy"] == "no-referrer"
     assert response["body"] == ""
@@ -132,6 +134,85 @@ def test_oidc_error_page_is_hardened():
     assert response["headers"]["cache-control"] == "no-store"
     assert response["headers"]["referrer-policy"] == "no-referrer"
     assert "default-src 'none'" in response["headers"]["content-security-policy"]
+
+
+GUARD_REJECTION = (
+    "PreSignUp failed with error Sign-in is restricted to a verified account in the approved "
+    "Workspace domain (@datatalks.club); someone@gmail.com is not allowed."
+)
+
+
+def error_page(**query):
+    event = request("GET", "/auth/error")
+    event["queryStringParameters"] = query
+    return login.auth_error(event)
+
+
+def test_oidc_callback_reports_the_refused_google_account(monkeypatch):
+    configure_oidc(monkeypatch)
+    monkeypatch.setattr(session, "_credentials", lambda: {"password": "session-secret"})
+    start = login.auth_login(request("GET", "/auth/login?next=/device"))
+    state_cookie = start["cookies"][0].split(";", 1)[0]
+    event = request("GET", "/auth/callback", cookies=[state_cookie])
+    event["queryStringParameters"] = {"error": "invalid_request", "error_description": GUARD_REJECTION}
+    response = login.auth_callback(event)
+    assert response["statusCode"] == 303
+    assert response["headers"]["location"] == "/auth/error?reason=wrong_account&account=someone%40gmail.com"
+
+    # The provider's error wins even with no pending sign-in in this browser.
+    bare = request("GET", "/auth/callback")
+    bare["queryStringParameters"] = {"error": "access_denied"}
+    assert login.auth_callback(bare)["headers"]["location"] == "/auth/error?reason=cancelled"
+
+
+def test_oidc_callback_keeps_the_landing_page_for_try_again(monkeypatch):
+    configure_oidc(monkeypatch)
+    monkeypatch.setattr(session, "_credentials", lambda: {"password": "session-secret"})
+    start = login.auth_login({**request("GET", "/auth/login"), "queryStringParameters": {"next": "/device"}})
+    state_cookie = start["cookies"][0].split(";", 1)[0]
+    event = request("GET", "/auth/callback", cookies=[state_cookie])
+    event["queryStringParameters"] = {"code": "c", "state": "wrong"}
+    location = login.auth_callback(event)["headers"]["location"]
+    assert location == "/auth/error?reason=state_mismatch&next=%2Fdevice"
+    page = error_page(reason="state_mismatch", next="/device")
+    assert 'href="/auth/login?next=%2Fdevice"' in page["body"]
+    assert "state mismatch" in page["body"]
+
+
+def test_error_page_names_the_account_and_the_requirement():
+    page = error_page(reason="wrong_account", account="someone@gmail.com")
+    body = page["body"]
+    assert page["statusCode"] == 403
+    assert "This Google account is not allowed" in body
+    assert "<strong>someone@gmail.com</strong>" in body
+    assert "@datatalks.club" in body
+    assert "Authentication could not be completed" not in body
+
+
+@pytest.mark.parametrize("reason,phrase", [
+    ("cancelled", "cancelled"),
+    ("state_expired", "expired"),
+    ("exchange_failed", "could not be exchanged"),
+    ("nonce_mismatch", "nonce mismatch"),
+    ("missing_code", "no authorization code"),
+    ("unverified_account", "not verified"),
+])
+def test_error_page_reasons(reason, phrase):
+    assert phrase in error_page(reason=reason)["body"]
+
+
+def test_error_page_never_echoes_untrusted_text():
+    body = error_page(reason="<script>alert(1)</script>", account="<img src=x onerror=alert(1)>@x.io",
+                      next="//evil.example")["body"]
+    assert "<script>alert" not in body
+    assert "<img" not in body
+    assert "evil.example" not in body
+    assert "Authentication could not be completed" in body
+    crafted = login.classify_provider_error("x", "Call +1 555 0100 to unlock your account")
+    assert crafted == ("provider_error", "")
+    injected = login.classify_provider_error(
+        "invalid_request", GUARD_REJECTION.replace("someone@gmail.com", "<b>x</b>@evil.test"))
+    assert injected == ("wrong_account", "")
 
 
 def test_admin_api_rejects_unauthenticated_request(monkeypatch):

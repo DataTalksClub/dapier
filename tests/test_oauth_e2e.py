@@ -358,7 +358,7 @@ def test_login_rejects_mismatched_state(monkeypatch):
         query={"code": "oidc-code", "state": state[:-2] + "xx"},
     ))
     assert callback["statusCode"] == 303
-    assert callback["headers"]["location"] == "/auth/error"
+    assert callback["headers"]["location"] == "/auth/error?reason=state_mismatch"
 
 
 def test_agent_token_end_to_end(monkeypatch):
