@@ -300,9 +300,11 @@ def decide(user_code, approve, subject, email, table_ref=None, now=None):
         update = "SET #st = :approved, #sub = :subject, #em = :email, #a = if_not_exists(#a, :zero) + :one"
     else:
         names["#d"] = "decided_at"
+        names["#by"] = "denied_by"
         values[":denied"] = "denied"
         values[":decided"] = now_iso()
-        update = "SET #st = :denied, #d = :decided, #a = if_not_exists(#a, :zero) + :one"
+        values[":by"] = str(email or "")
+        update = "SET #st = :denied, #d = :decided, #by = :by, #a = if_not_exists(#a, :zero) + :one"
     try:
         store.update_item(
             Key={"pk": pairing["pk"]},
@@ -369,6 +371,19 @@ def _grant_state(store, key, now):
     return {"error": "expired_token"}
 
 
+def _denied(pairing):
+    """The poll answer for a denied pairing, naming who denied it.
+
+    The denier is the signed-in DTC account that clicked Deny; the CLI shows
+    it so the person can tell their own click from someone else's.
+    """
+    result = {"error": "access_denied"}
+    by = str(pairing.get("denied_by") or "")
+    if by and "@" in by and len(by) <= 254:
+        result["error_description"] = f"Denied on the device page by {by}."
+    return result
+
+
 def poll(device_code, table_ref=None):
     """CLI poll over the RFC 8628 vocabulary.
 
@@ -395,7 +410,7 @@ def poll(device_code, table_ref=None):
     if status == "denied":
         # Report the denial once: whoever's conditional delete lands.
         if _delete_if(store, pairing, "#st = :denied", {"#st": "status"}, {":denied": "denied"}):
-            return {"error": "access_denied"}
+            return _denied(pairing)
         return _grant_state(store, key, time.time())
     if status != "approved":
         return {"error": "expired_token"}

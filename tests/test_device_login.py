@@ -193,7 +193,8 @@ def test_denied_grant_refuses_the_poll_and_dies(store):
         view["user_code"], False, "Google_1", "op@x", table_ref=store)
     assert outcome == {"status": "denied", "label": "Dapier CLI"}
 
-    assert device_sessions.poll(device_code, table_ref=store) == {"error": "access_denied"}
+    assert device_sessions.poll(device_code, table_ref=store) == {
+        "error": "access_denied", "error_description": "Denied on the device page by op@x."}
     # The grant is spent: a second poll reads as an unknown code.
     assert device_sessions.poll(device_code, table_ref=store) == {"error": "expired_token"}
     # A late approve cannot resurrect a denied pairing.
@@ -333,7 +334,10 @@ def test_deny_endpoint_refuses_the_poll(monkeypatch, store):
     poll_event = _device_event("/api/agent/device/token", {"device_code": pairing["device_code"]})
     response = agent_api.route(poll_event, "POST", "/api/agent/device/token")
     assert response["statusCode"] == 400
-    assert json.loads(response["body"]) == {"error": "access_denied"}
+    assert json.loads(response["body"]) == {
+        "error": "access_denied",
+        "error_description": "Denied on the device page by op@datatalks.club.",
+    }
 
 
 def test_review_and_decision_require_a_console_session(monkeypatch, store):
@@ -724,7 +728,7 @@ def test_a_losing_request_never_destroys_the_winning_decision(store, winner, los
         assert device_sessions.resolve(result["token"], table_ref=store)["subject"] == "Winner_1"
         assert len(_sessions(store)) == 1
     else:
-        assert device_sessions.poll(device_code, table_ref=store) == {"error": "access_denied"}
+        assert device_sessions.poll(device_code, table_ref=store)["error"] == "access_denied"
         assert _sessions(store) == []
 
 

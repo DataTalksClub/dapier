@@ -12,8 +12,10 @@ against the shared DTC issuer and stores DTC-issued tokens instead.
 
 import base64
 import hashlib
+import http.client
 import json
 import os
+import ssl
 import threading
 import time
 import urllib.error
@@ -169,6 +171,47 @@ def _post_json(url, body, bearer=None, timeout=20):
         return exc.code, data
 
 
+# Failures that say nothing about the login itself: a dropped connection, a
+# TLS handshake timeout, a reset socket. The shared loop retries them (and
+# 5xx answers) instead of ending the login on the first blip. HTTPError is a
+# URLError too, but _post_json turns it into a (status, body) answer first.
+TRANSIENT_ERRORS = (
+    urllib.error.URLError,
+    TimeoutError,
+    ConnectionError,
+    ssl.SSLError,
+    http.client.HTTPException,
+)
+
+
+def _network_detail(exc):
+    reason = getattr(exc, "reason", None)
+    text = str(reason if reason is not None else exc).strip() or type(exc).__name__
+    return f"{type(exc).__name__}: {text}"
+
+
+def login_error_message(exc, api_url):
+    """A human sentence for a terminal device-login failure."""
+    code = getattr(exc, "code", "")
+    description = getattr(exc, "description", "") or ""
+    if code == "invalid_response":
+        return f"This Dapier API did not offer device pairing ({exc})"
+    if code == "access_denied":
+        who = description.rstrip(".") if description else "The pairing was denied on the device page"
+        return f"{who}. Nothing was authorized; run `dapier auth login` again if you meant to sign in"
+    if code == "expired_token":
+        return ("The pairing code expired or is no longer valid (codes last 15 minutes and work once); "
+                "run `dapier auth login` again")
+    if code == "network_error":
+        return (f"Could not reach Dapier at {api_url}: {exc} "
+                "Check your network/VPN and run `dapier auth login` again")
+    if code == "timeout":
+        return ("Timed out waiting for approval; nobody approved the code in the browser. If the page "
+                "said the Google account is not allowed, sign in there with your @datatalks.club "
+                "account. Run `dapier auth login` again")
+    return f"Device login failed: {exc}"
+
+
 def login_device(api_url, *, timeout=900, sleeper=time.sleep, poster=None, label=None):
     """Pair this CLI with the operator identity; returns the device session.
 
@@ -187,15 +230,16 @@ def login_device(api_url, *, timeout=900, sleeper=time.sleep, poster=None, label
             sleeper=sleeper,
             clock=time.time,
             timeout=timeout,
+            transient=TRANSIENT_ERRORS,
         )
     except flow.DeviceLoginError as exc:
-        if exc.code == "invalid_response":
-            raise LoginError("This Dapier API did not offer device pairing") from None
-        if exc.code == "expired_token":
-            raise LoginError("The pairing code expired; run `dapier auth login` again") from None
-        if exc.code == "timeout":
-            raise LoginError("Timed out waiting for approval; run `dapier auth login` again") from None
-        raise LoginError(str(exc)) from None
+        raise LoginError(login_error_message(exc, api_url)) from None
+    except TRANSIENT_ERRORS as exc:
+        # An older shared loop retries polls but not the start request.
+        raise LoginError(
+            f"Could not reach Dapier at {api_url}: {_network_detail(exc)}. "
+            "Check your network/VPN and run `dapier auth login` again"
+        ) from None
     if not result.get("token"):
         raise LoginError("The API returned an empty device session")
     session = {

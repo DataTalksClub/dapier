@@ -269,6 +269,70 @@ def test_login_device_reports_a_browser_denial(isolated_home, monkeypatch):
         auth.login_device("https://api.example.test", sleeper=lambda s: None)
 
 
+def test_login_device_names_who_denied_it(isolated_home, monkeypatch):
+    poster, _ = device_poster({
+        "/device/start": (200, {"device_code": "dapd_secret", "user_code": "ABCD-EFGH"}),
+        "/device/token": (400, {"error": "access_denied",
+                                "error_description": "Denied on the device page by op@datatalks.club."}),
+    })
+    monkeypatch.setattr(auth, "_post_json", poster)
+    with pytest.raises(auth.LoginError) as caught:
+        auth.login_device("https://api.example.test", sleeper=lambda s: None)
+    assert str(caught.value).startswith("Denied on the device page by op@datatalks.club. Nothing was authorized")
+
+
+HANDSHAKE = "_ssl.c:1015: The handshake operation timed out"
+
+
+def test_login_device_retries_a_tls_handshake_timeout_and_5xx(isolated_home, monkeypatch):
+    import urllib.error
+    polls = []
+
+    def poster(url, body, bearer=None, timeout=20):
+        if url.endswith("/device/start"):
+            return 200, {"device_code": "dapd_secret", "user_code": "ABCD-EFGH", "interval": 1}
+        polls.append(url)
+        if len(polls) == 1:
+            raise urllib.error.URLError(TimeoutError(HANDSHAKE))
+        if len(polls) == 2:
+            raise ConnectionResetError(104, "Connection reset by peer")
+        if len(polls) == 3:
+            return 502, {"message": "Internal Server Error"}
+        if len(polls) == 4:
+            return 400, {"error": "authorization_pending"}
+        return 200, {"token": "dapd_tok", "subject": "Google_1", "email": "op@x",
+                     "expires_at": 4102444800}
+
+    monkeypatch.setattr(auth, "_post_json", poster)
+    session = auth.login_device("https://api.example.test", sleeper=lambda s: None, timeout=30)
+    assert session["token"] == "dapd_tok"
+    assert len(polls) == 5
+
+
+def test_login_device_reports_a_dead_network_without_a_traceback(isolated_home, monkeypatch, capsys):
+    import urllib.error
+
+    def poster(url, body, bearer=None, timeout=20):
+        raise urllib.error.URLError(TimeoutError(HANDSHAKE))
+
+    monkeypatch.setattr(auth, "_post_json", poster)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    code = main.main(["--api-url", "https://api.example.test", "auth", "login"])
+    out = capsys.readouterr().out
+    assert code == 3
+    assert "Error: Could not reach Dapier at https://api.example.test" in out
+    assert "handshake operation timed out" in out
+    assert "Traceback" not in out
+
+
+def test_login_error_messages_are_concrete():
+    flow = auth._shared_device_login()
+    expired = auth.login_error_message(flow.DeviceLoginError("x", "expired_token"), "https://a")
+    assert "expired" in expired and "dapier auth login" in expired
+    timeout = auth.login_error_message(flow.DeviceLoginError("x", "timeout"), "https://a")
+    assert "@datatalks.club" in timeout
+
+
 def test_refresh_device_session_rotates(isolated_home, monkeypatch):
     config.save_session({"token": "dapd_old", "kind": "device", "subject": "s",
                          "email": "e", "expires_at": 1, "obtained_at": 1})
