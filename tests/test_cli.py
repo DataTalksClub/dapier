@@ -201,7 +201,7 @@ def test_login_reports_a_dead_network_without_a_traceback(isolated_home, announc
     out = capsys.readouterr().out
     assert code == 3
     assert f"Could not reach {ISSUER}/oauth/device" in out
-    assert "handshake operation timed out" in out
+    assert "handshake operation timed out. Check your network/VPN" in out
     assert "Traceback" not in out
 
 

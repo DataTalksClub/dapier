@@ -115,7 +115,7 @@ def login_error_message(exc, issuer_url):
         return ("The code expired or was already used (codes last 10 minutes and work once); "
                 "run `dapier auth login` again")
     if code == "network_error":
-        return f"{exc} Check your network/VPN and run `dapier auth login` again"
+        return f"{str(exc).rstrip('.')}. Check your network/VPN and run `dapier auth login` again"
     if code == "timeout":
         return ("Timed out waiting for approval; nobody approved the code in the browser. If the page "
                 "said the Google account is not allowed, sign in there with your @datatalks.club "
