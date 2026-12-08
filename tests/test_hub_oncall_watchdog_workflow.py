@@ -68,7 +68,8 @@ def test_watchdog_alerts_when_hub_is_unreachable():
 
 
 def _ago(**kw):
-    return (datetime.now(timezone.utc) - timedelta(**kw)).isoformat(timespec="seconds")
+    # Same precision the workflow stores for green_since (decide.now).
+    return (datetime.now(timezone.utc) - timedelta(**kw)).isoformat()
 
 
 def test_watchdog_one_incident_one_alert_without_reminders():
@@ -187,3 +188,20 @@ def test_watchdog_drill_episode_alerts_once_and_recovers_ops_only():
     assert send["to"] == "dev@dtcdev.click"
     assert send["subject"].startswith("[DRILL] ")
     assert {a["id"] for a in branch["then"]} >= {"clear-alerted-drill", "clear-green-after-recovery-drill"}
+
+
+def test_watchdog_contract_constants_match_ac2():
+    # AC2 (intake 695e560a): [hub-drain-down] when oldest_unprocessed_age_sec
+    # > 1800 or watchdog_consecutive_failures >= 3, one incident = one alert,
+    # recovery after exactly 5 minutes (300s) of continuous green. These were
+    # set in 64d6c55 (reminder dropped, recovery 270s -> 300s); this pins them.
+    code = next(a for a in _wf("hub-oncall-watchdog")["actions"] if a["id"] == "decide")["code"]
+    assert "GREEN_FOR = 300 " in code
+    assert "BACKLOG_SEC = 1800" in code
+    assert '"now": now.isoformat(),' in code  # green_since is not floored to seconds
+    assert "REMINDER" not in code.upper().replace("NO REMINDERS", "")
+    # 3 consecutive failures alert, 2 do not; 1801s alerts, 1800s does not.
+    assert _decide(_ok({**HEALTHY, "watchdog_consecutive_failures": 3}))["alert"] is True
+    assert _decide(_ok({**HEALTHY, "watchdog_consecutive_failures": 2}))["alert"] is False
+    assert _decide(_ok({**HEALTHY, "oldest_unprocessed_age_sec": 1801}))["alert"] is True
+    assert _decide(_ok({**HEALTHY, "oldest_unprocessed_age_sec": 1800}))["alert"] is False

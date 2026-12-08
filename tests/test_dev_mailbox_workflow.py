@@ -1169,6 +1169,30 @@ def test_dev_classifier_drill_is_hard_excluded_even_with_outage_markers(subject,
     assert "state" not in result  # a drill never opens an incident
 
 
+@pytest.mark.parametrize("marker", [
+    "[drill]", "[DRILL:grok-fail]", "[OBS DRILL]", "drill=true", 'drill="true"', "[canary-drill]",
+])
+@pytest.mark.parametrize("data", [None, _PRINCIPAL, _DRILL_SENDER])
+def test_dev_classifier_drill_marker_beyond_wake_text_cutoff_still_never_wakes(marker, data):
+    # Wake matching reads the first 4,000 body characters; the drill guard
+    # reads the whole body, so a marker after a long body is still a drill.
+    text = "x" * 4000 + "\n" + marker
+    for subject in ("[OUTAGE] prod is down", "[bot-msg] [USER-FACING] checkout broken",
+                    "[hub-drain-down] Hub2 oncall drain stalled"):
+        result = _classify(subject, text=text, data=data)
+        assert result == {"wake": False, "reason": "drill_alert", "kind": "drill_alert"}
+        state_result = _classify_state(subject, text)
+        assert state_result["wake"] is False
+        assert state_result["kind"] == "drill_alert"
+        assert "state" not in state_result
+
+
+def test_dev_classifier_long_outage_body_without_drill_marker_still_wakes():
+    result = _classify_state("[OUTAGE] prod is down", "x" * 8000)
+    assert result["wake"] is True
+    assert result["kind"] != "drill_alert"
+
+
 @pytest.mark.parametrize("subject", [
     "[OUTAGE] prod is down",
     "[USER-FACING] signup failing",

@@ -184,7 +184,8 @@ actions:
 
       payload = ((steps.get("format-email") or {}).get("output") or {}).get("result") or {}
       subject = str(payload.get("subject") or "")
-      text = str(payload.get("text") or "")[:4000]
+      full_text = str(payload.get("text") or "")
+      text = full_text[:4000]
       lowered_subject = subject.lower()
       haystack = (subject + "\n" + text).lower()
       sender = input.get("sender") or {}
@@ -226,10 +227,13 @@ actions:
       plus = state.get("plus") if isinstance(state.get("plus"), dict) else {}
       before = json.dumps(state, sort_keys=True)
 
-      # Drill markers anywhere in the subject or body (the legacy
+      # Drill markers anywhere in the subject or the whole body (the legacy
       # [drill:grok-fail] / [drill:route-none] tags count as drills too).
+      # The guard scans the untruncated body: a marker past the 4,000
+      # characters used for wake matching still makes the mail a drill.
       DRILL_MARKERS = ("[drill]", "[drill:", "[obs drill", "drill=true", 'drill="true"', "[canary-drill]")
-      is_drill = any(m in haystack for m in DRILL_MARKERS)
+      drill_haystack = (subject + "\n" + full_text).lower()
+      is_drill = any(m in drill_haystack for m in DRILL_MARKERS)
       user_markers = (
           "prod is down", "production is down", "prod down", "production down",
           "site is down", "site down", "website is down", "down for users",
