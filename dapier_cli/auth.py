@@ -120,7 +120,13 @@ def login_error_message(exc, issuer_url):
         return ("Timed out waiting for approval; nobody approved the code in the browser. If the page "
                 "said the Google account is not allowed, sign in there with your @datatalks.club "
                 "account. Run `dapier auth login` again")
-    return f"Sign-in failed: {exc}. Run `dapier auth login` again"
+    if description:
+        # e.g. invalid_grant: "Unknown device code. Run the login command again."
+        text = description.replace("Run the login command again", "Run `dapier auth login` again")
+        if "dapier auth login" not in text:
+            text += ". Run `dapier auth login` again"
+        return f"Sign-in failed ({code}): {text}"
+    return f"Sign-in failed: {str(exc).rstrip('.')}. Run `dapier auth login` again"
 
 
 def login(api_url, *, timeout=None, prompt=None, sleeper=time.sleep, transport=None):

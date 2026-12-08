@@ -209,6 +209,10 @@ def test_login_error_messages_are_concrete():
     flow = auth._shared_device_login()
     expired = auth.login_error_message(flow.DeviceLoginError("x", "expired_token"), ISSUER)
     assert "expired" in expired and "dapier auth login" in expired
+    unknown = auth.login_error_message(flow.DeviceLoginError(
+        "invalid_grant Unknown device code. Run the login command again.", "invalid_grant",
+        "Unknown device code. Run the login command again."), ISSUER)
+    assert unknown == "Sign-in failed (invalid_grant): Unknown device code. Run `dapier auth login` again"
     timeout = auth.login_error_message(flow.DeviceLoginError("x", "timeout"), ISSUER)
     assert "@datatalks.club" in timeout
 
