@@ -95,7 +95,7 @@ def test_bot_mailbox_definition(workflow_id, route, address):
         "hub_refresh_token", "hub_refresh_url",
     ]
     if workflow_id == "dev-mailbox":
-        expected_storage_keys += ["oncall_webhook_token", "oncall_webhook_url"]
+        expected_storage_keys += ["oncall_webhook_token", "oncall_webhook_url", "wake_state"]
     assert storage_keys == sorted(expected_storage_keys)
     assert next(a for a in actions if a.get("key") == "webhook_url")["secret"] is True
     assert next(a for a in actions if a.get("key") == "hub_api_token")["secret"] is True
@@ -560,7 +560,7 @@ def test_dev_mailbox_http_request_delivery():
 
 def test_dev_mailbox_oncall_http_request_delivery():
     _, wf = _load("dev-mailbox")
-    action = next(a for a in wf["actions"] if a.get("id") == "post-oncall-ingest")
+    action = next(a for a in _iter_steps(wf) if a.get("id") == "post-oncall-ingest")
     event = {"connector": "email", "data": {}}
     payload = {
         "from": "alexey@datatalks.club",
@@ -719,8 +719,9 @@ def test_dev_classifier_wakes_on_principal_mail(address):
 ])
 def test_dev_classifier_automated_or_plus_addressed_mail_is_not_principal(extra):
     data = {"route": "dev", "sender": {"addresses": ["alexey@datatalks.club"]}, **extra}
-    assert _classify("Confirm Your Email to Get the Recording", data=data) == {
-        "wake": False, "reason": "routine_alert"}
+    result = _classify("Confirm Your Email to Get the Recording", data=data)
+    assert result["wake"] is False and result["reason"] == "routine_alert"
+    assert "principal" not in result
 
 
 def test_dev_classifier_principal_mail_wins_over_routine_and_wake_markers():
@@ -1115,3 +1116,206 @@ def test_hermes_relay_dev_workflow_is_fixed_sender_recipient_and_forces_prefix()
     assert send["subject"].startswith("[bot-msg] ")
     assert not any(k in send for k in ("cc", "bcc", "reply_to"))
     parse_workflow(yaml.safe_dump(wf))
+
+
+# --- GAP-01 / N5 / N7: drill guard, user-facing wake dedupe, hysteresis -------
+
+
+def _classify_state(subject, text="", state=None, data=None, message_id="<classify-1@test>"):
+    """Classify with an explicit wake_state blob; returns the full result."""
+    _, wf = _load("dev-mailbox")
+    action = next(a for a in _iter_steps(wf) if a.get("id") == "classify-email")
+    payload = {"from": "alerts@dtcdev.click", "to": "dev@dtcdev.click", "subject": subject,
+               "text": text, "message_id": message_id, "attachments": []}
+    steps = {"format-email": {"status": "completed", "output": {"result": payload}},
+             "get-wake-state": {"status": "completed", "output": {
+                 "value": json.dumps(state) if state is not None else ""}}}
+    return run_code(action, {"connector": "email", "data": data or {}}, steps=steps)["result"]
+
+
+def _next_state(result):
+    return json.loads(result["state"]) if result.get("state") else {}
+
+
+@pytest.mark.parametrize("subject,text", [
+    ("[DRILL] [OUTAGE] prod is down", ""),
+    ("[OBS DRILL FIRING] UF_user_flow_5xx (drill=true)", "alert body"),
+    ("[OBS DRILL] F4_no_healthy_backend", ""),
+    ("[OBS FIRING] UF_site_5xx_any", 'labels: drill="true"'),
+    ("[canary-drill] [USER-FACING] signup broken", ""),
+    ("[contabo-deadman] FAIL (ext-website)", "DRILL=1 drill=true"),
+    ("[DRILL] [hub-drain-down] Hub2 oncall drain unhealthy", ""),
+])
+def test_dev_classifier_drill_is_hard_excluded_even_with_outage_markers(subject, text):
+    result = _classify_state(subject, text)
+    assert result["wake"] is False
+    assert result["kind"] == "drill_alert"
+    assert result["reason"] == "drill_alert"
+    assert "state" not in result  # a drill never opens an incident
+
+
+@pytest.mark.parametrize("subject", [
+    "[OUTAGE] prod is down",
+    "[USER-FACING] signup failing",
+    "[contabo-deadman] FAIL (ext-website)",
+    "[contabo-deadman] FAIL (deadman)",
+    "[coolify-healthcheck] FAIL (svc-cmp)",
+    "[OBS FIRING] UF_user_flow_5xx (contabo-a)",
+    "[OBS FIRING] UF_site_5xx_any",
+    "[OBS FIRING] UF_app_5xx_any",
+    "[OBS FIRING] F4_no_healthy_backend",
+    "[OBS FIRING] F4_prod_service_no_healthy_backend",
+    "[OBS FIRING] F4_catchall_503_burst",
+    "[OBS FIRING] F4_all_backends_down",
+    "[OBS FIRING] F4_5xx_rate_high",
+    'ALARM: "cf-5xx-website" in EU (Ireland)',
+    'ALARM: "academy-signup-5xx" in EU (Ireland)',
+    'ALARM: "dataops-api-5xx" in EU (Ireland)',
+    'ALARM: "dapier-api-5xx" in EU (Ireland)',
+])
+def test_dev_classifier_wakes_on_every_user_facing_marker(subject):
+    result = _classify_state(subject)
+    assert result["wake"] is True, subject
+    assert result["kind"] == "outage"
+    assert result["reason"].startswith("user_facing_outage:")
+    assert len(_next_state(result)["wake"]) == 1
+
+
+@pytest.mark.parametrize("subject,text", [
+    ("[OBS WARN] A2_disk_warn (hetzner)", "disk 91%"),
+    ("[contabo-deadman] FAIL (svc-contabo)", "heartbeat missed"),   # sub-threshold: infra
+    ("[hetzner-disk-check] WARN (disk-data)", "usage 91%"),
+    ("[OBS FIRING] F4_cpu_pressure_high", "psi 0.4"),
+])
+def test_dev_classifier_infra_warnings_stay_ops_only(subject, text):
+    result = _classify_state(subject, text)
+    assert result == {"wake": False, "reason": "routine_alert"}
+
+
+def test_dev_classifier_wake_dedupe_flap_and_cooldown():
+    subject = "[contabo-deadman] FAIL (ext-website)"
+    first = _classify_state(subject, message_id="<m1@t>")
+    assert first["wake"] is True
+    state = _next_state(first)
+    # Repeat of the same open incident inside 60m: suppressed, no state write.
+    repeat = _classify_state(subject + " again", state=state, message_id="<m2@t>")
+    assert repeat["wake"] is False
+    assert repeat["kind"] == "outage_dedupe"
+    assert repeat["reason"].startswith("user_facing_dedupe:")
+    assert "state" not in repeat
+    # A queue redelivery of the very message that opened the incident still wakes.
+    assert _classify_state(subject, state=state, message_id="<m1@t>")["wake"] is True
+    # A different incident (another service) wakes immediately.
+    other = _classify_state("[contabo-deadman] FAIL (ext-courses)", state=state, message_id="<m3@t>")
+    assert other["wake"] is True
+    assert len(_next_state(other)["wake"]) == 2
+    # After 60m the same incident wakes again (reminder) and re-stamps the entry.
+    (key, entry), = state["wake"].items()
+    old = {"wake": {key: {**entry, "at": "2026-01-01T00:00:00+00:00"}}}
+    # An entry older than the 6h window is pruned; a 61m-old one re-wakes.
+    from datetime import datetime, timedelta, timezone
+    stale = (datetime.now(timezone.utc) - timedelta(minutes=61)).isoformat(timespec="seconds")
+    again = _classify_state(subject, state={"wake": {key: {**entry, "at": stale}}}, message_id="<m4@t>")
+    assert again["wake"] is True
+    assert _next_state(again)["wake"][key]["at"] != stale
+    pruned = _classify_state(subject, state=old, message_id="<m5@t>")
+    assert pruned["wake"] is True
+
+
+def test_dev_classifier_recovery_wakes_only_for_an_open_incident():
+    opened = _classify_state("[contabo-deadman] FAIL (ext-website)")
+    state = _next_state(opened)
+    recovered = _classify_state("[contabo-deadman] RECOVERED (ext-website)", state=state)
+    assert recovered["wake"] is True
+    assert recovered["kind"] == "outage_recovered"
+    assert "wake" not in _next_state(recovered)
+    # Unrelated recovery, or a recovery with nothing open, stays routine.
+    assert _classify_state("[contabo-deadman] RECOVERED (ext-courses)", state=state)["wake"] is False
+    assert _classify_state("[contabo-deadman] RECOVERED (ext-website)")["wake"] is False
+    # A fresh failure after the recovery is a new incident and wakes again.
+    assert _classify_state("[contabo-deadman] FAIL (ext-website)", state=_next_state(recovered))["wake"] is True
+
+
+def test_dev_classifier_telegram_relay_deadman_hysteresis():
+    from datetime import datetime, timedelta, timezone
+    subject = "[dapier-alert] telegram-relay-deadman"
+    state = None
+    delivered = []
+    for _ in range(5):
+        result = _classify_state(subject, state=state)
+        assert result["wake"] is False                      # infra: never wakes
+        delivered.append(result.get("deliver_oncall") is not False)
+        state = _next_state(result)
+    # Mails 1-2 suppressed, the 3rd opens the episode, the rest are suppressed.
+    assert delivered == [False, False, True, False, False]
+    assert state["relay"]["open"] is True
+    # Green < 5m after the last failure keeps the episode open (suppressed).
+    green = _classify_state("[dapier-alert] telegram-relay-deadman RECOVERED", state=state)
+    assert green["deliver_oncall"] is False
+    # Green >= 5m after the last failure closes it and delivers one recovery.
+    old = (datetime.now(timezone.utc) - timedelta(minutes=6)).isoformat(timespec="seconds")
+    state["relay"]["last"] = old
+    closed = _classify_state("[dapier-alert] telegram-relay-deadman RECOVERED", state=state)
+    assert closed["kind"] == "relay_deadman_recovered"
+    assert "deliver_oncall" not in closed
+    assert "relay" not in _next_state(closed)
+    # 24h reminder: an open episode older than 24h delivers one reminder.
+    day = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat(timespec="seconds")
+    reminder = _classify_state(subject, state={"relay": {"fails": 9, "open": True, "opened": day,
+                                                         "last": datetime.now(timezone.utc).isoformat(timespec="seconds")}})
+    assert reminder["kind"] == "relay_deadman_reminder"
+    # A stale streak (>2h gap) starts over rather than opening an episode.
+    stale = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat(timespec="seconds")
+    restart = _classify_state(subject, state={"relay": {"fails": 2, "open": False, "opened": "", "last": stale}})
+    assert restart["deliver_oncall"] is False
+    assert _next_state(restart)["relay"]["fails"] == 1
+
+
+def test_dev_classifier_plus_addressed_flood_is_quarantined_after_three():
+    data = {"route": "dev", "sender": {"addresses": ["relay@datatalks.club"]},
+            "recipients": {"matched": ["dev+relay131k-abc123@dtcdev.click"]},
+            "message_id": "<x@mail.example>"}
+    state = None
+    outcomes = []
+    for i in range(6):
+        result = _classify_state("relay test", state=state, data=data)
+        assert result["wake"] is False
+        outcomes.append(result.get("deliver_oncall") is not False)
+        state = _next_state(result)
+    assert outcomes == [True, True, True, False, False, False]
+    # Another sender or another tag family has its own budget.
+    other = {**data, "sender": {"addresses": ["someone@example.test"]}}
+    assert _classify_state("relay test", state=state, data=other).get("deliver_oncall") is not False
+    # SES-automated academy test inboxes are not metered.
+    ses = {**data, "recipients": {"matched": ["dev+academytest-1@dtcdev.click"]},
+           "message_id": "<a@eu-west-1.amazonses.com>"}
+    assert "state" not in _classify_state("Confirm", state=None, data=ses)
+
+
+def test_dev_mailbox_gates_oncall_ingest_and_saves_wake_state():
+    _, wf = _load("dev-mailbox")
+    ids = [a["id"] for a in wf["actions"]]
+    assert ids.index("get-wake-state") < ids.index("classify-email") < ids.index("save-wake-state") \
+        < ids.index("oncall-ingest-gate")
+    save = next(a for a in wf["actions"] if a["id"] == "save-wake-state")
+    assert save["when"] == {"steps.classify-email.output.result.state_changed": {"equals": True}}
+    assert save["then"][0]["key"] == "wake_state"
+    gate = next(a for a in wf["actions"] if a["id"] == "oncall-ingest-gate")
+    assert gate["when"] == {"steps.classify-email.output.result.deliver_oncall": {"equals": False}}
+    assert gate["then"] == []
+    assert [a["id"] for a in gate["else"]] == ["post-oncall-ingest"]
+
+
+def test_dev_mailbox_verifier_accepts_a_suppressed_oncall_ingest():
+    completed = {"status": "completed", "output": {}}
+    steps = {"classify-email": {"status": "completed", "output": {"result": {
+                 "wake": False, "deliver_oncall": False, "kind": "plus_address_quarantine"}}},
+             "decide-grok-route": _decide_step("none"), "route": completed}
+    assert _verify_dev(steps)["result"]["oncall_ingest"] == "skipped"
+    # Without the suppression flag a missing ingest still fails the run.
+    steps["classify-email"]["output"]["result"] = {"wake": False}
+    with pytest.raises(RuntimeError, match="post-oncall-ingest"):
+        _verify_dev(steps)
+    # The gated ingest step id is honoured too.
+    steps["oncall-ingest-gate.else.post-oncall-ingest"] = completed
+    assert _verify_dev(steps)["result"]["oncall_ingest"] == "completed"

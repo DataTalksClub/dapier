@@ -16,11 +16,12 @@ def _wf(name):
     return yaml.safe_load(raw)
 
 
-def _decide(health, last_alert=""):
+def _decide(health, last_alert="", green_since=""):
     wf = _wf("hub-oncall-watchdog")
     action = next(a for a in wf["actions"] if a["id"] == "decide")
     steps = {"check-health": health,
-             "get-alerted": {"status": "completed", "output": {"value": last_alert}}}
+             "get-alerted": {"status": "completed", "output": {"value": last_alert}},
+             "get-green-since": {"status": "completed", "output": {"value": green_since}}}
     return run_code(action, {"connector": "schedule", "data": {}}, steps=steps)["result"]
 
 
@@ -66,20 +67,88 @@ def test_watchdog_alerts_when_hub_is_unreachable():
     assert "hub_unreachable" in result["subject"]
 
 
-def test_watchdog_repeats_hourly_or_when_the_problem_changes():
-    recent = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(timespec="seconds")
-    old = (datetime.now(timezone.utc) - timedelta(minutes=61)).isoformat(timespec="seconds")
-    assert _decide(_ok(STALLED), recent + "|backlog_stale,poller_stale")["alert"] is False
-    assert _decide(_ok(STALLED), recent + "|poller_stale")["alert"] is True
-    assert _decide(_ok(STALLED), old + "|backlog_stale,poller_stale")["alert"] is True
+def _ago(**kw):
+    return (datetime.now(timezone.utc) - timedelta(**kw)).isoformat(timespec="seconds")
 
 
-def test_watchdog_recovers_once_after_an_alert_and_stays_quiet_when_healthy():
-    recent = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    assert _decide(_ok(HEALTHY), recent + "|poller_stale")["recover"] is True
+def test_watchdog_one_incident_one_alert_with_four_hour_reminder():
+    # Inside an open episode the problem set may change without re-alerting.
+    open_ep = _ago(minutes=10) + "|backlog_stale,poller_stale"
+    assert _decide(_ok(STALLED), open_ep)["alert"] is False
+    changed = {**STALLED, "problems": ["poller_stale"]}
+    assert _decide(_ok(changed), open_ep)["alert"] is False
+    # Not even after an hour: reminders are 4h apart.
+    assert _decide(_ok(STALLED), _ago(minutes=61) + "|backlog_stale,poller_stale")["alert"] is False
+    reminder = _decide(_ok(STALLED), _ago(hours=5) + "|backlog_stale,poller_stale")
+    assert reminder["alert"] is True and reminder["reminder"] is True
+
+
+def test_watchdog_triggers_on_oldest_unprocessed_over_30_minutes():
+    at = _decide(_ok({**HEALTHY, "oldest_unprocessed_age_sec": 1900}))
+    assert at["alert"] is True
+    assert "oldest_unprocessed_over_30m" in at["subject"]
+    assert "Oldest unprocessed oncall item: 31.7 min" in at["text"]
+    # Sub-threshold: exactly 1800s and below stay quiet.
+    for age in (0, 600, 1800):
+        quiet = _decide(_ok({**HEALTHY, "oldest_unprocessed_age_sec": age}))
+        assert quiet["alert"] is False and quiet["set_green"] is False
+
+
+def test_watchdog_triggers_on_three_consecutive_watchdog_failures():
+    assert _decide(_ok({**HEALTHY, "watchdog_consecutive_failures": 798}))["alert"] is True
+    three = _decide(_ok({**HEALTHY, "watchdog_consecutive_failures": 3}))
+    assert three["alert"] is True and "watchdog_failing" in three["subject"]
+    assert _decide(_ok({**HEALTHY, "watchdog_consecutive_failures": 2}))["alert"] is False
+    # Missing / non-numeric new fields are not an alert on their own.
+    assert _decide(_ok({**HEALTHY, "watchdog_consecutive_failures": None,
+                        "oldest_unprocessed_age_sec": "n/a"}))["alert"] is False
+
+
+def test_watchdog_flags_a_missing_heartbeat_as_a_monitoring_gap():
+    body = {k: v for k, v in HEALTHY.items() if k != "poll_age_ms"}
+    result = _decide(_ok(body))
+    assert result["alert"] is True
+    assert "monitoring_gap_heartbeat_missing" in result["subject"]
+
+
+def test_watchdog_recovers_only_after_five_minutes_of_green():
+    episode = _ago(minutes=40) + "|poller_stale"
+    # First green tick starts the green clock, no mail yet.
+    first = _decide(_ok(HEALTHY), episode)
+    assert first["set_green"] is True and first["recover"] is False
+    # Green for less than 5m: still no recovery.
+    assert _decide(_ok(HEALTHY), episode, _ago(minutes=2))["recover"] is False
+    # Green for >= 5m: one recovery.
+    done = _decide(_ok(HEALTHY), episode, _ago(minutes=5, seconds=5))
+    assert done["recover"] is True and done["alert"] is False
+    # Flap: a problem during the green window resets the clock and does not re-alert.
+    flap = _decide(_ok(STALLED), episode, _ago(minutes=3))
+    assert flap["clear_green"] is True and flap["alert"] is False and flap["recover"] is False
+    # Healthy with no episode stays quiet.
     quiet = _decide(_ok(HEALTHY))
-    assert quiet["alert"] is False
-    assert quiet["recover"] is False
+    assert (quiet["alert"], quiet["recover"], quiet["set_green"]) == (False, False, False)
+
+
+def test_watchdog_drill_is_ops_only_and_never_mails_alexey():
+    wf = _wf("hub-oncall-watchdog")
+    drill = _decide(_ok({**STALLED, "drill": True}))
+    assert drill["alert"] is False and drill["alert_drill"] is True
+    assert drill["subject"].startswith("[DRILL] [hub-drain-down]")
+    branch = next(a for a in wf["actions"] if a["id"] == "maybe-alert-drill")
+    (send,) = branch["then"]
+    assert send["to"] == "dev@dtcdev.click"
+    assert "alexey" not in send["to"]
+
+
+def test_watchdog_state_branches_are_wired():
+    wf = _wf("hub-oncall-watchdog")
+    ids = [a["id"] for a in wf["actions"]]
+    assert ids.count("check-health") == 1
+    assert ids.index("get-green-since") < ids.index("decide")
+    green = next(a for a in wf["actions"] if a["id"] == "maybe-set-green")
+    assert green["then"][0]["key"] == "green_since"
+    recover = next(a for a in wf["actions"] if a["id"] == "maybe-recover")
+    assert [a["id"] for a in recover["then"]] == ["send-recovered", "clear-alerted", "clear-green-after-recovery"]
 
 
 def test_dev_drill_is_fixed_sender_recipient_and_forces_the_drill_prefix():
