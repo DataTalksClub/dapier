@@ -108,7 +108,8 @@ actions:                      # non-empty, run in order
 `email` (message.received, bounce.received, complaint.received — filter on
 `route`, `sender`, `subject`), `webhook` (request.received), `telegram`
 (message.received, channel_post.received, callback_query.received), `slack`
-(message.received, app.mention, reaction.added, member.joined), `dropbox` /
+(message.received, app.mention, reaction.added, member.joined = channel join,
+workspace.member_joined = workspace join), `dropbox` /
 `google-drive` / `s3` (file.created, file.updated, file.deleted), `youtube`
 (video.published), `zoom` (recording.completed, meeting.started, …),
 `mailchimp` (subscribe, campaign, member.new, …), `google-sheets` (row.new,

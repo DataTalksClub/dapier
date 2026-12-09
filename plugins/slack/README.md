@@ -81,7 +81,12 @@ Events API).
    automatically.
 3. Under **Subscribe to bot events**, add the Slack event types you want:
    `message.channels`, `message.groups`, `message.im`, `message.mpim`,
-   `app_mention`, `reaction_added`, `member_joined_channel`.
+   `app_mention`, `reaction_added`, `member_joined_channel`, `team_join`.
+4. For `team_join` (`workspace.member_joined`), the bot token also needs
+   the `users:read` scope, plus `users:read.email` for the joiner's
+   `email` to be included (**OAuth & Permissions → Bot Token Scopes**).
+   Adding a scope means reinstalling the app to the workspace; re-import
+   the bot token if Slack issues a new one.
 
 Dapier verifies every delivery the way Slack signs it:
 `v0=<hmac-sha256(signing secret, "v0:<timestamp>:<raw body>")>` echoed in
@@ -97,13 +102,24 @@ Slack's `event_id`.
 | `message.channels`, `message.groups`, `message.im`, `message.mpim` (incl. edit subtypes) | `message.received` | `channel_id`, `user_id`, `text`, `ts`, `thread_ts`, `subtype` |
 | `app_mention` | `app.mention` | same message fields; `text` names the bot, e.g. `<@U0…>` |
 | `reaction_added` | `reaction.added` | `channel_id` (from `item`), `user_id` (who reacted), `reaction`, `ts` (when), `item_ts` + `item_user` (reacted-to message) |
-| `member_joined_channel` | `member.joined` | `channel_id`, `user_id`, `inviter` |
+| `member_joined_channel` | `member.joined` | `channel_id`, `user_id`, `inviter` (someone joins a *channel*) |
+| `team_join` | `workspace.member_joined` | `user_id`, `email` (null without `users:read.email`), `is_bot`, `deleted`, `ts` (someone joins the *workspace*) |
 
 Every envelope also carries `connection_id`, `team_id`, `event_id`,
 `event_time`, `type`, and the raw Slack `event` for anything beyond the
-flattened fields. Posts made by apps (`bot_id` present) never publish, so
+flattened fields. `team_join` is the exception for the raw event: Slack
+sends the joiner's whole profile, and dapier keeps only `user.id`,
+`user.team_id`, `is_bot`, `deleted` and `profile.email` so names, phone
+numbers and avatars never reach run history. Posts made by apps (`bot_id` present) never publish, so
 a workflow posting into the channel it listens on cannot loop. Anything
 else Slack sends answers `accepted: false` so Slack stops retrying it.
+
+`member.joined` and `workspace.member_joined` are distinct: a channel join
+never fires the workspace event and a workspace join never fires the channel
+event (Slack also sends `member_joined_channel` for the default channels a
+new member lands in). Slack delivers at least once; redeliveries carry the
+same `event_id` and deduplicate, but a consumer should still treat
+`event_id` (or `team_id` + `user_id`) as its idempotency key.
 
 Note on compatibility: `app_mention` used to publish `message.received`
 like the message family; it now publishes `app.mention` only. Workflows

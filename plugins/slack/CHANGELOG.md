@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.0 — 2026-12-09
+
+New trigger `workspace.member_joined`, published from Slack's `team_join`
+(someone joins the workspace). `member.joined` keeps its channel-join
+meaning. The envelope flattens `user_id` (from `event.user.id`), `email`
+(`event.user.profile.email`, needs `users:read.email`), `is_bot` and
+`deleted`; the raw `event` is trimmed to those fields so the joiner's
+profile never lands in run history. Subscribe the app to the `team_join`
+bot event and grant `users:read` + `users:read.email` to use it.
+
 ## 1.2.0 — 2026-11-20
 
 `telegram_format` mirrors a post's attachment instead of posting "no text

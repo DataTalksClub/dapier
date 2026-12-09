@@ -80,7 +80,8 @@ def configure_connections(monkeypatch, connections=(), credentials=None):
 def test_chip_declares_exactly_the_intake_events():
     assert CONNECTORS["slack"].events == slack_events.EVENTS
     assert slack_events.EVENTS == ("message.received", "app.mention",
-                                   "reaction.added", "member.joined")
+                                   "reaction.added", "member.joined",
+                                   "workspace.member_joined")
 
 
 def test_intake_publishes_one_distinct_event_per_slack_type():
@@ -138,6 +139,8 @@ def test_every_declared_event_serves_its_own_sample(monkeypatch):
     assert samples["reaction.added"]["reaction"] == "tada"
     assert samples["reaction.added"]["channel_id"]
     assert samples["member.joined"]["inviter"]
+    assert samples["workspace.member_joined"]["user_id"]
+    assert samples["workspace.member_joined"]["email"].startswith("dev+")
     unknown = _sample(event="pin.added")
     assert unknown["sample"]["event"] == "message.received"
 

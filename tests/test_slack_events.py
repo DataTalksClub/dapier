@@ -353,6 +353,7 @@ def test_slack_trigger_sample_per_event(monkeypatch):
         "app.mention": ("app_mention", "text"),
         "reaction.added": ("reaction_added", "reaction"),
         "member.joined": ("member_joined_channel", "inviter"),
+        "workspace.member_joined": ("team_join", "email"),
     }
     for event, (slack_type, field) in expected.items():
         status, payload = trigger_discovery.api_discover(

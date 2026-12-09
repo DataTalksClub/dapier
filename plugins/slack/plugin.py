@@ -2,7 +2,8 @@
 connection (send — top-level or threaded, scheduled, DM, update, react,
 create-channel, topic, purpose, file upload), plus channel/user discovery,
 the auth.test health check, the Events-API trigger samples (one per declared
-event — message.received, app.mention, reaction.added, member.joined —
+event — message.received, app.mention, reaction.added, member.joined,
+workspace.member_joined —
 delivered by src.dapier.triggers.intake.slack_events), the find actions, and the
 ``slack.messages`` poll source (channel history feeding message.received on
 a schedule, no Slack app required).
@@ -53,13 +54,15 @@ from src.dapier.connectors.trigger_discovery import (
 connector(Connector(
     name="slack", label="Slack",
     events=("message.received", "app.mention",
-            "reaction.added", "member.joined"),
+            "reaction.added", "member.joined", "workspace.member_joined"),
     icon="slack",
     event_info={
         "message.received": ("Message posted", "A message is posted in a channel the app can see"),
         "app.mention": ("App mentioned", "Someone @-mentions the app"),
         "reaction.added": ("Reaction added", "Someone adds an emoji reaction to a message"),
         "member.joined": ("Member joined", "Someone joins a channel"),
+        "workspace.member_joined": ("Workspace member joined",
+                                    "Someone joins the Slack workspace"),
     }))
 
 register(Action(
@@ -574,6 +577,15 @@ _SYNTHETIC_DELIVERIES = {
         "event": {"type": "member_joined_channel", "user": "U02PFU1LS",
                   "channel": "C01BQC114P2", "channel_type": "C",
                   "inviter": "U0SLACKBOT", "event_ts": "1758900200.000600"},
+    },
+    "workspace.member_joined": {
+        "team_id": "T0SLACKTEAM",
+        "event_id": "Ev0SAMPLE0005",
+        "event_time": 1758900000,
+        "event": {"type": "team_join", "event_ts": "1758900300.000700",
+                  "user": {"id": "U0NEWMEMBR", "team_id": "T0SLACKTEAM",
+                           "is_bot": False, "deleted": False,
+                           "profile": {"email": "dev+newmember@dtcdev.click"}}},
     },
 }
 

@@ -9,14 +9,20 @@ handshake included — as ``v0=<hmac-sha256(signing_secret,
 rejected. The signing secret is an app-level value, so it is pasted into the
 connection alongside the bot token (see ``connections.importing``).
 
-Published events are the four workflow-facing names in ``EVENTS``, each
+Published events are the five workflow-facing names in ``EVENTS``, each
 mirroring one Zapier-style trigger chip:
 
 - ``message.received`` — the ``message.*`` family (including
   ``message.channels/groups/im/mpim`` and edit subtypes),
 - ``app.mention`` — ``app_mention`` (@-mentions of the bot),
 - ``reaction.added`` — ``reaction_added``,
-- ``member.joined`` — ``member_joined_channel``.
+- ``member.joined`` — ``member_joined_channel`` (someone joins a *channel*),
+- ``workspace.member_joined`` — ``team_join`` (someone joins the
+  *workspace*). Its ``event.user`` is a full user object, so the envelope
+  flattens ``user_id``, ``email`` (needs ``users:read.email``), ``is_bot``
+  and ``deleted`` from it, and the raw ``event`` keeps only those fields
+  plus the user's ids — never the rest of the profile (names, title, phone,
+  avatars) — so run history does not store it.
 
 Backward compatibility: until the variety change ``app_mention`` was folded
 into ``message.received``; going forward it publishes **only**
@@ -43,13 +49,15 @@ from ...connections import credentials
 from ...connections import records
 
 SLACK_EVENT = "message.received"
-EVENTS = ("message.received", "app.mention", "reaction.added", "member.joined")
+EVENTS = ("message.received", "app.mention", "reaction.added", "member.joined",
+          "workspace.member_joined")
 
 # Slack event type -> the workflow-facing event name it publishes.
 _EVENT_NAMES = {
     "app_mention": "app.mention",
     "reaction_added": "reaction.added",
     "member_joined_channel": "member.joined",
+    "team_join": "workspace.member_joined",
 }
 
 
@@ -87,6 +95,8 @@ def event_data(payload, connection_id):
     beyond the flattened ones.
     """
     event = payload.get("event") if isinstance(payload.get("event"), dict) else {}
+    if event.get("type") == "team_join":
+        return _team_join_data(payload, event, connection_id)
     item = event.get("item") if isinstance(event.get("item"), dict) else {}
     return {
         "connection_id": connection_id,
@@ -106,6 +116,40 @@ def event_data(payload, connection_id):
         "item_ts": item.get("ts"),
         "inviter": event.get("inviter"),
         "event": event,
+    }
+
+
+def _team_join_data(payload, event, connection_id):
+    """The ``workspace.member_joined`` envelope for one ``team_join``.
+
+    Slack sends the whole user object as ``event.user``; only the identity
+    fields a consumer matches on are flattened (``email`` is present only
+    when the token holds ``users:read.email``), and the raw ``event`` is
+    trimmed to the same fields so the profile never lands in run history.
+    """
+    user = event.get("user") if isinstance(event.get("user"), dict) else {}
+    profile = user.get("profile") if isinstance(user.get("profile"), dict) else {}
+    email = str(profile.get("email") or "").strip() or None
+    trimmed_user = {
+        "id": user.get("id"),
+        "team_id": user.get("team_id"),
+        "is_bot": bool(user.get("is_bot")),
+        "deleted": bool(user.get("deleted")),
+        "profile": {"email": email},
+    }
+    return {
+        "connection_id": connection_id,
+        "team_id": payload.get("team_id") or user.get("team_id"),
+        "event_id": payload.get("event_id"),
+        "event_time": payload.get("event_time"),
+        "type": "team_join",
+        "user_id": user.get("id"),
+        "email": email,
+        "is_bot": trimmed_user["is_bot"],
+        "deleted": trimmed_user["deleted"],
+        "ts": event.get("event_ts"),
+        "event": {"type": "team_join", "user": trimmed_user,
+                  "event_ts": event.get("event_ts")},
     }
 
 

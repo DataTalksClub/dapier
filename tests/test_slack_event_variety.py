@@ -56,7 +56,8 @@ def test_event_name_maps_every_subscribed_family():
     assert slack_events.event_name("channel_created") is None
     assert slack_events.event_name("") is None
     assert slack_events.EVENTS == ("message.received", "app.mention",
-                                   "reaction.added", "member.joined")
+                                   "reaction.added", "member.joined",
+                                   "workspace.member_joined")
 
 
 def test_every_new_event_publishes_its_own_name(monkeypatch):
@@ -176,3 +177,72 @@ def test_unsubscribed_events_and_bot_reactions_stay_silent(monkeypatch):
                                connections_table=table, publish=publish)[1] == {
         "accepted": False}
     assert published == []
+
+
+# team_join carries the joiner as a full user object, not a user id.
+TEAM_JOIN = {"type": "team_join", "event_ts": "1758900300.000700",
+             "user": {"id": "U9NEW", "team_id": "TWORKSPACE", "name": "fixture",
+                      "real_name": "Fixture Person", "is_bot": False, "deleted": False,
+                      "profile": {"email": "dev+joiner@dtcdev.click",
+                                  "real_name": "Fixture Person", "phone": "000",
+                                  "image_72": "https://example.test/a.png"}}}
+
+
+def _deliver_team_join(monkeypatch, event, event_id="EvT"):
+    table, published = connected(monkeypatch)
+    body, headers = signed({"type": "event_callback", "team_id": "TWORKSPACE",
+                            "event_id": event_id, "event_time": 1758900300,
+                            "event": event})
+    status, answer = slack_events.handle("slack-conn", headers, body,
+                                         connections_table=table,
+                                         publish=publish_into(published))
+    return status, answer, published
+
+
+def test_team_join_publishes_workspace_member_joined_not_channel_join(monkeypatch):
+    assert slack_events.event_name("team_join") == "workspace.member_joined"
+    status, answer, published = _deliver_team_join(monkeypatch, TEAM_JOIN)
+    assert status == 200 and answer == {"accepted": True}
+    assert [args[1] for args, _ in published] == ["workspace.member_joined"]
+    expected = "slack:" + hashlib.sha256(b"slack-conn:EvT").hexdigest()[:32]
+    assert published[0][1]["event_id"] == expected
+
+
+def test_team_join_payload_is_normalised_and_profile_trimmed(monkeypatch):
+    _, _, published = _deliver_team_join(monkeypatch, TEAM_JOIN)
+    data = published[0][0][2]
+    assert data["team_id"] == "TWORKSPACE"
+    assert data["user_id"] == "U9NEW"
+    assert data["event_id"] == "EvT" and data["event_time"] == 1758900300
+    assert data["email"] == "dev+joiner@dtcdev.click"
+    assert data["is_bot"] is False and data["deleted"] is False
+    assert data["ts"] == "1758900300.000700"
+    # Only the identity fields survive in the raw event: no names, phone, avatar.
+    assert data["event"] == {
+        "type": "team_join", "event_ts": "1758900300.000700",
+        "user": {"id": "U9NEW", "team_id": "TWORKSPACE", "is_bot": False,
+                 "deleted": False, "profile": {"email": "dev+joiner@dtcdev.click"}}}
+    assert "Fixture Person" not in repr(data)
+
+
+def test_team_join_without_email_scope_or_for_a_bot(monkeypatch):
+    bot = {"type": "team_join",
+           "user": {"id": "U9BOT", "team_id": "TWORKSPACE", "is_bot": True,
+                    "deleted": False, "profile": {"real_name": "A bot"}}}
+    status, answer, published = _deliver_team_join(monkeypatch, bot, "EvB2")
+    assert status == 200 and answer == {"accepted": True}
+    data = published[0][0][2]
+    assert data["user_id"] == "U9BOT"
+    assert data["email"] is None  # no users:read.email -> no profile.email
+    assert data["is_bot"] is True
+
+
+def test_team_join_redelivery_dedups_on_the_same_event_id(monkeypatch):
+    table, published = connected(monkeypatch)
+    body, headers = signed({"type": "event_callback", "team_id": "TWORKSPACE",
+                            "event_id": "EvSame", "event_time": 1758900300,
+                            "event": TEAM_JOIN})
+    for _ in range(2):
+        slack_events.handle("slack-conn", headers, body, connections_table=table,
+                            publish=publish_into(published))
+    assert published[0][1]["event_id"] == published[1][1]["event_id"]
