@@ -1,0 +1,59 @@
+# Reference copy of the live workflow; publish only after the website endpoint deploys.
+# See docs/website-slack-member-joined.md for storage, rollout, and safe verification.
+id: website-slack-member-joined
+description: Tell the DataTalks.Club website when someone joins the DataTalks.Club Slack workspace
+  (Slack team_join), so the website can match the Slack member to a registered user by email.
+  Delivery is at least once; the website deduplicates on event_id.
+enabled: true
+notify:
+- dev@dtcdev.click
+actions:
+- id: website-url
+  type: storage_get
+  key: website_member_joined_url
+- id: website-authorization
+  type: storage_get
+  key: website_member_joined_token
+  secret: true
+- id: member-payload
+  type: code
+  code: |
+    import json
+
+    payload = {
+        "workspace_id": str(input.get("team_id") or ""),
+        "slack_user_id": str(input.get("user_id") or ""),
+        "event_id": str(input.get("event_id") or ""),
+        "event_time": input.get("event_time"),
+        "email": str(input.get("email") or "").strip() or None,
+    }
+    if not (payload["workspace_id"] and payload["slack_user_id"] and payload["event_id"]):
+        raise ValueError("workspace.member_joined needs team_id, user_id and event_id")
+    # Serialised here so untrusted Slack values stay escaped in the HTTP body.
+    output = json.dumps(payload)
+- id: website-callback
+  type: http_request
+  method: POST
+  url: '{steps.website-url.output.value}'
+  auth_type: bearer
+  auth_token: '{steps.website-authorization.output.value}'
+  content_type: application/json
+  timeout_seconds: 15
+  body: '{steps.member-payload.output.result}'
+  autoretry:
+    attempts: 3
+    initial_seconds: 2
+    max_seconds: 30
+triggers:
+- connector: slack
+  event: workspace.member_joined
+  filters:
+    team_id:
+      equals: T01ATQK62F8
+    is_bot:
+      equals: false
+    deleted:
+      equals: false
+retry:
+  attempts: 4
+  backoff_seconds: 60
