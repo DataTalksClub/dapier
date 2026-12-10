@@ -119,6 +119,7 @@ def _recording_view(meeting):
         })
     return {
         "id": str(meeting.get("id")),
+        "uuid": meeting.get("uuid"),
         "topic": meeting.get("topic"),
         "start_time": meeting.get("start_time"),
         "duration": meeting.get("duration"),

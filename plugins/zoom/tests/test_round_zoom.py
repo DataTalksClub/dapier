@@ -621,3 +621,17 @@ def test_zoom_find_recording_handles_urllib_http_404_as_not_found():
         "recordings": [],
     }
 
+
+
+def test_recording_lookup_preserves_exact_uuid_and_double_encodes_slashes():
+    from plugins.zoom.runners import run_zoom_find_recording
+
+    transport = FakeTransport((
+        "/meetings/%252Ffixture%252B%253D/recordings", 200,
+        json_body({"id": 123, "uuid": "/fixture+=", "recording_files": [
+            {"file_type": "MP4", "status": "completed"}]}),
+    ))
+    result = run_zoom_action(run_zoom_find_recording, {"meeting_id": "/fixture+="}, transport=transport)
+
+    assert result["recording"]["uuid"] == "/fixture+="
+    assert result["recording"]["files"][0]["status"] == "completed"

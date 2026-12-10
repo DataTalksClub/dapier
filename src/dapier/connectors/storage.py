@@ -7,6 +7,7 @@ counters, last-seen cursors. Values are template-rendered from the event
 and earlier steps at run time.
 """
 from ..engine.actions.storage import (
+    run_storage_claim,
     run_storage_delete,
     run_storage_find,
     run_storage_get,
@@ -57,6 +58,38 @@ register(Action(
          "placeholder": "{text}",
          "help": "Template-rendered at run time, e.g. {trigger.occurred_at} "
                  "or {steps.find.output.row}"},
+        {"key": "ttl_seconds", "label": "Expire after (seconds)", "type": "number",
+         "help": "Delete the value again after this many seconds (omit to "
+                 "keep it until it is overwritten or deleted)"},
+    ),
+))
+
+register(Action(
+    type="storage_claim",
+    label="Storage (claim key)",
+    icon="database",
+    description="Store a value under a key only when nothing holds it — the "
+                "first run to claim a key wins and every later run reads "
+                "claimed: false with the holder's value. A lease bounds how "
+                "long a claim outlives a run that went silent; once it "
+                "passes the next caller takes the key over. Output: "
+                "{key, claimed, lease_until} plus the holder's value when "
+                "not claimed.",
+    run=lambda action, event, workflow_id, steps=None: run_storage_claim(action, event, workflow_id, steps=steps),
+    required=frozenset({"key", "value"}),
+    optional=frozenset({"ttl_seconds", "lease_seconds"}),
+    fields=(
+        {"key": "key", "label": "Key", "type": "text", "required": True,
+         "placeholder": "lock/{id}",
+         "help": "Claims a key in this workflow's own key-value store — other "
+                 "workflows cannot see its values"},
+        {"key": "value", "label": "Value", "type": "textarea", "required": True,
+         "placeholder": "{trigger.occurred_at}",
+         "help": "Template-rendered at run time; stored only by the run that "
+                 "wins the claim"},
+        {"key": "lease_seconds", "label": "Lease (seconds)", "type": "number",
+         "help": "How long the claim holds after its run goes silent; a later "
+                 "run takes the key over once it passes (omit: never)"},
         {"key": "ttl_seconds", "label": "Expire after (seconds)", "type": "number",
          "help": "Delete the value again after this many seconds (omit to "
                  "keep it until it is overwritten or deleted)"},

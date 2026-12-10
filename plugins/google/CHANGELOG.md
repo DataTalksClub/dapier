@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+`gmail` / `message.received` events carry two more fields: `links` (the
+hrefs of the message's HTML body, unique, in document order, at most 50) and
+`labels` (the message's label ids). An HTML-only message — Zoom's
+"Meeting assets for … are ready!" notice — has no plain-text part, so its
+`text` is null and the identifiers that tie it to a recording exist only in
+its links. The poll's `query` reaches Gmail as written: the default search
+scope hides Spam and Trash, so a watch that must see mail a filter trashed
+adds `in:anywhere`.
+
 The Gmail connection default gains `gmail.modify` (the console Gmail chip,
 the services catalog's `default_scopes`, and the core `GMAIL_SCOPES`
 declaration): new Gmail connections consent to mark handled mail read and

@@ -16,6 +16,12 @@ plugin code.
 
 ## Unreleased
 
+`dropbox_upload` accepts `source: content`: the upload is text the workflow
+rendered itself (`content`, templated against the event and earlier steps)
+stored as `filename` — generated documents such as per-workshop edit
+instructions, with no mail attachment or rendered output behind them. An
+empty rendered `content` or `filename` fails the step.
+
 `dropbox_upload` accepts `source: step`: the upload reads the file a prior
 step's output references (`{bucket, key, filename?}` under the step's
 `output.output`, addressed by its prefixed run-history id — e.g.

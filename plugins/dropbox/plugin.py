@@ -49,12 +49,14 @@ register(Action(
     run=lambda action, event, workflow_id, steps=None, transport=None:
         run_dropbox_upload(action, event, transport=transport, steps=steps),
     required=frozenset({"connection_id", "folder"}),
-    optional=frozenset({"source", "step", "filename", "attachment_selection", "exclude_content_types", "overwrite", "autorename", "strict_conflict", "skip_existing"}),
+    optional=frozenset({"source", "step", "content", "filename", "attachment_selection", "exclude_content_types", "overwrite", "autorename", "strict_conflict", "skip_existing"}),
     fields=(
         {"key": "connection_id", "label": "Connection ID", "placeholder": "dropbox", "required": True},
-        {"key": "source", "label": "Source", "type": "select", "options": ["attachment", "output", "step"], "default": "attachment"},
+        {"key": "source", "label": "Source", "type": "select", "options": ["attachment", "output", "step", "content"], "default": "attachment"},
         {"key": "step", "label": "Step reference", "placeholder": "route.then.make-document",
          "help": "With source: step — the prior step whose output.output references {bucket, key, filename?}."},
+        {"key": "content", "label": "File content", "type": "textarea",
+         "help": "With source: content — text the workflow renders itself (e.g. generated instructions), uploaded as the file."},
         {"key": "folder", "label": "Folder", "placeholder": "/Invoices", "required": True,
          "discover": {"resource": "dropbox.folders"}},
         {"key": "filename", "label": "Filename override"},
@@ -160,14 +162,13 @@ register(Action(
     run=lambda action, event, workflow_id, steps=None, transport=None:
         run_dropbox_create_folder(action, event, transport=transport, steps=steps),
     required=frozenset({"connection_id", "path"}),
-    description=("Creates one folder (files/create_folder_v2). The path is the "
-                 "full destination including the new folder's name and renders "
-                 "from the event; an existing folder is an error — chain "
-                 "dropbox_find with create_if_missing when find-or-create is "
-                 "wanted. Output: {folder, item: {id, name, path, tag}}."),
+    optional=frozenset({"exist_ok"}),
+    description=("Creates a folder at the exact rendered path (files/create_folder_v2). "
+                 "With exist_ok, a folder already at that path is accepted. Output: {folder, item}."),
     fields=(
         {"key": "connection_id", "label": "Connection ID", "placeholder": "dropbox", "required": True},
         {"key": "path", "label": "Folder path", "placeholder": "/Invoices/{month}", "required": True},
+        {"key": "exist_ok", "label": "Accept existing folder", "type": "boolean"},
     ),
 ))
 

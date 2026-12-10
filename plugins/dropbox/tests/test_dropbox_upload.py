@@ -124,3 +124,102 @@ class StepSourceTests(unittest.TestCase):
         self.assertIn("step", keys)
         source = next(field for field in spec.fields if field["key"] == "source")
         self.assertIn("step", source["options"])
+
+
+class ContentSourceTests(unittest.TestCase):
+    """`source: content`: text the workflow rendered itself, uploaded as
+    the named file — generated instructions, with no mail behind them."""
+    ACTION = {"type": "dropbox_upload", "connection_id": "dropbox", "source": "content",
+              "filename": "edit-instructions.md", "content": "# {trigger.subject}\n",
+              "folder": "/work/aishl-workshops/2026-12-10-freestyle-workshop",
+              "overwrite": True}
+    EVENT = {"data": {"subject": "Freestyle Workshop"}}
+
+    def run_content(self, transport, action=None, event=None, steps=None):
+        with patch("plugins.dropbox.runners.dropbox._dropbox_connection",
+                   return_value=dict(CONNECTION)), \
+             patch("src.dapier.connections.tokens.get_access_token",
+                   return_value=("token-123", {})), \
+             patch("src.dapier.engine.actions.base._s3_body") as s3_body:
+            output = run_dropbox_upload(action or dict(self.ACTION),
+                                        deepcopy(event or self.EVENT),
+                                        transport=transport, steps=steps)
+        s3_body.assert_not_called()
+        return output
+
+    def test_renders_the_text_and_uploads_it_under_the_named_file(self):
+        class EchoTransport(FakeTransport):
+            """Dropbox answers with the path it was asked to write."""
+
+            def __call__(self, method, url, *, headers, body, timeout=15):
+                status, _ = super().__call__(method, url, headers=headers, body=body,
+                                             timeout=timeout)
+                return status, json.dumps(
+                    {"path_display": json.loads(headers["dropbox-api-arg"])["path"]}).encode()
+
+        transport = EchoTransport()
+
+        output = self.run_content(transport)
+
+        self.assertEqual(output, {
+            "uploaded": ["/work/aishl-workshops/2026-12-10-freestyle-workshop/edit-instructions.md"],
+            "already_exists": False})
+        self.assertEqual(transport.calls[0]["body"], b"# Freestyle Workshop\n")
+        api_arg = json.loads(transport.calls[0]["headers"]["dropbox-api-arg"])
+        self.assertEqual(api_arg["path"],
+                         "/work/aishl-workshops/2026-12-10-freestyle-workshop/edit-instructions.md")
+        self.assertEqual(api_arg["mode"], "overwrite")
+
+    def test_renders_against_earlier_steps_and_keeps_unicode(self):
+        transport = FakeTransport()
+        steps = {"instructions": {"status": "completed",
+                                  "output": {"result": {"document": "Entfernen — Warten"}}}}
+        action = dict(self.ACTION, content="{steps.instructions.output.result.document}\n")
+
+        self.run_content(transport, action, steps=steps)
+
+        self.assertEqual(transport.calls[0]["body"], "Entfernen — Warten\n".encode("utf-8"))
+
+    def test_content_source_needs_a_filename_and_content(self):
+        for missing in ("filename", "content"):
+            with self.assertRaises(ValueError) as caught:
+                self.run_content(FakeTransport(), {k: v for k, v in self.ACTION.items() if k != missing})
+            self.assertIn(f"needs {missing}", str(caught.exception))
+        with self.assertRaises(ValueError) as caught:
+            self.run_content(FakeTransport(), dict(self.ACTION, content="  \n"))
+        self.assertIn("needs content", str(caught.exception))
+
+    def test_registry_lists_content_source(self):
+        from src.dapier.connectors import registry
+
+        spec = registry.ACTIONS["dropbox_upload"]
+        self.assertIn("content", spec.optional)
+        keys = [field["key"] for field in spec.fields]
+        self.assertIn("content", keys)
+        source = next(field for field in spec.fields if field["key"] == "source")
+        self.assertIn("content", source["options"])
+
+
+class CreateFolderTests(unittest.TestCase):
+    def test_exact_folder_conflict_is_the_only_success_with_exist_ok(self):
+        from plugins.dropbox.runners.dropbox import run_dropbox_create_folder
+
+        path = "/work/workshop"
+        action = {"connection_id": "dropbox", "path": path, "exist_ok": True}
+        for tag in ("folder", "file", "file_ancestor"):
+            with self.subTest(tag=tag):
+                body = json.dumps({"error": {".tag": "path", "path": {
+                    ".tag": "conflict", "conflict": {".tag": tag}}}}).encode()
+                transport = FakeTransport(status=409, body=body)
+                with patch("plugins.dropbox.runners.dropbox._dropbox_connection",
+                           return_value=dict(CONNECTION)), \
+                     patch("src.dapier.connections.tokens.get_access_token",
+                           return_value=("token-123", {})):
+                    if tag == "folder":
+                        result = run_dropbox_create_folder(action, EVENT, transport=transport)
+                        self.assertEqual(result["folder"], path)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, f"path/conflict/{tag}"):
+                            run_dropbox_create_folder(action, EVENT, transport=transport)
+                self.assertEqual(json.loads(transport.calls[0]["body"]),
+                                 {"path": path, "autorename": False})

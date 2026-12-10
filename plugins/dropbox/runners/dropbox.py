@@ -26,8 +26,22 @@ from src.dapier.connections.providers.dropbox_api import (  # noqa: E402
     dropbox_download as _dropbox_download,
 )
 
-def _upload_files(action, data, steps=None):
-    """Return the ``{s3, filename}`` files the action should upload."""
+def _upload_files(action, event, steps=None):
+    """Return the files the action should upload.
+
+    Each is ``{s3, filename}`` (bytes fetched from stored mail) or, for
+    ``source: content``, ``{content, filename}`` — text the workflow itself
+    rendered, such as generated instructions, with no mail behind it.
+    """
+    if action.get("source") == "content":
+        filename = render(str(action.get("filename") or ""), event, steps).strip()
+        if not filename:
+            raise ValueError("dropbox_upload source content needs filename")
+        content = render(str(action.get("content") or ""), event, steps)
+        if not content.strip():
+            raise ValueError("dropbox_upload source content needs content")
+        return [{"content": content.encode("utf-8"), "filename": filename}]
+    data = event.get("data", {})
     if action.get("source") == "step":
         document = _step_document(steps, action.get("step"))
         name = str(document.get("filename") or "").strip() or "document.pdf"
@@ -79,18 +93,16 @@ def _excluded_content_types(action):
     return {str(item).split(";")[0].strip().lower() for item in raw if str(item).strip()}
 
 def _conflict_tag(raw):
-    """Dropbox error `.tag`, nested as `path/conflict` when present."""
+    """Read the nested Dropbox error tag, such as path/conflict/folder."""
     try:
         error = json.loads(raw.decode() or "{}").get("error")
-        if isinstance(error, dict):
-            tag = error.get(".tag") or ""
-            nested = error.get(tag)
-            if isinstance(nested, dict) and nested.get(".tag"):
-                return f"{tag}/{nested['.tag']}"
-            return tag
     except (ValueError, UnicodeDecodeError):
-        pass
-    return ""
+        return ""
+    tags = []
+    while isinstance(error, dict) and (tag := error.get(".tag")):
+        tags.append(tag)
+        error = error.get(tag)
+    return "/".join(tags)
 
 
 def _dropbox_upload(access_token, path, payload, *, transport=None,
@@ -141,7 +153,7 @@ def run_dropbox_upload(action, event, transport=None, steps=None):
     stripped = render(str(action.get("folder") or ""), event, steps).strip("/")
     folder = f"/{stripped}" if stripped else ""
     uploaded = []
-    files = _upload_files(action, event.get("data", {}), steps=steps)
+    files = _upload_files(action, event, steps=steps)
     selection = action.get("attachment_selection", "all")
     if selection not in ("all", "single", "first"):
         raise ValueError("attachment_selection must be all, single or first")
@@ -158,17 +170,20 @@ def run_dropbox_upload(action, event, transport=None, steps=None):
     existed = []
     for file in files:
         path = f"{folder}/{base._safe_filename(override or file['filename'])}"
-        metadata = _dropbox_upload(access_token, path, base._s3_body(file["s3"]), transport=transport,
-                                   overwrite=_boolean(action, "overwrite"),
-                                   autorename=_boolean(action, "autorename", True),
-                                   strict_conflict=_boolean(action, "strict_conflict"),
-                                   skip_existing=skip_existing)
+        metadata = _dropbox_upload(
+            access_token, path,
+            file["content"] if "content" in file else base._s3_body(file["s3"]),
+            transport=transport, overwrite=_boolean(action, "overwrite"),
+            autorename=_boolean(action, "autorename", True),
+            strict_conflict=_boolean(action, "strict_conflict"),
+            skip_existing=skip_existing)
         uploaded.append(metadata.get("path_display") or metadata.get("path_lower") or path)
         if metadata.get("already_exists"):
             existed.append(uploaded[-1])
     return {"uploaded": uploaded, "already_exists": bool(existed) and len(existed) == len(uploaded)}
 
-def _dropbox_rpc(url, access_token, payload, *, transport=None, unreachable="dropbox call unreachable"):
+def _dropbox_rpc(url, access_token, payload, *, transport=None,
+                 unreachable="dropbox call unreachable", existing_folder_ok=False):
     transport = transport or base._default_transport
     headers = {
         "authorization": f"Bearer {access_token}",
@@ -183,16 +198,9 @@ def _dropbox_rpc(url, access_token, payload, *, transport=None, unreachable="dro
     except Exception as exc:
         raise RuntimeError(f"{unreachable}: {type(exc).__name__}")
     if status >= 300:
-        tag = ""
-        try:
-            error = json.loads(raw.decode() or "{}").get("error")
-            if isinstance(error, dict):
-                tag = error.get(".tag") or ""
-                nested = error.get(tag)
-                if isinstance(nested, dict) and nested.get(".tag"):
-                    tag = f"{tag}/{nested['.tag']}"
-        except (ValueError, UnicodeDecodeError):
-            pass
+        tag = _conflict_tag(raw)
+        if existing_folder_ok and status == 409 and tag == "path/conflict/folder":
+            return b"{}"
         raise RuntimeError(f"dropbox call returned HTTP {status}{f' ({tag})' if tag else ''}")
     return raw
 
@@ -406,9 +414,8 @@ def run_dropbox_create_folder(action, event, *, transport=None, steps=None):
     """Create one folder (files/create_folder_v2, Zapier's Create Folder).
 
     ``path`` renders against the event and must be the full path including
-    the folder name (``/Invoices/{month}``). An existing folder is a
-    ``path/conflict/folder_conflict`` error, not a result — chain
-    dropbox_find with ``create_if_missing`` when find-or-create is wanted.
+    the folder name. Set ``exist_ok`` to accept a folder at that exact path.
+    File and ancestor conflicts always fail.
     Output: ``{folder: path, item: {id, name, path, tag}}``.
     """
     connection = _dropbox_connection(action["connection_id"])
@@ -416,9 +423,12 @@ def run_dropbox_create_folder(action, event, *, transport=None, steps=None):
     path = _rendered_field(action, "path", event, steps)
     if not path:
         raise ValueError("dropbox_create_folder requires a folder path")
+    exist_ok = _boolean(action, "exist_ok")
+    payload = {"path": path, **({"autorename": False} if exist_ok else {})}
     raw = _dropbox_rpc(
-        DROPBOX_CREATE_FOLDER_URL, access_token, {"path": path},
+        DROPBOX_CREATE_FOLDER_URL, access_token, payload,
         transport=transport, unreachable="dropbox create-folder unreachable",
+        existing_folder_ok=exist_ok,
     )
     try:
         data = json.loads(raw.decode() or "{}")
