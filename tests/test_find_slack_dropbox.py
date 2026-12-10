@@ -10,6 +10,7 @@ import pytest
 import json
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs
 
 import plugins.dropbox.plugin as dropbox_connector  # noqa: F401 (registers)
 import plugins.slack.plugin as slack_connector  # noqa: F401 (registers)
@@ -76,9 +77,12 @@ class SlackFindTests(unittest.TestCase):
         self.assertEqual(output["user"]["id"], "U1")
         self.assertEqual(output["user"]["email"], "person@example.com")
         call = transport.calls[0]
+        self.assertEqual(call["method"], "POST")
         self.assertEqual(call["url"], "https://slack.com/api/users.lookupByEmail")
         self.assertEqual(call["headers"]["authorization"], "Bearer xoxb-test")
-        self.assertEqual(json.loads(call["body"]), {"email": "person@example.com"})
+        self.assertEqual(call["headers"]["content-type"],
+                         "application/x-www-form-urlencoded")
+        self.assertEqual(parse_qs(call["body"].decode()), {"email": ["person@example.com"]})
 
     def test_unknown_email_is_found_false_not_an_error(self):
         transport = FakeTransport({"ok": False, "error": "users_not_found"})
@@ -102,6 +106,7 @@ class SlackFindTests(unittest.TestCase):
         self.assertTrue(output["found"])
         self.assertEqual(output["channel"],
                          {"id": "C2", "name": "The Docks", "is_private": False})
+        self.assertEqual(transport.calls[1]["headers"]["content-type"], "application/json")
         self.assertEqual(json.loads(transport.calls[1]["body"])["cursor"], "cur-2")
         self.assertEqual(len(transport.calls), 2)
 
@@ -116,11 +121,11 @@ class SlackFindTests(unittest.TestCase):
     def test_query_renders_from_the_event(self):
         transport = FakeTransport({"ok": False, "error": "users_not_found"})
         output = run_slack(transport, {"query": "{email}"},
-                           event={"data": {"email": "who@example.com"}})
+                           event={"data": {"email": "who+tag@example.com"}})
 
         self.assertFalse(output["found"])
-        self.assertEqual(json.loads(transport.calls[0]["body"]),
-                         {"email": "who@example.com"})
+        self.assertEqual(parse_qs(transport.calls[0]["body"].decode()),
+                         {"email": ["who+tag@example.com"]})
 
     def test_unknown_find_kind_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -138,8 +143,8 @@ class SlackFindTests(unittest.TestCase):
 
         self.assertTrue(output["found"])
         self.assertEqual(output["user"]["id"], "U9")
-        self.assertEqual(json.loads(transport.calls[0]["body"])["email"],
-                         "z@example.com")
+        self.assertEqual(parse_qs(transport.calls[0]["body"].decode()),
+                         {"email": ["z@example.com"]})
 
 
 class DropboxFindTests(unittest.TestCase):
