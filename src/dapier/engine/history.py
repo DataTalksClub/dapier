@@ -3,10 +3,12 @@ import re
 
 
 # Livestream credentials too: a YouTube ingestion address/stream name is
-# the Zoom stream_url/stream_key, and Zoom start_url/passcode are host access.
+# the Zoom stream_url/stream_key, and Zoom start_url/join_url/passcode/H.323
+# details/host_key are meeting access.
 SECRET_NAME = re.compile(
     r"token|secret|password|authorization|api_key|stream_?key|stream_?name|"
-    r"ingestion_?address|stream_?url|start_?url|passcode", re.I)
+    r"ingestion_?address|stream_?url|start_?url|passcode|join_?url|h323|host_?key|"
+    r"registration_?url", re.I)
 REDACTED = re.compile(r"<redacted len=\d+>\Z")
 
 

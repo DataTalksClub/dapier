@@ -4,13 +4,14 @@ One request names a YouTube connection and a Zoom connection; the caller's
 agent needs the ``livestream`` grant on both. Required scopes are checked
 from each stored connection's ``granted_scopes`` before any provider call.
 Responses, audit records and errors never carry the stream key, the
-ingestion address, or Zoom host links/passcodes; provider failures surface
+ingestion address, or Zoom host/join links, passcodes or H.323 details; provider failures surface
 as ``provider_error`` with the provider HTTP status only. Like the Zoom
 meetings broker, nothing here writes a workflow run record.
 """
 
 import json
 import re
+from zoneinfo import ZoneInfo
 
 from ...auth import authz
 from ...connections import records, tokens
@@ -22,11 +23,17 @@ YOUTUBE_SCOPES = ("https://www.googleapis.com/auth/youtube",
                   "https://www.googleapis.com/auth/youtube.force-ssl")
 ZOOM_SCOPES = ("meeting:read:meeting", "meeting:update:livestream",
                "meeting:update:livestream_status")
+# Extra Zoom scopes, gated per request: creating/reconciling/rescheduling
+# the meeting (``zoom_create``) and deleting our marked meeting.
+ZOOM_CREATE_SCOPES = ("meeting:read:list_meetings", "meeting:write:meeting",
+                      "meeting:update:meeting")
+ZOOM_DELETE_SCOPES = ("meeting:read:meeting", "meeting:delete:meeting")
 PRIVACY = ("public", "unlisted", "private")
 EVENT_REF = re.compile(r"[a-z0-9-]{1,80}")
 MEETING_ID = re.compile(r"[0-9]{1,20}")
 RESOURCE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 CONNECTION_ID = re.compile(r"[a-z0-9_-]{1,128}")
+TIMEZONE = re.compile(r"[A-Za-z0-9_+-]{1,64}(/[A-Za-z0-9_+-]{1,64}){0,2}")
 
 
 def _error(status, code, message, **extra):
@@ -60,6 +67,41 @@ def _pattern(body, key, pattern, *, required=True):
     return value
 
 
+def _zoom_create(body):
+    """The validated ``zoom_create`` schedule, or None when absent."""
+    create = body.get("zoom_create")
+    if create is None:
+        return None
+    if not isinstance(create, dict):
+        raise ValueError("zoom_create must be an object.")
+    topic = create.get("topic")
+    if not isinstance(topic, str) or not topic.strip() or len(topic) > 200:
+        raise ValueError("zoom_create.topic must be a string of at most 200 characters.")
+    start_time = ops.utc(create.get("start_time"))
+    if not start_time:
+        raise ValueError("zoom_create.start_time must be ISO-8601 with a UTC offset.")
+    duration = create.get("duration_minutes")
+    if isinstance(duration, bool) or not isinstance(duration, int) or not 15 <= duration <= 480:
+        raise ValueError("zoom_create.duration_minutes must be an integer from 15 to 480.")
+    zone = create.get("timezone")
+    try:
+        if not isinstance(zone, str) or not TIMEZONE.fullmatch(zone):
+            raise ValueError
+        ZoneInfo(zone)
+    except Exception:
+        raise ValueError("zoom_create.timezone must be an IANA time zone.") from None
+    return {"topic": topic.strip(), "start_time": start_time, "duration_minutes": duration,
+            "timezone": zone}
+
+
+def _extra_zoom_scopes(operation, request):
+    if operation == "prepare" and request.get("zoom_create"):
+        return ZOOM_CREATE_SCOPES
+    if operation == "delete" and request.get("zoom_meeting_id"):
+        return ZOOM_DELETE_SCOPES
+    return ()
+
+
 def _request(operation, body):
     """The validated op fields; raises ValueError with a safe message."""
     if operation == "prepare":
@@ -68,13 +110,18 @@ def _request(operation, body):
             raise ValueError("scheduled_start must be ISO-8601 with a UTC offset.")
         if body.get("privacy") not in PRIVACY:
             raise ValueError(f"privacy must be one of {', '.join(PRIVACY)}.")
+        meeting_id = _pattern(body, "zoom_meeting_id", MEETING_ID, required=False)
+        create = _zoom_create(body)
+        if meeting_id is None and create is None:
+            raise ValueError("zoom_create is required when zoom_meeting_id is null.")
         return {
             "event_ref": _pattern(body, "event_ref", EVENT_REF),
             "title": _text(body, "title", 100),
             "description": _text(body, "description", 4500, required=False),
             "scheduled_start": scheduled,
             "privacy": body["privacy"],
-            "zoom_meeting_id": _pattern(body, "zoom_meeting_id", MEETING_ID),
+            "zoom_meeting_id": meeting_id,
+            "zoom_create": create,
             "broadcast_id": _pattern(body, "broadcast_id", RESOURCE_ID, required=False),
             "stream_id": _pattern(body, "stream_id", RESOURCE_ID, required=False),
         }
@@ -94,6 +141,7 @@ def _request(operation, body):
             "event_ref": _pattern(body, "event_ref", EVENT_REF),
             "broadcast_id": _pattern(body, "broadcast_id", RESOURCE_ID, required=False),
             "stream_id": _pattern(body, "stream_id", RESOURCE_ID, required=False),
+            "zoom_meeting_id": _pattern(body, "zoom_meeting_id", MEETING_ID, required=False),
         }
     return {}
 
@@ -158,7 +206,13 @@ def route(event, operation):
         request = _request(operation, body)
     except ValueError as exc:
         return _error(400, "invalid_request", str(exc))
-    used = (youtube_id,) if operation in ("check", "delete") else (youtube_id, zoom_id)
+    granted = set(zoom.get("granted_scopes") or ())
+    extra = sorted(set(_extra_zoom_scopes(operation, request)) - granted)
+    if extra:
+        return _error(409, "missing_scopes", "Required provider scopes are not granted.",
+                      missing={"youtube": [], "zoom": extra})
+    zoom_used = operation in ("prepare", "start") or bool(request.get("zoom_meeting_id"))
+    used = (youtube_id, zoom_id) if zoom_used else (youtube_id,)
     try:
         yt_token, _ = tokens.get_access_token(youtube)
         zoom_token = tokens.get_access_token(zoom)[0] if zoom_id in used else None
@@ -169,7 +223,7 @@ def route(event, operation):
         elif operation == "check":
             result = ops.check(yt_token, request)
         else:
-            result = ops.delete(yt_token, request)
+            result = ops.delete(yt_token, request, zoom_token)
     except ops.Conflict as exc:
         _audit(used, operation, subject, agent, "refused", exc.code)
         return _error(409, exc.code, str(exc))

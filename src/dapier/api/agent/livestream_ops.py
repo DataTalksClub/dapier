@@ -5,12 +5,17 @@ Dapier only brokers the provider calls; the livestream state machine lives
 in the DTC website. Every resource this module creates or reuses carries an
 event marker — the broadcast description line ``dtc-event-ref: <ref>`` and
 the stream title ``dtc-event-ref <ref>`` — and nothing without a matching
-marker is reused, updated or deleted.
+marker is reused, updated or deleted. A Zoom meeting the broker creates
+carries the same ``dtc-event-ref: <ref>`` line as its agenda; meetings the
+caller supplies without that line are only ever configured, never
+rescheduled or deleted.
 
 Secrets never leave this module: the stream ingestion address and stream
 name (the Zoom ``stream_url``/``stream_key``) travel only from the YouTube
 response into the Zoom request body, and Zoom's meeting ``start_url`` and
-passcode are dropped on read. ``ProviderFailure`` carries the provider name
+passcode, ``join_url``, H.323 details and every other meeting field are
+dropped on read — only id, status, topic, start time, duration and agenda
+are looked at. ``ProviderFailure`` carries the provider name
 and HTTP status only — never a provider body.
 """
 
@@ -33,6 +38,7 @@ BROADCAST_PARTS = "id,snippet,status,contentDetails"
 STREAM_PARTS = "id,snippet,cdn,status"
 LIST_PAGE_SIZE = 50
 LIST_MAX_PAGES = 10
+ZOOM_PAGE_SIZE = 300
 
 # Test seam: a callable ``(method, url, *, headers, body, timeout)``.
 transport = None
@@ -204,15 +210,88 @@ def configure_zoom(zoom_token, meeting_id, stream, broadcast_id):
           {"stream_url": address, "stream_key": name, "page_url": watch_url(broadcast_id)})
 
 
+def _meeting_view(meeting):
+    """The fields this module reads; host links, passcodes, join_url and
+    H.323 details never leave this function."""
+    meeting = meeting if isinstance(meeting, dict) else {}
+    return {"id": str(meeting.get("id") or ""), "status": str(meeting.get("status") or ""),
+            "topic": str(meeting.get("topic") or ""), "start_time": meeting.get("start_time"),
+            "duration": meeting.get("duration"), "agenda": str(meeting.get("agenda") or ""),
+            "created_at": str(meeting.get("created_at") or "")}
+
+
+def get_meeting(zoom_token, meeting_id):
+    return _meeting_view(_zoom("GET", f"/meetings/{meeting_id}", zoom_token))
+
+
 def meeting_status(zoom_token, meeting_id):
     """Only the meeting's ``status``; host links and passcodes are dropped."""
-    return str(_zoom("GET", f"/meetings/{meeting_id}", zoom_token).get("status") or "")
+    return get_meeting(zoom_token, meeting_id)["status"]
+
+
+def has_meeting_marker(meeting, event_ref):
+    marker = broadcast_marker(event_ref)
+    return any(line.strip() == marker for line in str((meeting or {}).get("agenda") or "").splitlines())
+
+
+def _list_meetings(zoom_token):
+    query = {"type": "upcoming", "page_size": ZOOM_PAGE_SIZE}
+    found = []
+    for _ in range(LIST_MAX_PAGES):
+        data = _zoom("GET", f"/users/me/meetings?{urlencode(query)}", zoom_token)
+        found.extend(_meeting_view(item) for item in data.get("meetings") or []
+                     if isinstance(item, dict))
+        if not data.get("next_page_token"):
+            break
+        query["next_page_token"] = data["next_page_token"]
+    return found
+
+
+def _meeting_id(meeting):
+    meeting_id = str((meeting or {}).get("id") or "")
+    if not meeting_id.isdigit():
+        raise ProviderFailure("Zoom", None)
+    return meeting_id
+
+
+def _schedule(create):
+    return {"topic": create["topic"], "start_time": create["start_time"],
+            "duration": create["duration_minutes"], "timezone": create["timezone"]}
+
+
+def ensure_meeting(zoom_token, event_ref, meeting_id, create):
+    """``(meeting_id, ours)``: the given meeting, else the oldest upcoming
+    meeting carrying our agenda marker, else a new one. A marked meeting is
+    rescheduled when ``create`` differs from its topic/start/duration."""
+    if meeting_id:
+        meeting = get_meeting(zoom_token, meeting_id)
+        if not has_meeting_marker(meeting, event_ref):
+            return meeting_id, False
+    else:
+        marked = [item for item in _list_meetings(zoom_token) if has_meeting_marker(item, event_ref)]
+        meeting = min(marked, key=lambda item: (item["created_at"], item["id"])) if marked else None
+        if meeting is None:
+            created = _zoom("POST", "/users/me/meetings", zoom_token, {
+                "type": 2, **_schedule(create), "agenda": broadcast_marker(event_ref),
+                "settings": {"join_before_host": False, "waiting_room": True,
+                             "auto_recording": "none"},
+            })
+            return _meeting_id(created), True
+        meeting_id = _meeting_id(meeting)
+    if create and meeting["status"] != "started" and (
+            meeting["topic"] != create["topic"]
+            or utc(meeting["start_time"]) != create["start_time"]
+            or meeting["duration"] != create["duration_minutes"]):
+        _zoom("PATCH", f"/meetings/{meeting_id}", zoom_token, _schedule(create))
+    return meeting_id, True
 
 
 # --- operations ----------------------------------------------------------
 
 def prepare(yt_token, zoom_token, request):
     ref = request["event_ref"]
+    meeting_id, meeting_ours = ensure_meeting(zoom_token, ref, request.get("zoom_meeting_id"),
+                                              request.get("zoom_create"))
     description = described(request["description"], ref)
     snippet = {"title": request["title"], "description": description,
                "scheduledStartTime": request["scheduled_start"]}
@@ -249,7 +328,7 @@ def prepare(yt_token, zoom_token, request):
     if bound != stream_id and life_cycle(broadcast) in PREPARABLE:
         broadcast = _yt("POST", "liveBroadcasts/bind", yt_token, {
             "id": broadcast_id, "streamId": stream_id, "part": BROADCAST_PARTS}) or broadcast
-    configure_zoom(zoom_token, request["zoom_meeting_id"], stream, broadcast_id)
+    configure_zoom(zoom_token, meeting_id, stream, broadcast_id)
     status = broadcast.get("status") or {}
     return {
         "broadcast_id": broadcast_id,
@@ -260,7 +339,8 @@ def prepare(yt_token, zoom_token, request):
         "privacy": status.get("privacyStatus") or request["privacy"],
         "scheduled_start": utc((broadcast.get("snippet") or {}).get("scheduledStartTime"))
         or request["scheduled_start"],
-        "zoom_meeting_id": request["zoom_meeting_id"],
+        "zoom_meeting_id": meeting_id,
+        "zoom_meeting_created": meeting_ours,
         "zoom_livestream_configured": True,
     }
 
@@ -308,7 +388,7 @@ def check(yt_token, request):
     }
 
 
-def delete(yt_token, request):
+def delete(yt_token, request, zoom_token=None):
     ref = request["event_ref"]
     broadcast = find_broadcast(yt_token, ref, request.get("broadcast_id"), include_finished=True)
     if broadcast is not None and life_cycle(broadcast) in ON_AIR:
@@ -320,7 +400,25 @@ def delete(yt_token, request):
         deleted["broadcast"] = _delete(yt_token, "liveBroadcasts", broadcast["id"])
     if stream is not None:
         deleted["stream"] = _delete(yt_token, "liveStreams", stream["id"])
-    return {"deleted": deleted}
+    result = {"deleted": deleted}
+    if request.get("zoom_meeting_id"):
+        result["zoom_meeting_deleted"] = delete_meeting(zoom_token, ref, request["zoom_meeting_id"])
+    return result
+
+
+def delete_meeting(zoom_token, event_ref, meeting_id):
+    """Delete only a meeting that carries our agenda marker and is still
+    waiting; a caller-supplied (unmarked) or started meeting is left alone."""
+    try:
+        meeting = get_meeting(zoom_token, meeting_id)
+        if not has_meeting_marker(meeting, event_ref) or meeting["status"] != "waiting":
+            return False
+        _zoom("DELETE", f"/meetings/{meeting_id}", zoom_token)
+    except ProviderFailure as exc:
+        if exc.status == 404:
+            return False
+        raise
+    return True
 
 
 def _delete(token, path, resource_id):

@@ -19,10 +19,15 @@ INGEST = "rtmp://a.rtmp.youtube.com/live2"
 STREAM_KEY = "abcd-efgh-ijkl-mnop-qrst"
 START_URL = "https://zoom.us/s/999?zak=host-secret"
 PASSCODE = "pass-secret-123"
-SECRETS = (INGEST, STREAM_KEY, START_URL, PASSCODE, "yt-access-private", "zoom-access-private")
+JOIN_URL = "https://zoom.us/j/555?pwd=join-secret"
+H323 = "h323-secret-777"
+SECRETS = (INGEST, STREAM_KEY, START_URL, PASSCODE, JOIN_URL, H323, "join-secret",
+           "yt-access-private", "zoom-access-private")
 YOUTUBE_SCOPE = "https://www.googleapis.com/auth/youtube"
 ZOOM_SCOPES = ["meeting:read:meeting", "meeting:update:livestream",
                "meeting:update:livestream_status"]
+ZOOM_MEETING_SCOPES = ["meeting:read:list_meetings", "meeting:write:meeting",
+                       "meeting:update:meeting", "meeting:delete:meeting"]
 REF = "dtc-event-1234"
 
 
@@ -35,6 +40,7 @@ class FakeProviders:
         self.calls = []
         self.meeting_status = "waiting"
         self.zoom_livestream = None
+        self.meetings = {}
         self.fail = None
         self.counter = 0
 
@@ -50,6 +56,54 @@ class FakeProviders:
             "status": {"lifeCycleStatus": life, "privacyStatus": "public"},
             "contentDetails": {"boundStreamId": bound} if bound else {},
         }
+
+    def add_meeting(self, meeting_id, agenda, topic="Event title", start="2026-12-20T17:00:00Z",
+                    duration=60, status="waiting", created="2026-01-01T00:00:00Z"):
+        self.meetings[meeting_id] = {
+            "id": int(meeting_id), "type": 2, "topic": topic, "start_time": start,
+            "duration": duration, "timezone": "Europe/Berlin", "agenda": agenda,
+            "status": status, "created_at": created, "join_url": JOIN_URL,
+            "start_url": START_URL, "password": PASSCODE, "h323_password": H323}
+
+    def _zoom(self, method, path, query, payload):
+        if path == "/v2/users/me/meetings":
+            if method == "POST":
+                meeting_id = str(70000 + len(self.meetings) + 1)
+                self.add_meeting(meeting_id, payload["agenda"], topic=payload["topic"],
+                                 start=payload["start_time"], duration=payload["duration"],
+                                 created="2026-12-10T00:00:00Z")
+                return 201, json.dumps(self.meetings[meeting_id]).encode()
+            assert query["type"] == "upcoming"
+            # Two meetings per page to exercise pagination.
+            items = sorted(self.meetings.values(), key=lambda item: item["id"])
+            start = int(query.get("next_page_token") or 0)
+            page = {"meetings": items[start:start + 2]}
+            if start + 2 < len(items):
+                page["next_page_token"] = str(start + 2)
+            return 200, json.dumps(page).encode()
+        meeting_id = path.split("/")[3]
+        if path.endswith("/livestream"):
+            self.zoom_livestream = payload
+            return 204, b""
+        if path.endswith("/status"):
+            return 204, b""
+        meeting = self.meetings.get(meeting_id)
+        if method == "GET":
+            if meeting is None:
+                return 200, json.dumps({"id": int(meeting_id), "status": self.meeting_status,
+                                        "start_url": START_URL, "password": PASSCODE,
+                                        "join_url": JOIN_URL}).encode()
+            return 200, json.dumps(meeting).encode()
+        if meeting is None:
+            return 404, b"{}"
+        if method == "PATCH":
+            meeting.update(topic=payload["topic"], start_time=payload["start_time"],
+                           duration=payload["duration"], timezone=payload["timezone"])
+            return 204, b""
+        if method == "DELETE":
+            del self.meetings[meeting_id]
+            return 204, b""
+        raise AssertionError(path)
 
     def add_stream(self, stream_id, title, published="2026-01-01"):
         self.streams[stream_id] = {
@@ -69,12 +123,7 @@ class FakeProviders:
         path = parsed.path
         if parsed.netloc == "api.zoom.us":
             assert headers["authorization"] == "Bearer zoom-access-private"
-            if method == "GET":
-                return 200, json.dumps({"id": 999, "status": self.meeting_status,
-                                        "start_url": START_URL, "password": PASSCODE}).encode()
-            if path.endswith("/livestream"):
-                self.zoom_livestream = payload
-            return 204, b""
+            return self._zoom(method, path, query, payload)
         assert headers["authorization"] == "Bearer yt-access-private"
         store = self.broadcasts if "liveBroadcasts" in path else self.streams
         if path.endswith("/bind"):
@@ -115,7 +164,8 @@ def env(monkeypatch):
     youtube = {**CONNECTION, "connection_id": "youtube-dtc-livestream",
                "granted_scopes": [YOUTUBE_SCOPE]}
     zoom = {**CONNECTION, "connection_id": "zoom-api", "provider": "zoom", "kind": "api",
-            "scopes": ZOOM_SCOPES, "granted_scopes": ZOOM_SCOPES + ["user:read:user"]}
+            "scopes": ZOOM_SCOPES, "granted_scopes": ZOOM_SCOPES + ZOOM_MEETING_SCOPES
+            + ["user:read:user"]}
     grants = {}
     for connection_id in ("youtube-dtc-livestream", "zoom-api"):
         grantee = f"token:dtc-web#{AGENT}"
@@ -211,7 +261,7 @@ def test_prepare_creates_binds_and_configures_zoom(env):
         "studio_url": "https://studio.youtube.com/video/b1/livestreaming",
         "life_cycle_status": "created", "privacy": "public",
         "scheduled_start": "2026-12-20T17:00:00Z", "zoom_meeting_id": "999",
-        "zoom_livestream_configured": True,
+        "zoom_meeting_created": False, "zoom_livestream_configured": True,
     }
     inserted = next(call for call in env.fake.calls
                     if call[0] == "POST" and "/liveBroadcasts?" in call[1])
@@ -366,7 +416,148 @@ def test_cli_livestreams_posts_the_typed_body(monkeypatch):
         "title": "T", "description": "", "scheduled_start": "2026-12-20T17:00:00Z",
         "privacy": "public"})]
     calls.clear()
+    assert main.main(["livestreams", "prepare", "--agent", AGENT, "--youtube-connection", "y",
+                      "--zoom-connection", "z", "--event-ref", REF, "--title", "T",
+                      "--scheduled-start", "2026-12-20T17:00:00Z", "--zoom-topic", "Topic",
+                      "--zoom-start-time", "2026-12-20T17:00:00Z", "--zoom-duration", "90",
+                      "--zoom-timezone", "Europe/Berlin"]) == 0
+    assert "zoom_meeting_id" not in calls[0][2]
+    assert calls[0][2]["zoom_create"] == {"topic": "Topic", "start_time": "2026-12-20T17:00:00Z",
+                                          "duration_minutes": 90, "timezone": "Europe/Berlin"}
+    calls.clear()
+    assert main.main(["livestreams", "delete", "--agent", AGENT, "--youtube-connection", "y",
+                      "--zoom-connection", "z", "--event-ref", REF,
+                      "--zoom-meeting-id", "71"]) == 0
+    assert calls[0][2]["zoom_meeting_id"] == "71" and "zoom_create" not in calls[0][2]
+    calls.clear()
     assert main.main(["livestreams", "status", "--agent", AGENT, "--youtube-connection", "y",
                       "--zoom-connection", "z"]) == 0
     assert calls == [("POST", "/api/agent/livestreams/status",
                       {"agent": AGENT, "youtube_connection_id": "y", "zoom_connection_id": "z"})]
+
+
+# --- Zoom meeting create / reconcile / delete ----------------------------
+
+CREATE = {"topic": "Event title", "start_time": "2026-12-20T18:00:00+01:00",
+          "duration_minutes": 60, "timezone": "Europe/Berlin"}
+MARKER = f"dtc-event-ref: {REF}"
+
+
+def _zoom_calls(env, method, suffix):
+    return [call for call in env.fake.calls
+            if call[0] == method and call[1].split("?")[0].endswith(suffix)]
+
+
+def test_prepare_creates_marked_meeting_when_none_given(env):
+    env.fake.add_meeting("61", "someone else's meeting")
+    env.fake.add_meeting("62", f"note\n{MARKER}-2")
+    env.fake.add_meeting("63", "x")
+    status, body = _prepare(env, zoom_meeting_id=None, zoom_create=CREATE)
+    assert status == 200, body
+    assert body["zoom_meeting_id"] == "70004" and body["zoom_meeting_created"] is True
+    # Every page of upcoming meetings was read before creating.
+    lists = _zoom_calls(env, "GET", "/users/me/meetings")
+    assert len(lists) == 2 and "next_page_token=2" in lists[1][1]
+    assert _zoom_calls(env, "POST", "/users/me/meetings")[0][2] == {
+        "type": 2, "topic": "Event title", "start_time": "2026-12-20T17:00:00Z", "duration": 60,
+        "timezone": "Europe/Berlin", "agenda": MARKER,
+        "settings": {"join_before_host": False, "waiting_room": True, "auto_recording": "none"}}
+    assert env.fake.calls[-1][1] == "https://api.zoom.us/v2/meetings/70004/livestream"
+    assert env.fake.zoom_livestream["stream_key"] == STREAM_KEY
+    assert not _zoom_calls(env, "PATCH", "/meetings/70004")
+
+
+def test_prepare_reuses_marked_meeting_without_duplicating(env):
+    env.fake.add_meeting("61", "other")
+    env.fake.add_meeting("62", "other")
+    env.fake.add_meeting("68", f"intro\n{MARKER}", created="2026-02-01T00:00:00Z")
+    env.fake.add_meeting("67", MARKER, created="2026-01-01T00:00:00Z")
+    first = _prepare(env, zoom_meeting_id=None, zoom_create=CREATE)[1]
+    second = _prepare(env, zoom_meeting_id=None, zoom_create=CREATE)[1]
+    assert first["zoom_meeting_id"] == second["zoom_meeting_id"] == "67"
+    assert first["zoom_meeting_created"] is True
+    assert not _zoom_calls(env, "POST", "/users/me/meetings")
+    assert not any(call[0] == "PATCH" and call[1].endswith("/meetings/67")
+                   for call in env.fake.calls)
+    # Sent back on a later prepare, the marked meeting is still reported as ours.
+    third = _prepare(env, zoom_meeting_id="67", zoom_create=CREATE)[1]
+    assert third["zoom_meeting_id"] == "67" and third["zoom_meeting_created"] is True
+
+
+def test_prepare_reschedules_marked_meeting(env):
+    env.fake.add_meeting("67", MARKER)
+    moved = dict(CREATE, topic="New topic", start_time="2026-12-21T09:00:00Z",
+                 duration_minutes=90)
+    status, body = _prepare(env, zoom_meeting_id=None, zoom_create=moved)
+    assert status == 200 and body["zoom_meeting_id"] == "67"
+    patches = [call for call in env.fake.calls
+               if call[0] == "PATCH" and call[1].endswith("/meetings/67")]
+    assert patches == [("PATCH", "https://api.zoom.us/v2/meetings/67", {
+        "topic": "New topic", "start_time": "2026-12-21T09:00:00Z", "duration": 90,
+        "timezone": "Europe/Berlin"})]
+    assert env.fake.meetings["67"]["duration"] == 90
+
+
+def test_prepare_never_reschedules_a_caller_meeting(env):
+    env.fake.add_meeting("55", "Card meeting", topic="Card topic")
+    status, body = _prepare(env, zoom_meeting_id="55",
+                            zoom_create=dict(CREATE, topic="Different"))
+    assert status == 200
+    assert (body["zoom_meeting_id"], body["zoom_meeting_created"]) == ("55", False)
+    assert env.fake.meetings["55"]["topic"] == "Card topic"
+    assert not _zoom_calls(env, "GET", "/users/me/meetings")
+
+
+def test_prepare_meeting_never_returns_host_links(env):
+    # The fake returns join_url/start_url/password/h323 on every meeting read;
+    # env.invoke asserts none reaches the response or an audit record.
+    env.fake.add_meeting("67", MARKER)
+    status, body = _prepare(env, zoom_meeting_id=None, zoom_create=CREATE)
+    assert status == 200
+    assert set(body) == {"broadcast_id", "stream_id", "watch_url", "studio_url",
+                         "life_cycle_status", "privacy", "scheduled_start", "zoom_meeting_id",
+                         "zoom_meeting_created", "zoom_livestream_configured"}
+    redacted = json.dumps(history.redact({"join_url": JOIN_URL, "h323_password": H323,
+                                          "start_url": START_URL, "host_key": "123456"}, []))
+    for value in (JOIN_URL, H323, START_URL, "123456"):
+        assert value not in redacted
+
+
+def test_prepare_zoom_create_validation(env):
+    assert _prepare(env, zoom_meeting_id=None)[0] == 400
+    for bad in ({"topic": "x" * 201}, {"topic": " "}, {"start_time": "2026-12-20T18:00:00"},
+                {"duration_minutes": 14}, {"duration_minutes": 481}, {"duration_minutes": "60"},
+                {"duration_minutes": True}, {"timezone": "Mars/Base"}, {"timezone": "../etc"}):
+        status, body = _prepare(env, zoom_meeting_id=None, zoom_create=dict(CREATE, **bad))
+        assert status == 400 and body["error"] == "invalid_request", bad
+    assert _prepare(env, zoom_meeting_id=None, zoom_create="soon")[0] == 400
+    assert env.fake.calls == []
+
+
+def test_meeting_scopes_are_gated(env):
+    env.zoom["granted_scopes"] = ZOOM_SCOPES
+    status, body = _prepare(env, zoom_meeting_id=None, zoom_create=CREATE)
+    assert status == 409 and body["error"] == "missing_scopes"
+    assert body["missing"] == {"youtube": [], "zoom": sorted(ZOOM_MEETING_SCOPES[:3])}
+    status, body = env.invoke("delete", event_ref=REF, zoom_meeting_id="67")
+    assert status == 409 and body["missing"]["zoom"] == ["meeting:delete:meeting"]
+    assert env.fake.calls == []
+    # The caller-meeting flow keeps working with the base scopes.
+    assert _prepare(env)[0] == 200
+
+
+def test_delete_meeting_only_when_marked_and_waiting(env):
+    env.fake.add_meeting("55", "Card meeting")
+    env.fake.add_meeting("56", f"{MARKER}-2")
+    env.fake.add_meeting("57", MARKER, status="started")
+    env.fake.add_meeting("58", MARKER)
+    for meeting_id in ("55", "56", "57", "404"):
+        status, body = env.invoke("delete", event_ref=REF, zoom_meeting_id=meeting_id)
+        assert status == 200 and body["zoom_meeting_deleted"] is False, meeting_id
+    assert set(env.fake.meetings) == {"55", "56", "57", "58"}
+    assert not any(call[0] == "DELETE" and "zoom" in call[1] for call in env.fake.calls)
+    status, body = env.invoke("delete", event_ref=REF, zoom_meeting_id="58")
+    assert status == 200 and body["zoom_meeting_deleted"] is True
+    assert set(env.fake.meetings) == {"55", "56", "57"}
+    assert env.invoke("delete", event_ref=REF) == (
+        200, {"deleted": {"broadcast": False, "stream": False}})

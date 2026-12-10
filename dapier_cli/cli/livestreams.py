@@ -17,8 +17,20 @@ def register(sub):
         op.add_argument("--zoom-connection", required=True, help="Zoom API connection ID")
         if name in ("prepare", "delete"):
             op.add_argument("--event-ref", required=True, help="Event marker, e.g. dtc-event-<uuid>")
-        if name in ("prepare", "start"):
+        if name == "start":
             op.add_argument("--zoom-meeting-id", required=True)
+        elif name == "prepare":
+            op.add_argument("--zoom-meeting-id", default=None,
+                            help="Existing meeting; omit to reuse/create the event's meeting "
+                                 "(needs the --zoom-* schedule)")
+            op.add_argument("--zoom-topic", default=None)
+            op.add_argument("--zoom-start-time", default=None, help="ISO-8601 with a UTC offset")
+            op.add_argument("--zoom-duration", type=int, default=None, help="Minutes, 15-480")
+            op.add_argument("--zoom-timezone", default=None, help="IANA zone, e.g. Europe/Berlin")
+        elif name == "delete":
+            op.add_argument("--zoom-meeting-id", default=None,
+                            help="Also delete this meeting if it carries the event marker "
+                                 "and has not started")
         if name == "prepare":
             op.add_argument("--title", required=True)
             op.add_argument("--description", default="")
@@ -42,4 +54,10 @@ def run(args, api_url, debug, child=None):
         value = getattr(args, field, None)
         if value is not None and (value != "" or field == "description"):
             body[field] = value
+    create = {"topic": getattr(args, "zoom_topic", None),
+              "start_time": getattr(args, "zoom_start_time", None),
+              "duration_minutes": getattr(args, "zoom_duration", None),
+              "timezone": getattr(args, "zoom_timezone", None)}
+    if any(value is not None for value in create.values()):
+        body["zoom_create"] = create
     return commands.livestreams_call(api_url, args.command, body, debug=debug)
