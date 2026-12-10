@@ -3,6 +3,7 @@ import re
 from datetime import datetime, timezone
 
 import boto3
+from botocore.exceptions import ClientError
 
 CREDENTIAL_SPECS = {
     "typefully": {"credential_id": "typefully", "fields": ("api_key",)},
@@ -51,14 +52,34 @@ def get_credential(credential_id):
     return item["value"]
 
 
+def update_slack_signing_secret(credential_id, signing_secret):
+    """Set one field atomically while the Slack credential has a pasted token."""
+    try:
+        _table().update_item(
+            Key={"credential_id": credential_id},
+            UpdateExpression=("SET #value.signing_secret = :secret, updated_at = :now "
+                              "ADD version :one"),
+            ConditionExpression=("provider = :slack AND attribute_type(#value.#token, :string) "
+                                 "AND size(#value.#token) > :empty"),
+            ExpressionAttributeNames={"#value": "value", "#token": "token"},
+            ExpressionAttributeValues={
+                ":secret": signing_secret, ":now": datetime.now(timezone.utc).isoformat(),
+                ":one": 1, ":slack": "slack", ":string": "S", ":empty": 0,
+            },
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            return False
+        raise
+    return True
+
+
 def put_credential_if_version(credential_id, value, *, provider, expected_version):
     """Write only when the stored version still equals ``expected_version``.
 
     Raises VersionConflict instead of overwriting a newer secret with stale
     state.
     """
-    from botocore.exceptions import ClientError
-
     now = datetime.now(timezone.utc).isoformat()
     expected = int(expected_version)
     try:

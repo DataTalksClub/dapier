@@ -64,7 +64,17 @@ Events API).
    App Credentials** page and store it on the connection before touching
    the Request URL — Slack signs even the URL-verification handshake, so
    the validation click in step 3 fails without it. Paste it in the
-   console's Manage-connection dialog, or import it from a file:
+   console's Manage-connection dialog, or set it on an existing connection
+   with a stored Slack token:
+
+   ```sh
+   uv run dapier connections edit <connection-id> \
+       --signing-secret-file /path/to/slack-signing-secret
+   ```
+
+   Operators can use the same command to rotate the secret. It accepts `-`
+   to read from stdin and leaves the stored token, grants and scopes intact.
+   For a new connection, supply both credentials during import:
 
    ```sh
    uv run dapier connections import <connection-id> --provider slack \

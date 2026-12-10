@@ -346,7 +346,7 @@ def create_connection(event):
 
 
 def update_connection_metadata(event, connection_id):
-    """Operator-only edit of a connection's scopes, Dropbox path, or DataOps URL."""
+    """Operator-only edit of connection metadata or a Slack signing secret."""
     subject, error = require_operator(event, audit.CONNECT)
     if error:
         return error
@@ -354,9 +354,11 @@ def update_connection_metadata(event, connection_id):
         body = json.loads(event.get("body") or "{}")
     except (ValueError, AttributeError, json.JSONDecodeError):
         return _json_response(400, {"error": "Invalid request"})
-    allowed = {"scopes", "root_path", "url"}
+    allowed = {"scopes", "root_path", "url", "signing_secret"}
     if not isinstance(body, dict) or not body or set(body) - allowed:
         return _json_response(400, {"error": "Provide supported connection fields"})
+    if "signing_secret" in body and len(body) != 1:
+        return _json_response(400, {"error": "Edit the Slack signing secret separately"})
     if "scopes" in body and (
         not isinstance(body["scopes"], list)
         or not all(isinstance(scope, str) for scope in body["scopes"])
@@ -365,6 +367,10 @@ def update_connection_metadata(event, connection_id):
 
     connections_table, _ = _tables()
     previous = connections.get_connection(connections_table, connection_id)
+    if "signing_secret" in body:
+        return _json_response(*importing.save_slack_signing_secret(
+            previous, body["signing_secret"], operator_subject=subject, audit_event=audit.emit,
+        ))
     if not previous:
         return _json_response(404, {"error": "Connection not found"})
     if previous.get("provider") in connections.TOKEN_PROVIDERS and "scopes" in body:
