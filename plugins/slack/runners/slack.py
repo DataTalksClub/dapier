@@ -104,6 +104,10 @@ def _slack_rpc(url, token, payload, *, transport=None, method="POST"):
     body = None
     if method == "GET":
         url = f"{url}?{urlencode(payload)}"
+    elif url == SLACK_LOOKUP_BY_EMAIL_URL:
+        # Slack ignores JSON arguments for users.lookupByEmail.
+        headers["content-type"] = "application/x-www-form-urlencoded"
+        body = urlencode(payload).encode()
     else:
         headers["content-type"] = "application/json"
         body = json.dumps(payload).encode()

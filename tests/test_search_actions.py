@@ -3,6 +3,7 @@ slack_find_user — the find-then-act recipe (lookup a record, update it)."""
 import json
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs
 
 from src.dapier.connectors.registry import (
     ActionError,
@@ -195,7 +196,9 @@ class SlackFindUserTests(unittest.TestCase):
         self.assertEqual(call["method"], "POST")
         self.assertEqual(call["url"], "https://slack.com/api/users.lookupByEmail")
         self.assertEqual(call["headers"]["authorization"], "Bearer xoxb-token")
-        self.assertEqual(json.loads(call["body"]), {"email": "a@x.y"})
+        self.assertEqual(call["headers"]["content-type"],
+                         "application/x-www-form-urlencoded")
+        self.assertEqual(parse_qs(call["body"].decode()), {"email": ["a@x.y"]})
         self.assertEqual(output, {"found": True, "user": {
             "id": "U1", "name": "jo", "real_name": "Jo Example",
             "email": "a@x.y", "tz": "Europe/Berlin"}})
