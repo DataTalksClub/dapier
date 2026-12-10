@@ -1,0 +1,500 @@
+# Shared occurrence chain; not a live trigger. aisl-recording-agent (Zoom
+# webhook) and aisl-ready-mail (Zoom's ready mail) both call it through
+# run_workflow with one normalized occurrence payload, so an occurrence is
+# accepted and its instructions saved exactly once — and always before any
+# transcript is forwarded — whichever path saw it first. See
+# docs/aisl-recording-pipeline.md for storage, overrides, rollout and safe
+# verification.
+id: aisl-workshop-occurrence
+enabled: true
+description: >-
+  One AI Shipping Labs recording occurrence, whoever announced it. Loads the
+  Matches the occurrence without starting work, then saves instructions to private
+  Dropbox and the exact DataOps Task. Only then reports availability to the
+  website, withholding transcript availability when the override applies.
+notify:
+- dev@dtcdev.click
+actions:
+- id: normalize
+  type: code
+  code: |
+    import re
+    from datetime import datetime
+
+    def field(name):
+        return str(input.get(name) or "").strip()
+
+    def stamped(value):
+        # The website rejects naive timestamps: require an explicit zone.
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).tzinfo is not None
+        except ValueError:
+            return False
+
+    phase = field("phase")
+    if phase not in ("recording.completed", "recording.transcript_completed"):
+        raise ValueError("occurrence phase must be recording.completed or recording.transcript_completed")
+    occurrence = {
+        "phase": phase, "meeting_id": field("meeting_id"),
+        "recording_uuid": field("recording_uuid"), "start_time": field("start_time"),
+        "available_at": field("available_at"), "source": field("source"),
+        "topic": field("topic"),
+    }
+    missing = [name for name in ("meeting_id", "recording_uuid", "start_time", "available_at", "source")
+               if not occurrence[name]]
+    if missing:
+        raise ValueError("an occurrence needs " + ", ".join(missing))
+    if not stamped(occurrence["start_time"]) or not stamped(occurrence["available_at"]):
+        raise ValueError("occurrence start_time and available_at must be timezone-aware timestamps")
+    if not re.fullmatch(r"[A-Za-z0-9+/=_-]{1,255}", occurrence["recording_uuid"]):
+        raise ValueError("invalid Zoom recording UUID")
+    if not re.fullmatch(r"[0-9]{1,32}", occurrence["meeting_id"]):
+        raise ValueError("invalid Zoom meeting ID")
+    start_date = occurrence["start_time"][:10]
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", start_date):
+        raise ValueError("occurrence start_time must start with an ISO date")
+    output = dict(occurrence, start_date=start_date,
+                  meeting_override_key="override/meeting/{}/{}".format(occurrence["meeting_id"], start_date))
+- id: record
+  type: storage_get
+  key: 'occurrence/{recording_uuid}'
+- id: override-recording
+  type: storage_get
+  key: 'override/recording/{recording_uuid}'
+- id: override-meeting
+  type: storage_get
+  key: '{steps.normalize.output.result.meeting_override_key}'
+- id: plan
+  type: code
+  code: |
+    import json
+
+    def stored(step):
+        value = str(((steps.get(step) or {}).get("output") or {}).get("value") or "")
+        if not value.strip():
+            return {}
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            parsed = None
+        if not isinstance(parsed, dict):
+            raise ValueError("stored value of '" + step + "' must be a JSON object")
+        return parsed
+
+    def override_text(value):
+        return value.strip() if isinstance(value, str) else ""
+
+    record = stored("record")
+    # The most specific override wins: this recording over this occurrence
+    # of the meeting.
+    merged = {**stored("override-meeting"), **stored("override-recording")}
+    no_transcript = merged.get("no_transcript") is True or record.get("no_transcript") is True
+    done = record.get("state") == "done"
+    phase = str(input.get("phase"))
+    fragment = {"meeting_id": str(input.get("meeting_id")), "recording_uuid": str(input.get("recording_uuid")),
+                "start_time": str(input.get("start_time")), "source": str(input.get("source") or "")}
+    output = {"phase": phase, "no_transcript": no_transcript, "done": done,
+              "edit_instructions": override_text(merged.get("edit_instructions")),
+              "identity": fragment, "match_payload": json.dumps(
+                  dict(fragment, event="recording.match", available_at=str(input["available_at"])))}
+- id: aisl-authorization
+  type: storage_get
+  key: aisl_authorization
+  secret: true
+# Require a side-effect-free response before reading or writing instructions.
+- id: match
+  type: condition
+  when:
+    steps.plan.output.result.done:
+      equals: false
+  then:
+  - id: intake
+    type: http_request
+    method: POST
+    url: https://aishippinglabs.com/api/recording-intake
+    auth_type: api_key
+    auth_key_name: Authorization
+    auth_key_value: '{steps.aisl-authorization.output.value}'
+    timeout_seconds: 15
+    body: '{steps.plan.output.result.match_payload}'
+  - id: response
+    type: code
+    code: |
+      response = ((steps.get("match.then.intake") or {}).get("output") or {}).get("body")
+      if not isinstance(response, dict) or type(response.get("matched")) is not bool:
+          raise ValueError("AISL intake returned no definitive matched boolean")
+      if response.get("stage") != "recording.match":
+          raise ValueError("AISL intake did not confirm non-mutating occurrence matching")
+      matched = response["matched"]
+      event_id = response.get("event_id")
+      if matched and (type(event_id) is not int or event_id < 1):
+          raise ValueError("AISL intake matched but named no event id")
+      output = {"matched": matched, "event_id": event_id}
+- id: route
+  type: paths
+  paths:
+  - label: occurrence
+    when:
+      steps.match.then.response.output.result.matched:
+        equals: true
+    actions:
+    - id: claim
+      type: storage_claim
+      key: 'lock/{recording_uuid}'
+      value: '{"state":"working"}'
+      lease_seconds: 310
+      ttl_seconds: 86400
+    - id: latest
+      type: storage_get
+      key: 'occurrence/{recording_uuid}'
+    - id: claim-check
+      type: code
+      code: |
+        if ((steps.get("route.occurrence.claim") or {}).get("output") or {}).get("claimed") is not True:
+            raise ValueError("this occurrence is held by an earlier run; retry after its lease")
+        # A concurrent run may have completed between our first read and claim.
+        output = {"prepare": ((steps.get("route.occurrence.latest") or {}).get("output") or {}).get("found") is not True}
+    - id: prepare
+      type: condition
+      when:
+        steps.route.occurrence.claim-check.output.result.prepare:
+          equals: true
+      then:
+      - id: dataops-token
+        type: storage_get
+        key: dataops_token
+        secret: true
+      - id: dataops-token-check
+        type: code
+        code: |
+          # Fail here, before any call: an unconfigured DataOps token must be
+          # a visible error, never a half-saved occurrence.
+          if ((steps.get("route.occurrence.prepare.then.dataops-token") or {}).get("output") or {}).get("found") is not True:
+              raise ValueError("storage key dataops_token is not set; store the DataOps cards:write token in this workflow's storage first")
+          output = {"configured": True}
+      - id: dataops-cards
+        type: http_request
+        method: GET
+        url: https://ops.dtcdev.click/api/cards?limit=200
+        auth_type: bearer
+        auth_token: '{steps.route.occurrence.prepare.then.dataops-token.output.value}'
+        headers:
+          accept: application/json
+        timeout_seconds: 15
+      - id: dataops-match
+        type: code
+        code: |
+          import re
+
+          event_id = (((steps.get("match.then.response") or {}).get("output") or {}).get("result") or {}).get("event_id")
+          body = ((steps.get("route.occurrence.prepare.then.dataops-cards") or {}).get("output") or {}).get("body")
+          cards = body.get("cards") if isinstance(body, dict) else None
+          if not isinstance(cards, dict) or not isinstance(cards.get("items"), list):
+              raise ValueError("DataOps returned no card list")
+          # The workshop Card links its site event. That link — in cardLinks or
+          # references on the AISL site — and never a title or a date
+          # names the one Card this occurrence belongs to.
+          pattern = re.compile(r"^https://(?:www\.)?aishippinglabs\.com/events/{id}(?:/[^/?#]*)?/?$".format(id=re.escape(str(event_id))))
+          hits = [card for card in cards["items"]
+                  if isinstance(card, dict)
+                  and any(isinstance(link, dict)
+                          and pattern.match(str(link.get("url") or "").split("#", 1)[0].split("?", 1)[0].strip())
+                          for link in list(card.get("cardLinks") or []) + list(card.get("references") or []))]
+          if len(hits) > 1:
+              raise ValueError("more than one DataOps card links event {}".format(event_id))
+          page = cards.get("nextCursor")
+          output = {"card": hits[0] if hits else None, "more": not hits and bool(page),
+                    "cursor": page, "scanned": len(cards["items"])}
+      - id: dataops-more
+        type: condition
+        when:
+          steps.route.occurrence.prepare.then.dataops-match.output.result.more:
+            equals: true
+        then:
+        - id: dataops-cards-2
+          type: http_request
+          method: GET
+          url: 'https://ops.dtcdev.click/api/cards?limit=200&cursor={steps.route.occurrence.prepare.then.dataops-match.output.result.cursor}'
+          auth_type: bearer
+          auth_token: '{steps.route.occurrence.prepare.then.dataops-token.output.value}'
+          headers:
+            accept: application/json
+          timeout_seconds: 15
+      - id: dataops-card
+        type: code
+        code: |
+          import re
+
+          def event_link(card, pattern):
+              for link in list(card.get("cardLinks") or []) + list(card.get("references") or []):
+                  if isinstance(link, dict) and pattern.match(str(link.get("url") or "").split("#", 1)[0].split("?", 1)[0].strip()):
+                      return str(link.get("url") or "").strip()
+              return ""
+
+          event_id = (((steps.get("match.then.response") or {}).get("output") or {}).get("result") or {}).get("event_id")
+          first = ((steps.get("route.occurrence.prepare.then.dataops-match") or {}).get("output") or {}).get("result") or {}
+          card = first.get("card")
+          scanned = first.get("scanned") or 0
+          second = (steps.get("route.occurrence.prepare.then.dataops-more.then.dataops-cards-2") or {}).get("output") or {}
+          if not card and second:
+              # Page one held no Card for this event and the list continues:
+              # scan page two the same way.
+              body = second.get("body")
+              cards = body.get("cards") if isinstance(body, dict) else None
+              if not isinstance(cards, dict) or not isinstance(cards.get("items"), list):
+                  raise ValueError("DataOps returned no second card page")
+              pattern = re.compile(r"^https://(?:www\.)?aishippinglabs\.com/events/{id}(?:/[^/?#]*)?/?$".format(id=re.escape(str(event_id))))
+              hits = [item for item in cards["items"]
+                      if isinstance(item, dict) and event_link(item, pattern)]
+              if len(hits) > 1:
+                  raise ValueError("more than one DataOps card links event {}".format(event_id))
+              card = hits[0] if hits else None
+              scanned += len(cards["items"])
+              if not card and cards.get("nextCursor"):
+                  raise ValueError("no DataOps card links event {} in the first {} cards and the list continues".format(
+                      event_id, scanned))
+          if not card:
+              raise ValueError("no DataOps card links event {} through an AISL event page link ({} cards scanned)".format(
+                  event_id, scanned))
+          pattern = re.compile(r"^https://(?:www\.)?aishippinglabs\.com/events/{id}(?:/[^/?#]*)?/?$".format(id=re.escape(str(event_id))))
+          output = {"card_id": str(card.get("id")), "card_title": str(card.get("title") or ""),
+                    "event_page": event_link(card, pattern)}
+      - id: dataops-tasks
+        type: http_request
+        method: GET
+        url: 'https://ops.dtcdev.click/api/tasks?cardId={steps.route.occurrence.prepare.then.dataops-card.output.result.card_id}&limit=200'
+        auth_type: bearer
+        auth_token: '{steps.route.occurrence.prepare.then.dataops-token.output.value}'
+        headers:
+          accept: application/json
+        timeout_seconds: 15
+      - id: instructions
+        type: code
+        code: |
+          import hashlib
+          import json
+          import re
+
+          def result(step):
+              return ((steps.get(step) or {}).get("output") or {}).get("result") or {}
+
+          plan = result("plan")
+          card = result("route.occurrence.prepare.then.dataops-card")
+          uuid = str(input.get("recording_uuid"))
+          body = ((steps.get("route.occurrence.prepare.then.dataops-tasks") or {}).get("output") or {}).get("body")
+          tasks = body.get("tasks") if isinstance(body, dict) else None
+          if not isinstance(tasks, list):
+              raise ValueError("DataOps returned no task list for the workshop card")
+          # The workshop Task is the card's upload-video Task — found by its
+          # template reference (a repeat instance keeps the same base), never
+          # by a title.
+          def is_video(task):
+              return isinstance(task, dict) and str(task.get("templateTaskRef") or "").split("#", 1)[0] == "upload-video"
+          videos = [task for task in tasks if is_video(task)]
+          if len(videos) != 1:
+              raise ValueError("expected exactly one upload-video Task on card '{}', found {}".format(card["card_title"], len(videos)))
+          task = videos[0]
+          notes = [str(note.get("text") or "").strip() for note in task.get("notesLog") or []
+                   if isinstance(note, dict) and str(note.get("text") or "").strip()]
+          marker = "AISL occurrence " + uuid
+          owner_notes = [note for note in notes if not note.startswith(marker + " ·")]
+          already_saved = any(note.startswith(marker + " ·") for note in notes)
+          # An owner note that forbids the transcript is the no-transcript
+          # override too: the tag, or an explicit negation naming it.
+          forbidden = re.compile(r"\bno[- ]transcript\b|\b(?:do not|don['\u2019]t|never|must not|without)\b[^.\n]{0,60}\btranscript\b", re.IGNORECASE)
+          no_transcript = plan.get("no_transcript") is True or any(forbidden.search(note) for note in owner_notes)
+          slug = re.sub(r"[^a-z0-9]+", "-", str(input.get("topic") or "").lower()).strip("-") or "workshop"
+          folder = "/work/aishl-workshops/{}-{}".format(str(input.get("start_time"))[:10], slug)
+          filename = "edit-instructions-" + hashlib.sha256(uuid.encode()).hexdigest()[:20] + ".md"
+          path = folder + "/" + filename
+          transcript_line = ("- Transcript: NONE. Do not fetch, generate or use a transcript for this occurrence."
+                             if no_transcript else
+                             "- Transcript: default. The Zoom transcript may be used.")
+          override = str(plan.get("edit_instructions") or "").strip()
+          lines = [
+              "# Edit instructions — {} — {}".format(str(input.get("topic") or "workshop"), str(input.get("start_time"))[:10]),
+              "",
+              "AISL event {} ({})".format(result("match.then.response").get("event_id"), card["event_page"]),
+              "Zoom meeting {} · recording {} · started {}".format(input.get("meeting_id"), uuid, input.get("start_time")),
+              "Announced by {} at {}".format(input.get("source"), input.get("available_at")),
+              "",
+              "## Overrides applied before processing",
+              transcript_line,
+          ]
+          if override:
+              lines += ["- Owner override (Dapier storage): " + override]
+          lines += ["", "## Owner edit instructions — DataOps Task {}, {}".format(task.get("id"), card["card_title"])]
+          lines += ["{}. {}".format(index, note) for index, note in enumerate(owner_notes, 1)] or [
+              "None on the Task yet. Add owner edit instructions to the Task before editing."]
+          lines += [
+              "",
+              "## Standing holds",
+              "- Keep the original recording private.",
+              "- Hold publication and participant notification until the edited recording and the approved workshop materials are ready. Never auto-publish unedited footage.",
+          ]
+          document = "\n".join(lines) + "\n"
+          # The Task note records the occurrence and its overrides and points
+          # at the compiled file; the owner's own notes already live here.
+          note_lines = [
+              "{} · AISL event {} · edit instructions saved before processing (announced by {} at {}).".format(
+                  marker, result("match.then.response").get("event_id"), input.get("source"), input.get("available_at")),
+              "Transcript: " + ("NONE — do not fetch, generate or use a transcript for this occurrence."
+                                if no_transcript else "default."),
+          ]
+          if override:
+              note_lines.append("Owner override: " + override)
+          note_lines += [
+              "Owner edit instructions on this Task: {} note(s), applied as written.".format(len(owner_notes)),
+              "Compiled instructions: Dropbox " + path,
+          ]
+          output = {"already_saved": already_saved, "no_transcript": no_transcript,
+                    "task_id": str(task.get("id")), "task_version": task.get("version"),
+                    "card_id": card["card_id"], "card_title": card["card_title"],
+                    "filename": filename, "folder": folder, "path": path,
+                    "document": document, "note": "\n".join(note_lines),
+                    "note_json": json.dumps("\n".join(note_lines))}
+      - id: save
+        type: condition
+        when:
+          steps.route.occurrence.prepare.then.instructions.output.result.already_saved:
+            equals: false
+        then:
+        - id: ensure-folder
+          type: dropbox_create_folder
+          connection_id: dropbox
+          path: '{steps.route.occurrence.prepare.then.instructions.output.result.folder}'
+          exist_ok: true
+        - id: save-dropbox
+          type: dropbox_upload
+          connection_id: dropbox
+          source: content
+          folder: '{steps.route.occurrence.prepare.then.instructions.output.result.folder}'
+          filename: '{steps.route.occurrence.prepare.then.instructions.output.result.filename}'
+          content: '{steps.route.occurrence.prepare.then.instructions.output.result.document}'
+          overwrite: true
+        - id: save-task
+          type: http_request
+          method: PUT
+          url: 'https://ops.dtcdev.click/api/tasks/{steps.route.occurrence.prepare.then.instructions.output.result.task_id}'
+          auth_type: bearer
+          auth_token: '{steps.route.occurrence.prepare.then.dataops-token.output.value}'
+          headers:
+            accept: application/json
+          # expectedVersion makes the append a compare-and-swap: a second run
+          # racing on the same Task gets 409 instead of a duplicate note.
+          body: '{"comment":{steps.route.occurrence.prepare.then.instructions.output.result.note_json},"expectedVersion":{steps.route.occurrence.prepare.then.instructions.output.result.task_version}}'
+          timeout_seconds: 15
+      - id: saved
+        type: code
+        code: |
+          import json
+
+          instructions = ((steps.get("route.occurrence.prepare.then.instructions") or {}).get("output") or {}).get("result") or {}
+          response = ((steps.get("match.then.response") or {}).get("output") or {}).get("result") or {}
+          uploaded = ((steps.get("route.occurrence.prepare.then.save.then.save-dropbox") or {}).get("output") or {}).get("uploaded")
+          record = {"state": "done", "no_transcript": instructions.get("no_transcript") is True,
+                    "event_id": response.get("event_id"), "task_id": instructions.get("task_id"),
+                    "dropbox_path": (uploaded or [None])[0] or instructions.get("path"),
+                    "recording_uuid": str(input.get("recording_uuid")), "meeting_id": str(input.get("meeting_id"))}
+          # The durable record: later triggers for this occurrence read it
+          # and stand down, and a no-transcript verdict sticks to them.
+          output = {"already_saved": instructions.get("already_saved") is True, **record,
+                    "record_json": json.dumps(record)}
+      - id: mark-done
+        type: storage_set
+        key: 'occurrence/{recording_uuid}'
+        value: '{steps.route.occurrence.prepare.then.saved.output.result.record_json}'
+    - id: release-lock
+      type: storage_delete
+      key: 'lock/{recording_uuid}'
+  default: []
+# The website uses the recording UUID and phase as its idempotency identity.
+# A lost HTTP response may cause a retry. The private instructions are already durable.
+- id: saved
+  type: storage_get
+  key: 'occurrence/{recording_uuid}'
+- id: delivery
+  type: code
+  code: |
+    import json
+
+    def result(step):
+        return ((steps.get(step) or {}).get("output") or {}).get("result") or {}
+
+    saved = ((steps.get("saved") or {}).get("output") or {}).get("value")
+    record = json.loads(saved) if saved else {}
+    plan = result("plan")
+    phase = plan["phase"]
+    instructions_ready = record.get("state") == "done"
+    if result("match.then.response").get("matched") is True and not instructions_ready:
+        raise ValueError("the occurrence matched but its private instructions were not saved")
+    if instructions_ready and (record.get("recording_uuid") != str(input.get("recording_uuid"))
+                               or record.get("meeting_id") != str(input.get("meeting_id"))):
+        raise ValueError("stored occurrence identity conflicts with the notification")
+    no_transcript = plan.get("no_transcript") is True or record.get("no_transcript") is True
+    withheld = instructions_ready and phase == "recording.transcript_completed" and no_transcript
+    fragment = dict(plan["identity"])
+    fragment.update(event=phase, available_at=str(input["available_at"]), no_transcript=no_transcript,
+                    event_id=record.get("event_id"), task_id=record.get("task_id"),
+                    edit_instructions_path=record.get("dropbox_path"))
+    output = {"send": instructions_ready and not withheld, "withheld": withheld,
+              "no_transcript": no_transcript, "payload": json.dumps(fragment),
+              "event_id": record.get("event_id"), "task_id": record.get("task_id"),
+              "dropbox_path": record.get("dropbox_path")}
+- id: submitted
+  type: storage_get
+  key: 'submitted/{recording_uuid}/{phase}'
+- id: deliver
+  type: condition
+  when:
+    steps.delivery.output.result.send:
+      equals: true
+    steps.submitted.output.found:
+      equals: false
+  then:
+  - id: intake
+    type: http_request
+    method: POST
+    url: https://aishippinglabs.com/api/recording-intake
+    auth_type: api_key
+    auth_key_name: Authorization
+    auth_key_value: '{steps.aisl-authorization.output.value}'
+    timeout_seconds: 15
+    body: '{steps.delivery.output.result.payload}'
+  - id: response
+    type: code
+    code: |
+      response = ((steps.get("deliver.then.intake") or {}).get("output") or {}).get("body")
+      delivery = ((steps.get("delivery") or {}).get("output") or {}).get("result") or {}
+      if (not isinstance(response, dict) or response.get("matched") is not True
+          or response.get("stage") != input.get("phase") or response.get("event_id") != delivery.get("event_id")
+          or response.get("no_transcript") is not delivery.get("no_transcript")):
+          raise ValueError("AISL intake did not confirm the expected occurrence, phase, and transcript policy")
+      output = {"submitted": True}
+  - id: mark-submitted
+    type: storage_set
+    key: 'submitted/{recording_uuid}/{phase}'
+    value: submitted
+- id: outcome
+  type: code
+  code: |
+    delivery = ((steps.get("delivery") or {}).get("output") or {}).get("result") or {}
+    submitted = ((steps.get("submitted") or {}).get("output") or {}).get("found") is True
+    if delivery["withheld"]:
+        outcome = "transcript_withheld"
+    elif not delivery["send"]:
+        outcome = "unmatched"
+    elif submitted:
+        outcome = "already_accepted"
+    elif input.get("phase") == "recording.transcript_completed":
+        outcome = "forwarded"
+    else:
+        outcome = "accepted"
+    output = {key: delivery[key] for key in ("no_transcript", "event_id", "task_id", "dropbox_path")}
+    output["outcome"] = outcome
+trigger:
+  connector: custom
+  event: occurrence.received
+retry:
+  attempts: 4
+  backoff_seconds: 110
