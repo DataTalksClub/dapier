@@ -387,8 +387,8 @@ def test_provider_errors_carry_status_only(env):
     env.fake.fail = ("youtube", 403)
     status, body = _prepare(env)
     assert status == 502
-    assert body == {"error": "provider_error", "message": "YouTube returned HTTP 403."}
-    assert env.audits[-1][1]["error"] == "YouTube HTTP 403"
+    assert body == {"error": "provider_error", "message": "YouTube liveBroadcasts.list returned HTTP 403."}
+    assert env.audits[-1][1]["error"] == "YouTube liveBroadcasts.list HTTP 403"
 
 
 def test_history_redacts_livestream_secret_names():
@@ -561,3 +561,39 @@ def test_delete_meeting_only_when_marked_and_waiting(env):
     assert set(env.fake.meetings) == {"55", "56", "57"}
     assert env.invoke("delete", event_ref=REF) == (
         200, {"deleted": {"broadcast": False, "stream": False}})
+
+
+def test_stream_discovery_lists_titles_only_then_reads_the_match():
+    ops = livestream_ops
+
+    calls = []
+    marker = ops.stream_title("dtc-event-x")
+
+    def fake_yt(method, path, token, query, payload=None):
+        calls.append((method, path, dict(query)))
+        if query.get("mine"):
+            return {"items": [{"id": "other", "snippet": {"title": "someone else"}},
+                              {"id": "ours", "snippet": {"title": marker}}]}
+        return {"items": [{"id": query["id"], "snippet": {"title": marker}, "cdn": {}}]}
+
+    original = ops._yt
+    ops._yt = fake_yt
+    try:
+        stream = ops.find_stream("t", "dtc-event-x")
+    finally:
+        ops._yt = original
+    assert stream["id"] == "ours"
+    listed = [query for _, _, query in calls if query.get("mine")]
+    assert listed and all(query["part"] == "id,snippet" for query in listed)
+    reads = [query for _, _, query in calls if not query.get("mine")]
+    assert reads == [{"part": ops.STREAM_PARTS, "id": "ours"}]
+
+
+def test_provider_failure_names_the_api_action_only():
+    ops = livestream_ops
+
+    assert ops._yt_action("POST", "liveStreams") == "liveStreams.insert"
+    assert ops._yt_action("POST", "liveBroadcasts/bind") == "liveBroadcasts.bind"
+    assert str(ops.ProviderFailure("YouTube", 500, "liveStreams.list")) == (
+        "YouTube liveStreams.list returned HTTP 500"
+    )

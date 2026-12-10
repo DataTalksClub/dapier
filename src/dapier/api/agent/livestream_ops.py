@@ -20,6 +20,7 @@ and HTTP status only — never a provider body.
 """
 
 import json
+import re
 from datetime import datetime, timezone
 from urllib.parse import quote, urlencode
 
@@ -45,15 +46,18 @@ transport = None
 
 
 class ProviderFailure(Exception):
-    """A provider call failed; carries only the provider and HTTP status."""
+    """A provider call failed; carries only the provider, the API action name
+    (for example ``liveStreams.insert``) and the HTTP status, never a body."""
 
-    def __init__(self, provider, status):
-        super().__init__(f"{provider} returned HTTP {status}" if status else f"{provider} unreachable")
+    def __init__(self, provider, status, action=None):
+        who = f"{provider} {action}" if action else provider
+        super().__init__(f"{who} returned HTTP {status}" if status else f"{who} unreachable")
         self.provider = provider
         self.status = status
+        self.action = action
 
 
-def _send(provider, method, url, token, payload=None):
+def _send(provider, method, url, token, payload=None, action=None):
     send = transport
     if send is None:
         from ...engine.actions import base
@@ -68,10 +72,10 @@ def _send(provider, method, url, token, payload=None):
     except Exception as exc:
         status = getattr(exc, "code", None)
         if not isinstance(status, int):
-            raise ProviderFailure(provider, None) from None
+            raise ProviderFailure(provider, None, action) from None
         raw = b""
     if status >= 300:
-        raise ProviderFailure(provider, status)
+        raise ProviderFailure(provider, status, action)
     try:
         data = json.loads((raw or b"").decode() or "{}")
     except (ValueError, UnicodeDecodeError):
@@ -79,12 +83,23 @@ def _send(provider, method, url, token, payload=None):
     return data if isinstance(data, dict) else {}
 
 
+_YT_VERBS = {"GET": "list", "POST": "insert", "PUT": "update", "DELETE": "delete"}
+
+
+def _yt_action(method, path):
+    """``liveStreams.insert``, ``liveBroadcasts.bind``: the API method name only."""
+    resource, _, verb = path.partition("/")
+    return f"{resource}.{verb or _YT_VERBS.get(method, method.lower())}"
+
+
 def _yt(method, path, token, query, payload=None):
-    return _send("YouTube", method, f"{YOUTUBE_API_URL}/{path}?{urlencode(query)}", token, payload)
+    return _send("YouTube", method, f"{YOUTUBE_API_URL}/{path}?{urlencode(query)}", token, payload,
+                 _yt_action(method, path))
 
 
 def _zoom(method, path, token, payload=None):
-    return _send("Zoom", method, f"{ZOOM_API_URL}{path}", token, payload)
+    action = f"{method} " + re.sub(r"/\d+", "/{id}", path.split("?")[0])
+    return _send("Zoom", method, f"{ZOOM_API_URL}{path}", token, payload, action)
 
 
 # --- markers -------------------------------------------------------------
@@ -190,8 +205,11 @@ def find_stream(token, event_ref, stream_id=None, bound_stream_id=None):
         stream = get_stream(token, candidate)
         if stream and has_stream_marker(stream, event_ref):
             return stream
-    return _oldest([item for item in _list_mine(token, "liveStreams", STREAM_PARTS)
-                    if has_stream_marker(item, event_ref)])
+    # Discover by title only (id,snippet): no other stream's ingestion details
+    # are ever fetched; then read the one matched stream in full.
+    match = _oldest([item for item in _list_mine(token, "liveStreams", "id,snippet")
+                     if has_stream_marker(item, event_ref)])
+    return get_stream(token, match.get("id")) if match else None
 
 
 def _ingest(stream):

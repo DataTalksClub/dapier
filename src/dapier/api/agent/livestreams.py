@@ -231,11 +231,13 @@ def route(event, operation):
         _audit(used, operation, subject, agent, "error", "not_found")
         return _error(404, "not_found", f"The YouTube {exc} was not found.")
     except ops.ProviderFailure as exc:
-        detail = f"{exc.provider} HTTP {exc.status}" if exc.status else f"{exc.provider} unavailable"
+        # The API action name (e.g. "YouTube liveStreams.insert") and status only.
+        who = f"{exc.provider} {exc.action}" if getattr(exc, "action", None) else exc.provider
+        detail = f"{who} HTTP {exc.status}" if exc.status else f"{who} unavailable"
         _audit(used, operation, subject, agent, "error", detail)
         return _error(502, "provider_error",
-                      f"{exc.provider} returned HTTP {exc.status}." if exc.status
-                      else f"{exc.provider} is unavailable.")
+                      f"{who} returned HTTP {exc.status}." if exc.status
+                      else f"{who} is unavailable.")
     except (tokens.TokenError, records.BindingError) as exc:
         _audit(used, operation, subject, agent, "error", type(exc).__name__)
         return _error(502, "provider_error", "A provider token is unavailable.")
