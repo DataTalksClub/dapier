@@ -41,13 +41,15 @@ def register(sub):
                           help="Zoom only: connection kind (default api; a webhook "
                                "is created with `connections import --token-file`)")
     create_p.add_argument("--root-path", default=None, help="Dropbox only: listing root")
-    edit_p = conn_sub.add_parser("edit", help="Edit connection scopes, Dropbox path, or DataOps URL")
+    edit_p = conn_sub.add_parser("edit", help="Operator: edit connection metadata or a Slack signing secret")
     edit_p.add_argument("connection", nargs="+", metavar="CONNECTION", help=REF_HELP)
     edit_p.add_argument("--scopes", nargs="+", default=None, metavar="SCOPE")
     root_group = edit_p.add_mutually_exclusive_group()
     root_group.add_argument("--root-path", default=None, help="Dropbox only: listing root")
     root_group.add_argument("--clear-root-path", action="store_true", help="Dropbox only: list from the Dropbox root")
     edit_p.add_argument("--url", default=None, help="DataOps only: API origin, e.g. https://ops.dtcdev.click")
+    edit_p.add_argument("--signing-secret-file", default=None,
+                        help="Slack only: set or rotate the signing secret from a file or - for stdin")
     import_p = conn_sub.add_parser("import", help="One-time operator import of an existing credential")
     import_p.add_argument("connection_id")
     import_p.add_argument("--provider", required=True)
@@ -131,6 +133,7 @@ def run(args, api_url, debug, child=None):
         return commands.connections_edit(
             api_url, connection_id,
             scopes=args.scopes, root_path=root_path, url=args.url, debug=debug,
+            signing_secret_path=args.signing_secret_file,
         )
     if args.command == "revoke":
         return commands.connections_revoke(api_url, connection_id, debug)

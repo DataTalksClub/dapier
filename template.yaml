@@ -428,6 +428,12 @@ Resources:
               - Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:Scan]
                 Resource: !GetAtt CredentialsTable.Arn
+              - Effect: Allow
+                Action: [dynamodb:UpdateItem]
+                Resource: !GetAtt CredentialsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['oauth#*']
         - PolicyName: dapier-api-send-email
           PolicyDocument:
             Version: '2012-10-17'

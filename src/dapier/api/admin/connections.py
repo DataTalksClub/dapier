@@ -103,6 +103,12 @@ def save_connection(event):
     previous = connection_model.get_connection(connections_table, fields["connection_id"])
     operator = session._session_subject(event)
 
+    if fields["provider"] == "slack" and "signing_secret" in body and not str(body.get("token") or "").strip():
+        return http._json_response(*importing.save_slack_signing_secret(
+            previous, body["signing_secret"], operator_subject=operator,
+            audit_event=session._audit_event,
+        ))
+
     try:
         zoom_kind = zoom.resolve_kind(fields, body.get("kind"), previous)
     except zoom.KindConflict as exc:

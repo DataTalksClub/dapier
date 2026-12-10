@@ -2,16 +2,23 @@
 
 import hashlib
 import hmac
+import io
 import json
 import time
 
+import boto3
+import pytest
+from moto import mock_aws
+
+from src.dapier.connections import credentials
 from src.dapier.connections import importing
 from src.dapier.connections import records as connections
 from src.dapier.triggers.intake import slack_events
 from src.dapier.api.admin import routes as admin_routes
+from src.dapier.api import agent as agent_api
 from src.dapier.api import router as ingress
 from src.dapier.connectors import trigger_discovery
-from dapier_cli import commands
+from dapier_cli import commands, main
 
 
 class Table:
@@ -207,6 +214,75 @@ def test_console_and_agent_apis_share_signing_secret(monkeypatch):
     assert stored["oauth#slack-2"]["signing_secret"] == "fagent-side-signing-secret"
 
 
+@mock_aws
+def test_operator_signing_secret_edit_changes_only_the_credential_field(monkeypatch):
+    tables = boto3.resource("dynamodb", region_name="eu-west-1")
+    for name, key in (("connections", "connection_id"), ("credentials", "credential_id"),
+                      ("grants", "connection_id")):
+        monkeypatch.setenv(f"{name.upper()}_TABLE", name)
+        tables.create_table(TableName=name, BillingMode="PAY_PER_REQUEST",
+                            KeySchema=[{"AttributeName": key, "KeyType": "HASH"}],
+                            AttributeDefinitions=[{"AttributeName": key, "AttributeType": "S"}])
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-1")
+    monkeypatch.setenv("AUTH_CLI_CLIENT_ID", "cli-client")
+    monkeypatch.setenv("OPERATOR_EMAILS", "op@example.test")
+    claims = {"sub": "actor", "email": "member@example.test"}
+    monkeypatch.setattr(agent_api, "verify_id_token", lambda *a, **k: claims.copy())
+    monkeypatch.setattr(admin_routes.session, "_session_subject", lambda _: "operator")
+    audit = []
+    monkeypatch.setattr(importing.audit, "emit", lambda *args, **kwargs: audit.append((args, kwargs)))
+
+    records = tables.Table("connections")
+    sample = Table()
+    slack = setup_connection(sample, scopes=["users:read"], granted_scopes=["chat:write"])
+    records.put_item(Item=slack)
+    records.put_item(Item=setup_connection(sample, "other", provider="telegram"))
+    grant = {"connection_id": "slack-conn", "grantee": "actor#agent"}
+    tables.Table("grants").put_item(Item=grant)
+
+    initial_secret = "fake-initial-signing-secret"
+    rotated_secret = "fake-rotated-signing-secret"
+
+    def edit(connection_id="slack-conn", *, body=None, headers=None):
+        return agent_api.route({
+            "headers": {"authorization": "Bearer test-identity"} if headers is None else headers,
+            "body": json.dumps({"signing_secret": initial_secret} if body is None else body),
+        }, "PUT", f"/api/agent/connections/{connection_id}")
+
+    assert edit(headers={})["statusCode"] == 401
+    assert edit()["statusCode"] == 403
+    claims["email"] = "op@example.test"
+    assert edit("absent")["statusCode"] == 404
+    assert edit("other")["statusCode"] == 400
+    assert edit()["statusCode"] == 400
+    assert not credentials.get_credential_record(slack["credential_id"])
+    credentials.put_credential(slack["credential_id"], {"access_token": "fake-oauth"}, provider="slack")
+    assert edit()["statusCode"] == 400
+    assert credentials.get_credential(slack["credential_id"]) == {"access_token": "fake-oauth"}
+
+    token = "xoxb-fake-existing-token"
+    value = {"token": token, "extra": "retained"}
+    credentials.put_credential(slack["credential_id"], value, provider="slack")
+    assert edit(body={"signing_secret": "short"})["statusCode"] == 400
+    assert edit(body={"signing_secret": initial_secret, "scopes": ["changed"]})["statusCode"] == 400
+    assert credentials.get_credential(slack["credential_id"]) == value
+
+    response = edit()
+    assert response["statusCode"] == 200
+    assert credentials.get_credential(slack["credential_id"]) == {**value, "signing_secret": initial_secret}
+    console = admin_routes.save_connection({"body": json.dumps({
+        "connection_id": "slack-conn", "provider": "slack", "signing_secret": rotated_secret,
+    })})
+    assert console["statusCode"] == 200
+    credential = credentials.get_credential_record(slack["credential_id"])
+    assert credential["value"] == {**value, "signing_secret": rotated_secret}
+    assert credential["version"] == 4
+    assert connections.get_connection(records, "slack-conn") == slack
+    assert tables.Table("grants").scan()["Items"] == [grant]
+    for secret in (token, initial_secret, rotated_secret):
+        assert secret not in repr((response, console, audit))
+
+
 def test_agent_reimport_without_a_new_token_still_requires_one(monkeypatch):
     """The import path has no stored-token fallback: re-importing a token
     provider without pasting a token fails closed, whatever is stored."""
@@ -298,6 +374,25 @@ def test_cli_slack_import_passes_signing_secret_and_prints_hook_url(monkeypatch,
     assert calls[0][0][1:3] == ("POST", "/api/agent/connections/import")
     assert calls[0][0][3]["signing_secret"] == "faslack-signing-secret-000"
     assert "/hooks/slack/slack-conn" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("from_stdin", [False, True])
+def test_cli_slack_edit_sends_only_signing_secret(monkeypatch, tmp_path, capsys, from_stdin):
+    secret = "fake-slack-signing-secret"
+    secret_file = tmp_path / "signing-secret"
+    secret_file.write_text(secret + "\n")
+    monkeypatch.setattr("sys.stdin", io.StringIO(secret + "\n"))
+    calls = []
+    monkeypatch.setattr(commands.api, "call", lambda *args, **kwargs: (
+        calls.append((args, kwargs)) or {"connection_id": "slack-conn"}))
+    args = ["--debug", "connections", "edit", "slack-conn", "--signing-secret-file",
+            "-" if from_stdin else str(secret_file)]
+    assert main.main(args) == 0
+    assert calls[-1][0][1:] == ("PUT", "/api/agent/connections/slack-conn", {"signing_secret": secret})
+    assert calls[-1][1] == {"debug": True}
+    assert secret not in capsys.readouterr().out
+    assert main.main([*args, "--scopes", "users:read"]) == 2
+    assert len(calls) == 3  # resolver calls and one write
 
 
 def test_slack_trigger_sample_is_delivery_shaped(monkeypatch):

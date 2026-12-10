@@ -311,7 +311,7 @@ def connections_create(api_url, connection_id, provider, scopes, *,
 
 
 def connections_edit(api_url, connection_id, *, scopes=None,
-                     root_path=None, url=None, debug=False):
+                     root_path=None, url=None, signing_secret_path=None, debug=False):
     body = {}
     if scopes is not None:
         body["scopes"] = list(scopes)
@@ -319,8 +319,25 @@ def connections_edit(api_url, connection_id, *, scopes=None,
         body["root_path"] = root_path
     if url is not None:
         body["url"] = url
+    if signing_secret_path is not None:
+        if body:
+            print("Use --signing-secret-file separately from metadata options.")
+            return 2
+        try:
+            if signing_secret_path == "-":
+                signing_secret = sys.stdin.read().strip()
+            else:
+                with open(signing_secret_path, encoding="utf-8") as handle:
+                    signing_secret = handle.read().strip()
+        except (OSError, UnicodeError):
+            print("Cannot read the signing-secret input.")
+            return 2
+        if not signing_secret:
+            print("The signing-secret input is empty.")
+            return 2
+        body["signing_secret"] = signing_secret
     if not body:
-        print("Provide --scopes, --root-path, --clear-root-path, or --url.")
+        print("Provide --scopes, --root-path, --clear-root-path, --url, or --signing-secret-file.")
         return 2
     api.call(api_url, "PUT", f"/api/agent/connections/{connection_id}", body, debug=debug)
     print(f"Updated {connection_id}.")

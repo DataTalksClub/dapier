@@ -60,10 +60,33 @@ def token_secret_value(provider, token, body, credential_id):
             stored = {}
         supplied = str(stored.get("signing_secret") or "")
     if supplied:
-        if not 16 <= len(supplied) <= 256:
-            raise ValueError("The Slack signing secret must be 16-256 characters")
-        value["signing_secret"] = supplied
+        value["signing_secret"] = _validate_slack_signing_secret(supplied)
     return value
+
+
+def _validate_slack_signing_secret(value):
+    if not isinstance(value, str) or not 16 <= len(value.strip()) <= 256:
+        raise ValueError("The Slack signing secret must be 16-256 characters")
+    return value.strip()
+
+
+def save_slack_signing_secret(connection, signing_secret, *, operator_subject, audit_event):
+    """Update the signing secret from either operator surface."""
+    if not connection:
+        return 404, {"error": "Connection not found"}
+    if connection.get("provider") != "slack":
+        return 400, {"error": "Signing secrets can only be edited on Slack connections"}
+    try:
+        signing_secret = _validate_slack_signing_secret(signing_secret)
+    except ValueError as exc:
+        return 400, {"error": str(exc)}
+
+    credential_id = connection.get("credential_id")
+    if not credential_id or not credentials.update_slack_signing_secret(credential_id, signing_secret):
+        return 400, {"error": "This Slack connection needs a stored token before setting its signing secret"}
+    connection_id = connection["connection_id"]
+    audit_event(connection_id, audit.CONNECT, operator_subject or "unknown", outcome="ok")
+    return 200, {"connection_id": connection_id, "provider": "slack"}
 
 
 def save_token_connection(body, *, operator_subject, connections_table, audit_event,
