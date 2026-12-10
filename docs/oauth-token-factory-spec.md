@@ -54,8 +54,12 @@ modules inside Dapier are welcome so no single admin module grows indefinitely.
    cookie or stores a DTC password. The API verifies the subject and expiry on
    every call.
 3. Store connection grants keyed by stable DTC subject and agent identity, with
-   explicit connection ID and allowed operation (`use`, `connect`, `admin`).
-   Deny by default. A caller cannot name an arbitrary agent to gain its grants.
+   explicit connection ID and allowed operation (`use`, `connect`, `admin`, or
+   a typed broker operation: `zoom_meetings` for
+   `/api/agent/connections/<id>/zoom-meetings/*`, `livestream` for
+   `/api/agent/livestreams/*`, which needs the grant on both the YouTube and
+   the Zoom connection it names and never returns stream keys, ingestion
+   addresses or Zoom host links). Deny by default. A caller cannot name an arbitrary agent to gain its grants.
 4. For a local agent running under the operator's CLI session, allow a
    short-lived, connection-scoped delegation. A headless agent must use a
    separately enrolled machine identity and its own grants; never ship the

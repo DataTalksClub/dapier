@@ -1,0 +1,372 @@
+"""The typed event-livestream broker (/api/agent/livestreams/*): grant and
+scope gates, reconcile-before-create, reschedule, Zoom start gating,
+marker-safe delete, and no stream secret in any response or audit record."""
+
+import json
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+
+from dapier_cli import commands, main
+from src.dapier.api import agent as agent_api
+from src.dapier.api.agent import livestream_ops
+from src.dapier.auth import authz
+from src.dapier.engine import history
+from tests.test_agent_api import CONNECTION, _issue_token, configure, event
+
+AGENT = "dtc-website-livestream"
+INGEST = "rtmp://a.rtmp.youtube.com/live2"
+STREAM_KEY = "abcd-efgh-ijkl-mnop-qrst"
+START_URL = "https://zoom.us/s/999?zak=host-secret"
+PASSCODE = "pass-secret-123"
+SECRETS = (INGEST, STREAM_KEY, START_URL, PASSCODE, "yt-access-private", "zoom-access-private")
+YOUTUBE_SCOPE = "https://www.googleapis.com/auth/youtube"
+ZOOM_SCOPES = ["meeting:read:meeting", "meeting:update:livestream",
+               "meeting:update:livestream_status"]
+REF = "dtc-event-1234"
+
+
+class FakeProviders:
+    """In-memory YouTube Live + Zoom, recording every call."""
+
+    def __init__(self):
+        self.broadcasts = {}
+        self.streams = {}
+        self.calls = []
+        self.meeting_status = "waiting"
+        self.zoom_livestream = None
+        self.fail = None
+        self.counter = 0
+
+    def _id(self, prefix):
+        self.counter += 1
+        return f"{prefix}{self.counter}"
+
+    def add_broadcast(self, broadcast_id, description, life="created", bound=None, published="2026-01-01"):
+        self.broadcasts[broadcast_id] = {
+            "id": broadcast_id,
+            "snippet": {"title": "Old", "description": description,
+                        "scheduledStartTime": "2026-12-20T17:00:00Z", "publishedAt": published},
+            "status": {"lifeCycleStatus": life, "privacyStatus": "public"},
+            "contentDetails": {"boundStreamId": bound} if bound else {},
+        }
+
+    def add_stream(self, stream_id, title, published="2026-01-01"):
+        self.streams[stream_id] = {
+            "id": stream_id, "snippet": {"title": title, "publishedAt": published},
+            "cdn": {"ingestionType": "rtmp",
+                    "ingestionInfo": {"ingestionAddress": INGEST, "streamName": STREAM_KEY}},
+            "status": {"streamStatus": "active", "healthStatus": {"status": "good"}},
+        }
+
+    def __call__(self, method, url, *, headers, body, timeout):
+        payload = json.loads(body) if body else None
+        self.calls.append((method, url, payload))
+        if self.fail and self.fail[0] in url:
+            return self.fail[1], json.dumps({"error": {"message": f"echo {STREAM_KEY}"}}).encode()
+        parsed = urlparse(url)
+        query = {key: values[0] for key, values in parse_qs(parsed.query).items()}
+        path = parsed.path
+        if parsed.netloc == "api.zoom.us":
+            assert headers["authorization"] == "Bearer zoom-access-private"
+            if method == "GET":
+                return 200, json.dumps({"id": 999, "status": self.meeting_status,
+                                        "start_url": START_URL, "password": PASSCODE}).encode()
+            if path.endswith("/livestream"):
+                self.zoom_livestream = payload
+            return 204, b""
+        assert headers["authorization"] == "Bearer yt-access-private"
+        store = self.broadcasts if "liveBroadcasts" in path else self.streams
+        if path.endswith("/bind"):
+            broadcast = self.broadcasts[query["id"]]
+            broadcast["contentDetails"] = {"boundStreamId": query["streamId"]}
+            return 200, json.dumps(broadcast).encode()
+        if method == "GET":
+            if "id" in query:
+                items = [store[query["id"]]] if query["id"] in store else []
+            else:
+                assert query["mine"] == "true"
+                items = list(store.values())
+            return 200, json.dumps({"items": items}).encode()
+        if method == "POST":
+            item = dict(payload, id=self._id("b" if store is self.broadcasts else "s"))
+            if store is self.broadcasts:
+                item["status"] = dict(item["status"], lifeCycleStatus="created")
+            else:
+                item["cdn"] = dict(item["cdn"], ingestionInfo={
+                    "ingestionAddress": INGEST, "streamName": STREAM_KEY})
+                item["status"] = {"streamStatus": "active", "healthStatus": {"status": "good"}}
+            store[item["id"]] = item
+            return 200, json.dumps(item).encode()
+        if method == "PUT":
+            broadcast = store[payload["id"]]
+            broadcast["snippet"].update(payload["snippet"])
+            broadcast["status"].update(payload["status"])
+            return 200, json.dumps(broadcast).encode()
+        if method == "DELETE":
+            if store.pop(query["id"], None) is None:
+                return 404, b"{}"
+            return 204, b""
+        raise AssertionError(url)
+
+
+@pytest.fixture
+def env(monkeypatch):
+    youtube = {**CONNECTION, "connection_id": "youtube-dtc-livestream",
+               "granted_scopes": [YOUTUBE_SCOPE]}
+    zoom = {**CONNECTION, "connection_id": "zoom-api", "provider": "zoom", "kind": "api",
+            "scopes": ZOOM_SCOPES, "granted_scopes": ZOOM_SCOPES + ["user:read:user"]}
+    grants = {}
+    for connection_id in ("youtube-dtc-livestream", "zoom-api"):
+        grantee = f"token:dtc-web#{AGENT}"
+        grants[(connection_id, grantee)] = {
+            "connection_id": connection_id, "grantee": grantee, "subject": "token:dtc-web",
+            "agent": AGENT, "operations": ["livestream"]}
+    tables = configure(monkeypatch, connections={"youtube-dtc-livestream": youtube, "zoom-api": zoom},
+                       grants=grants)
+    secret = _issue_token(tables, token_id="dtc-web", agent=AGENT)
+    monkeypatch.setattr(agent_api.tokens, "get_access_token", lambda connection, **kw: (
+        "zoom-access-private" if connection["provider"] == "zoom" else "yt-access-private", {}))
+    fake = FakeProviders()
+    monkeypatch.setattr(livestream_ops, "transport", fake)
+    audits = []
+    monkeypatch.setattr(agent_api.audit, "emit",
+                        lambda *args, **kwargs: audits.append((args, kwargs)))
+
+    def invoke(op, **fields):
+        body = {"agent": AGENT, "youtube_connection_id": "youtube-dtc-livestream",
+                "zoom_connection_id": "zoom-api", **fields}
+        response = agent_api.route(event(body, token=secret), "POST", f"/api/agent/livestreams/{op}")
+        text = json.dumps(response)
+        audit_text = json.dumps(audits, default=str)
+        for value in SECRETS:
+            assert value not in text and value not in audit_text
+        return response["statusCode"], json.loads(response["body"])
+
+    env = type("Env", (), {})()
+    env.invoke, env.fake, env.youtube, env.zoom, env.grants, env.audits = (
+        invoke, fake, youtube, zoom, grants, audits)
+    yield env
+    for value in SECRETS:
+        assert value not in json.dumps(audits, default=str)
+
+
+def _prepare(env, **overrides):
+    fields = {"event_ref": REF, "title": "Event title", "description": "About the event",
+              "scheduled_start": "2026-12-20T18:00:00+01:00", "privacy": "public",
+              "zoom_meeting_id": "999", **overrides}
+    return env.invoke("prepare", **fields)
+
+
+def test_livestream_is_a_grantable_operation():
+    assert "livestream" in authz.OPERATIONS
+    assert authz.validate_operations(["livestream"]) == ["livestream"]
+
+
+def test_status_reports_readiness_and_missing_scopes(env):
+    assert env.invoke("status") == (200, {
+        "ready": True,
+        "youtube": {"connected": True, "missing_scopes": []},
+        "zoom": {"connected": True, "missing_scopes": []},
+    })
+    env.youtube["granted_scopes"] = ["https://www.googleapis.com/auth/youtube.readonly"]
+    env.zoom["granted_scopes"] = ["meeting:read:meeting"]
+    env.zoom["status"] = "ready"
+    status, body = env.invoke("status")
+    assert status == 200 and body["ready"] is False
+    assert body["youtube"]["missing_scopes"] == [YOUTUBE_SCOPE]
+    assert body["zoom"] == {"connected": False, "missing_scopes": ZOOM_SCOPES[1:]}
+    assert env.fake.calls == []
+
+
+def test_force_ssl_scope_satisfies_youtube(env):
+    env.youtube["granted_scopes"] = ["https://www.googleapis.com/auth/youtube.force-ssl"]
+    assert env.invoke("status")[1]["youtube"]["missing_scopes"] == []
+
+
+def test_missing_scopes_refuse_every_op_before_provider_calls(env):
+    env.youtube["granted_scopes"] = []
+    env.zoom["granted_scopes"] = ["meeting:read:meeting"]
+    for op, fields in (("prepare", {}), ("start", {}), ("check", {}), ("delete", {})):
+        status, body = env.invoke(op, **fields)
+        assert status == 409
+        assert body["error"] == "missing_scopes"
+        assert body["missing"] == {"youtube": [YOUTUBE_SCOPE], "zoom": ZOOM_SCOPES[1:]}
+    assert env.fake.calls == []
+
+
+def test_grant_required_on_both_connections(env):
+    del env.grants[("zoom-api", f"token:dtc-web#{AGENT}")]
+    status, body = env.invoke("status")
+    assert status == 403 and body["error"] == "forbidden"
+    assert env.invoke("status", agent="another-agent")[0] == 403
+
+
+def test_prepare_creates_binds_and_configures_zoom(env):
+    status, body = _prepare(env)
+    assert status == 200, body
+    assert body == {
+        "broadcast_id": "b1", "stream_id": "s2",
+        "watch_url": "https://www.youtube.com/watch?v=b1",
+        "studio_url": "https://studio.youtube.com/video/b1/livestreaming",
+        "life_cycle_status": "created", "privacy": "public",
+        "scheduled_start": "2026-12-20T17:00:00Z", "zoom_meeting_id": "999",
+        "zoom_livestream_configured": True,
+    }
+    inserted = next(call for call in env.fake.calls
+                    if call[0] == "POST" and "/liveBroadcasts?" in call[1])
+    assert inserted[2] == {
+        "snippet": {"title": "Event title",
+                    "description": f"About the event\n\ndtc-event-ref: {REF}",
+                    "scheduledStartTime": "2026-12-20T17:00:00Z"},
+        "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False},
+        "contentDetails": {"enableAutoStart": True, "enableAutoStop": True, "enableDvr": True},
+    }
+    stream = next(call for call in env.fake.calls if call[0] == "POST" and "/liveStreams?" in call[1])
+    assert stream[2] == {"snippet": {"title": f"dtc-event-ref {REF}"},
+                         "cdn": {"ingestionType": "rtmp", "resolution": "variable",
+                                 "frameRate": "variable"}}
+    assert any("/liveBroadcasts/bind?" in call[1] and "streamId=s2" in call[1]
+               for call in env.fake.calls)
+    assert env.fake.zoom_livestream == {"stream_url": INGEST, "stream_key": STREAM_KEY,
+                                        "page_url": "https://www.youtube.com/watch?v=b1"}
+    assert env.audits[-1][0][1] == "livestream.prepare"
+    assert env.audits[-1][1]["outcome"] == "ok"
+
+
+def test_prepare_reconciles_instead_of_duplicating(env):
+    first = _prepare(env)[1]
+    inserts = sum(call[0] == "POST" and "bind" not in call[1] for call in env.fake.calls)
+    second = _prepare(env)[1]
+    again = sum(call[0] == "POST" and "bind" not in call[1] for call in env.fake.calls)
+    assert second["broadcast_id"] == first["broadcast_id"]
+    assert second["stream_id"] == first["stream_id"]
+    assert again == inserts == 2
+    assert not any(call[0] == "PUT" for call in env.fake.calls)
+
+
+def test_prepare_reconcile_is_collision_safe(env):
+    # A near-miss marker (another event's ref with our ref as prefix) and a
+    # completed broadcast with our marker are never reused.
+    env.fake.add_broadcast("other", f"x\ndtc-event-ref: {REF}-2")
+    env.fake.add_broadcast("done", f"dtc-event-ref: {REF}", life="complete")
+    env.fake.add_stream("foreign", f"dtc-event-ref {REF}-2")
+    env.fake.add_broadcast("mine-new", f"intro\ndtc-event-ref: {REF}", published="2026-02-01")
+    env.fake.add_broadcast("mine-old", f"intro\ndtc-event-ref: {REF}", published="2026-01-01")
+    env.fake.add_stream("mystream", f"dtc-event-ref {REF}")
+    # A given id that is not ours is ignored too.
+    status, body = _prepare(env, broadcast_id="other", stream_id="foreign")
+    assert status == 200
+    assert (body["broadcast_id"], body["stream_id"]) == ("mine-old", "mystream")
+    assert not any(call[0] == "POST" and "bind" not in call[1] for call in env.fake.calls)
+    assert env.fake.broadcasts["other"]["snippet"]["title"] == "Old"
+
+
+def test_prepare_reschedule_updates_broadcast(env):
+    body = _prepare(env)[1]
+    status, moved = _prepare(env, scheduled_start="2026-12-21T10:00:00Z", title="New title",
+                             privacy="unlisted", broadcast_id=body["broadcast_id"],
+                             stream_id=body["stream_id"])
+    assert status == 200
+    put = [call for call in env.fake.calls if call[0] == "PUT"]
+    assert len(put) == 1
+    assert put[0][1].endswith("part=id%2Csnippet%2Cstatus")
+    assert put[0][2] == {"id": "b1", "snippet": {
+        "title": "New title", "description": f"About the event\n\ndtc-event-ref: {REF}",
+        "scheduledStartTime": "2026-12-21T10:00:00Z"}, "status": {"privacyStatus": "unlisted"}}
+    assert moved["scheduled_start"] == "2026-12-21T10:00:00Z"
+    assert moved["privacy"] == "unlisted"
+
+
+def test_prepare_validates_input(env):
+    assert _prepare(env, event_ref="Bad Ref")[0] == 400
+    assert _prepare(env, scheduled_start="2026-12-20T18:00:00")[0] == 400
+    assert _prepare(env, privacy="friends")[0] == 400
+    assert _prepare(env, title="x" * 101)[0] == 400
+    assert _prepare(env, zoom_meeting_id="12ab")[0] == 400
+    assert env.fake.calls == []
+
+
+def test_start_requires_started_meeting(env):
+    body = _prepare(env)[1]
+    ids = {"zoom_meeting_id": "999", "broadcast_id": body["broadcast_id"],
+           "stream_id": body["stream_id"]}
+    env.fake.calls.clear()
+    status, refused = env.invoke("start", **ids)
+    assert status == 409 and refused["error"] == "meeting_not_started"
+    assert not any("/livestream" in call[1] for call in env.fake.calls)
+    env.fake.meeting_status = "started"
+    assert env.invoke("start", **ids) == (200, {"started": True, "meeting_status": "started"})
+    patches = [call for call in env.fake.calls if call[0] == "PATCH"]
+    assert patches[-2][1] == "https://api.zoom.us/v2/meetings/999/livestream"
+    assert patches[-1] == ("PATCH", "https://api.zoom.us/v2/meetings/999/livestream/status",
+                           {"action": "start", "settings": {"active_speaker_name": False}})
+
+
+def test_check_reports_lifecycle_and_stream_health(env):
+    body = _prepare(env)[1]
+    env.fake.broadcasts["b1"]["status"]["lifeCycleStatus"] = "live"
+    env.fake.broadcasts["b1"]["snippet"]["actualStartTime"] = "2026-12-20T17:01:00Z"
+    assert env.invoke("check", broadcast_id=body["broadcast_id"]) == (200, {
+        "life_cycle_status": "live", "stream_status": "active", "health_status": "good",
+        "actual_start_time": "2026-12-20T17:01:00Z",
+        "watch_url": "https://www.youtube.com/watch?v=b1", "privacy": "public"})
+    status, missing = env.invoke("check", broadcast_id="nope")
+    assert status == 404 and missing["error"] == "not_found"
+
+
+def test_delete_only_marked_resources_and_refuses_live(env):
+    env.fake.add_broadcast("foreign", "someone else's show")
+    env.fake.add_stream("foreign-s", "my stream")
+    status, body = env.invoke("delete", event_ref=REF, broadcast_id="foreign", stream_id="foreign-s")
+    assert status == 200 and body == {"deleted": {"broadcast": False, "stream": False}}
+    assert "foreign" in env.fake.broadcasts and "foreign-s" in env.fake.streams
+
+    _prepare(env)
+    env.fake.broadcasts["b1"]["status"]["lifeCycleStatus"] = "live"
+    status, body = env.invoke("delete", event_ref=REF)
+    assert status == 409 and body["error"] == "broadcast_live"
+    assert "b1" in env.fake.broadcasts
+
+    env.fake.broadcasts["b1"]["status"]["lifeCycleStatus"] = "ready"
+    assert env.invoke("delete", event_ref=REF) == (200, {"deleted": {"broadcast": True, "stream": True}})
+    assert set(env.fake.broadcasts) == {"foreign"} and set(env.fake.streams) == {"foreign-s"}
+
+
+def test_provider_errors_carry_status_only(env):
+    env.fake.fail = ("youtube", 403)
+    status, body = _prepare(env)
+    assert status == 502
+    assert body == {"error": "provider_error", "message": "YouTube returned HTTP 403."}
+    assert env.audits[-1][1]["error"] == "YouTube HTTP 403"
+
+
+def test_history_redacts_livestream_secret_names():
+    redacted = history.redact({"stream_key": STREAM_KEY, "streamName": STREAM_KEY,
+                               "ingestionAddress": INGEST, "stream_url": INGEST,
+                               "start_url": START_URL, "passcode": PASSCODE, "title": "ok"}, [])
+    assert redacted["title"] == "ok"
+    for value in SECRETS:
+        assert value not in json.dumps(redacted)
+
+
+def test_cli_livestreams_posts_the_typed_body(monkeypatch):
+    calls = []
+    monkeypatch.setattr(commands.livestreams.api, "call",
+                        lambda api_url, method, path, body=None, **kw: calls.append(
+                            (method, path, body)) or {"ready": True})
+    code = main.main(["--api-url", "https://dapier.example.test", "livestreams", "prepare",
+                      "--agent", AGENT, "--youtube-connection", "youtube-dtc-livestream",
+                      "--zoom-connection", "zoom-api", "--event-ref", REF, "--title", "T",
+                      "--scheduled-start", "2026-12-20T17:00:00Z", "--zoom-meeting-id", "999"])
+    assert code == 0
+    assert calls == [("POST", "/api/agent/livestreams/prepare", {
+        "agent": AGENT, "youtube_connection_id": "youtube-dtc-livestream",
+        "zoom_connection_id": "zoom-api", "event_ref": REF, "zoom_meeting_id": "999",
+        "title": "T", "description": "", "scheduled_start": "2026-12-20T17:00:00Z",
+        "privacy": "public"})]
+    calls.clear()
+    assert main.main(["livestreams", "status", "--agent", AGENT, "--youtube-connection", "y",
+                      "--zoom-connection", "z"]) == 0
+    assert calls == [("POST", "/api/agent/livestreams/status",
+                      {"agent": AGENT, "youtube_connection_id": "y", "zoom_connection_id": "z"})]

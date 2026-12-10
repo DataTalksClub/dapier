@@ -1,0 +1,192 @@
+"""``POST /api/agent/livestreams/<op>``: the typed event-livestream broker.
+
+One request names a YouTube connection and a Zoom connection; the caller's
+agent needs the ``livestream`` grant on both. Required scopes are checked
+from each stored connection's ``granted_scopes`` before any provider call.
+Responses, audit records and errors never carry the stream key, the
+ingestion address, or Zoom host links/passcodes; provider failures surface
+as ``provider_error`` with the provider HTTP status only. Like the Zoom
+meetings broker, nothing here writes a workflow run record.
+"""
+
+import json
+import re
+
+from ...auth import authz
+from ...connections import records, tokens
+from . import common
+from . import livestream_ops as ops
+
+OPERATIONS = ("status", "prepare", "start", "check", "delete")
+YOUTUBE_SCOPES = ("https://www.googleapis.com/auth/youtube",
+                  "https://www.googleapis.com/auth/youtube.force-ssl")
+ZOOM_SCOPES = ("meeting:read:meeting", "meeting:update:livestream",
+               "meeting:update:livestream_status")
+PRIVACY = ("public", "unlisted", "private")
+EVENT_REF = re.compile(r"[a-z0-9-]{1,80}")
+MEETING_ID = re.compile(r"[0-9]{1,20}")
+RESOURCE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+CONNECTION_ID = re.compile(r"[a-z0-9_-]{1,128}")
+
+
+def _error(status, code, message, **extra):
+    return common._no_store(common._json_response(status, {"error": code, "message": message, **extra}))
+
+
+def _missing(connection, provider):
+    granted = set(connection.get("granted_scopes") or ())
+    if provider == "youtube":
+        # Either full-access YouTube scope satisfies the broadcast calls.
+        return [] if granted & set(YOUTUBE_SCOPES) else [YOUTUBE_SCOPES[0]]
+    return sorted(set(ZOOM_SCOPES) - granted)
+
+
+def _text(body, key, limit, *, required=True):
+    value = body.get(key)
+    if value is None and not required:
+        return ""
+    if not isinstance(value, str) or (required and not value.strip()) or len(value) > limit:
+        raise ValueError(f"{key} must be a string of at most {limit} characters.")
+    return value.strip() if key == "title" else value
+
+
+def _pattern(body, key, pattern, *, required=True):
+    value = body.get(key)
+    if value in (None, "") and not required:
+        return None
+    value = str(value) if isinstance(value, (str, int)) and not isinstance(value, bool) else ""
+    if not pattern.fullmatch(value):
+        raise ValueError(f"{key} is missing or malformed.")
+    return value
+
+
+def _request(operation, body):
+    """The validated op fields; raises ValueError with a safe message."""
+    if operation == "prepare":
+        scheduled = ops.utc(body.get("scheduled_start"))
+        if not scheduled:
+            raise ValueError("scheduled_start must be ISO-8601 with a UTC offset.")
+        if body.get("privacy") not in PRIVACY:
+            raise ValueError(f"privacy must be one of {', '.join(PRIVACY)}.")
+        return {
+            "event_ref": _pattern(body, "event_ref", EVENT_REF),
+            "title": _text(body, "title", 100),
+            "description": _text(body, "description", 4500, required=False),
+            "scheduled_start": scheduled,
+            "privacy": body["privacy"],
+            "zoom_meeting_id": _pattern(body, "zoom_meeting_id", MEETING_ID),
+            "broadcast_id": _pattern(body, "broadcast_id", RESOURCE_ID, required=False),
+            "stream_id": _pattern(body, "stream_id", RESOURCE_ID, required=False),
+        }
+    if operation == "start":
+        return {
+            "zoom_meeting_id": _pattern(body, "zoom_meeting_id", MEETING_ID),
+            "broadcast_id": _pattern(body, "broadcast_id", RESOURCE_ID),
+            "stream_id": _pattern(body, "stream_id", RESOURCE_ID),
+        }
+    if operation == "check":
+        return {
+            "broadcast_id": _pattern(body, "broadcast_id", RESOURCE_ID),
+            "stream_id": _pattern(body, "stream_id", RESOURCE_ID, required=False),
+        }
+    if operation == "delete":
+        return {
+            "event_ref": _pattern(body, "event_ref", EVENT_REF),
+            "broadcast_id": _pattern(body, "broadcast_id", RESOURCE_ID, required=False),
+            "stream_id": _pattern(body, "stream_id", RESOURCE_ID, required=False),
+        }
+    return {}
+
+
+def _connected(connection):
+    if connection.get("status") != "connected":
+        return False
+    try:
+        tokens.get_access_token(connection)
+    except (tokens.TokenError, records.BindingError):
+        return False
+    return True
+
+
+def _audit(connection_ids, operation, subject, agent, outcome, error=None):
+    for connection_id in connection_ids:
+        common.audit.emit(connection_id, f"livestream.{operation}", subject,
+                          agent=agent, outcome=outcome, error=error)
+
+
+def route(event, operation):
+    subject, error = common.authenticate(event)
+    if error:
+        return error
+    try:
+        body = json.loads(event.get("body") or "{}")
+        if not isinstance(body, dict):
+            raise ValueError
+        agent = authz.validate_agent(body.get("agent"))
+        youtube_id = _pattern(body, "youtube_connection_id", CONNECTION_ID)
+        zoom_id = _pattern(body, "zoom_connection_id", CONNECTION_ID)
+    except (TypeError, ValueError):
+        return _error(400, "invalid_request",
+                      "agent, youtube_connection_id and zoom_connection_id are required.")
+    connections_table, grants = common._tables()
+    if common._check_agent_binding(event, agent) or not all(
+            authz.check_grant(grants, subject=subject, agent=agent,
+                              connection_id=connection_id, operation=authz.LIVESTREAM)
+            for connection_id in (youtube_id, zoom_id)):
+        return _error(403, "forbidden", "Livestream access is not granted on both connections.")
+    youtube = records.get_connection(connections_table, youtube_id)
+    zoom = records.get_connection(connections_table, zoom_id)
+    if (not youtube or youtube.get("provider") != "youtube"
+            or not zoom or zoom.get("provider") != "zoom" or records.is_zoom_webhook(zoom)):
+        return _error(404, "not_found", "YouTube or Zoom API connection not found.")
+    missing = {"youtube": _missing(youtube, "youtube"), "zoom": _missing(zoom, "zoom")}
+    if operation == "status":
+        result = {"ready": False}
+        for name, connection in (("youtube", youtube), ("zoom", zoom)):
+            result[name] = {"connected": _connected(connection), "missing_scopes": missing[name]}
+        result["ready"] = all(result[name]["connected"] and not missing[name]
+                              for name in ("youtube", "zoom"))
+        return common._no_store(common._json_response(200, result))
+    if missing["youtube"] or missing["zoom"]:
+        return _error(409, "missing_scopes", "Required provider scopes are not granted.",
+                      missing=missing)
+    if youtube.get("status") != "connected" or zoom.get("status") != "connected":
+        return _error(409, "not_connected", "Both connections must be connected.")
+    if not (common._check_rate(subject, youtube_id) and common._check_rate(subject, zoom_id)):
+        return _error(429, "rate_limited", "Livestream requests are rate-limited.")
+    try:
+        request = _request(operation, body)
+    except ValueError as exc:
+        return _error(400, "invalid_request", str(exc))
+    used = (youtube_id,) if operation in ("check", "delete") else (youtube_id, zoom_id)
+    try:
+        yt_token, _ = tokens.get_access_token(youtube)
+        zoom_token = tokens.get_access_token(zoom)[0] if zoom_id in used else None
+        if operation == "prepare":
+            result = ops.prepare(yt_token, zoom_token, request)
+        elif operation == "start":
+            result = ops.start(yt_token, zoom_token, request)
+        elif operation == "check":
+            result = ops.check(yt_token, request)
+        else:
+            result = ops.delete(yt_token, request)
+    except ops.Conflict as exc:
+        _audit(used, operation, subject, agent, "refused", exc.code)
+        return _error(409, exc.code, str(exc))
+    except ops.NotFound as exc:
+        _audit(used, operation, subject, agent, "error", "not_found")
+        return _error(404, "not_found", f"The YouTube {exc} was not found.")
+    except ops.ProviderFailure as exc:
+        detail = f"{exc.provider} HTTP {exc.status}" if exc.status else f"{exc.provider} unavailable"
+        _audit(used, operation, subject, agent, "error", detail)
+        return _error(502, "provider_error",
+                      f"{exc.provider} returned HTTP {exc.status}." if exc.status
+                      else f"{exc.provider} is unavailable.")
+    except (tokens.TokenError, records.BindingError) as exc:
+        _audit(used, operation, subject, agent, "error", type(exc).__name__)
+        return _error(502, "provider_error", "A provider token is unavailable.")
+    except Exception as exc:  # never let a provider payload reach a trace
+        _audit(used, operation, subject, agent, "error", type(exc).__name__)
+        return _error(502, "provider_error", "The livestream operation failed.")
+    _audit(used, operation, subject, agent, "ok")
+    return common._no_store(common._json_response(200, result))

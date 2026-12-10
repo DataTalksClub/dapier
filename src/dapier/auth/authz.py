@@ -23,7 +23,10 @@ from datetime import datetime, timezone
 
 AGENT_RE = re.compile(r"[a-z0-9][a-z0-9_-]{1,62}")
 ZOOM_MEETINGS = "zoom_meetings"
-OPERATIONS = ("use", "connect", ZOOM_MEETINGS, "admin")
+# The typed event-livestream broker (/api/agent/livestreams/*); needed on
+# both the YouTube and the Zoom connection a request names.
+LIVESTREAM = "livestream"
+OPERATIONS = ("use", "connect", ZOOM_MEETINGS, LIVESTREAM, "admin")
 
 # "admin" implies every operation.
 _IMPLIED = {operation: {operation} for operation in OPERATIONS}
