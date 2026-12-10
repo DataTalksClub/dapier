@@ -33,9 +33,12 @@ def run_zoom_find_recording(action, event, *, transport=None, steps=None):
 
 
 def _find_recording_by_id(access_token, meeting_id, *, transport=None):
+    encoded = urllib.parse.quote(meeting_id, safe="")
+    if meeting_id.startswith("/") or "//" in meeting_id:
+        encoded = urllib.parse.quote(encoded, safe="")
     status, data = _get_json(
         access_token,
-        f"/meetings/{urllib.parse.quote(meeting_id, safe='')}/recordings",
+        f"/meetings/{encoded}/recordings",
         transport=transport,
     )
     if status == 404:

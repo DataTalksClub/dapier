@@ -316,6 +316,77 @@ def test_items_carry_the_headers_snippet_and_decoded_body(google_transport):
     }]
 
 
+def html_message(message_id, html_body, **extra):
+    """An HTML-only messages.get resource, the shape Zoom's recording
+    notices and most transactional mail have: no text/plain part at all."""
+    data = base64.urlsafe_b64encode(html_body.encode()).decode().rstrip("=")
+    message = gmail_message(message_id, "1790584443000", **extra)
+    message["payload"]["parts"] = [{"mimeType": "text/html", "body": {"data": data}}]
+    return message
+
+
+def test_html_only_mail_yields_no_text_but_its_links_in_order(google_transport):
+    # Zoom's "Meeting assets for … are ready!": the recording id (mid=) that
+    # ties the mail to the webhook's meeting_uuid rides only in its links.
+    transport = MailboxTransport(
+        pages=[{"messages": [gmail_stub("m-1")]}],
+        messages=[html_message("m-1", """
+            <a href="https://zoom.com">Zoom</a>
+            <A HREF='https://us06web.zoom.us/launch/hub?type=recording&amp;mid=fixtureOccurrence66%3D%3D'>View</A>
+            <a class="x" href = "https://zoom.com">Zoom again</a>
+            <a href="https://tasks.zoom.us?meetingId=fixtureOccurrence66%3D%3D&amp;stepId=1">Task</a>
+        """, labelIds=["UNREAD", "TRASH", "CATEGORY_UPDATES"])])
+
+    google_transport(transport)
+    query = "in:anywhere from:no-reply@zoom.us"
+    items, _next = gmail._gmail_poll_fetch(
+        stored(poll_body(query=query, include_links=True)), "1790584442000")
+    params = urllib.parse.parse_qs(urllib.parse.urlsplit(transport.calls[0]["url"]).query)
+    assert params["q"] == [query]
+    assert params["includeSpamTrash"] == ["true"]
+
+    assert items[0]["text"] is None
+    assert items[0]["links"] == [
+        "https://zoom.com",
+        "https://us06web.zoom.us/launch/hub?type=recording&mid=fixtureOccurrence66%3D%3D",
+        "https://tasks.zoom.us?meetingId=fixtureOccurrence66%3D%3D&stepId=1",
+    ]
+    assert items[0]["labels"] == ["UNREAD", "TRASH", "CATEGORY_UPDATES"]
+
+
+def test_links_are_capped_per_link_and_in_count(google_transport):
+    body = "".join(f'<a href="https://example.test/{index}/{"x" * 600}">{index}</a>'
+                   for index in range(80))
+    google_transport(MailboxTransport(
+        pages=[{"messages": [gmail_stub("m-1")]}],
+        messages=[html_message("m-1", body)]))
+
+    items, _next = gmail._gmail_poll_fetch(stored(poll_body(include_links=True)), "1790584442000")
+
+    links = items[0]["links"]
+    assert len(links) == gmail.GMAIL_LINKS_MAX
+    assert all(len(link) == gmail.GMAIL_LINK_CHARS for link in links)
+    assert links[0].startswith("https://example.test/0/")
+
+
+def test_links_are_collected_from_every_html_part(google_transport):
+    def part(text):
+        return {"mimeType": "text/html",
+                "body": {"data": base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")}}
+    message = gmail_message("m-1", "1790584443000")
+    message["payload"]["parts"] = [
+        part('<a href="https://example.test/a">a</a>'),
+        {"mimeType": "multipart/alternative", "parts": [
+            part('<a href="https://example.test/b">b</a>')]},
+    ]
+    google_transport(MailboxTransport(
+        pages=[{"messages": [gmail_stub("m-1")]}], messages=[message]))
+
+    items, _next = gmail._gmail_poll_fetch(stored(poll_body(include_links=True)), "1790584442000")
+
+    assert items[0]["links"] == ["https://example.test/a", "https://example.test/b"]
+
+
 def test_a_message_without_a_stamp_never_fires(google_transport):
     google_transport(MailboxTransport(
         pages=[{"messages": [gmail_stub("m-1")]}],

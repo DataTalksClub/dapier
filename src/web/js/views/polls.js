@@ -32,7 +32,7 @@ import { OUTCOME_FILTERS, filterSegments, whenHtml, workflowNames, outcomeCell, 
 const POLL_OPTION_KEYS = ['headers', 'body', 'list_path', 'id_path', 'cursor_mode',
   'cursor_path', 'cursor_query', 'max_items', 'dedupe_ttl_days',
   'source', 'bucket', 'prefix', 'spreadsheet_id', 'worksheet', 'folder_id', 'drive_id', 'for_email',
-  'path', 'channel_id', 'calendar_id'];
+  'path', 'channel_id', 'calendar_id', 'query', 'include_links'];
 
 /* Sources that poll a connected account and so require connection_id on
    save (the server validates too — this is the early, human-readable
@@ -113,7 +113,7 @@ function pollTarget(poll) {
       ? [poll.bucket, poll.prefix].filter(Boolean).join('/')
       : [poll.spreadsheet_id, poll.worksheet].filter(Boolean).join(' · ')
         || poll.folder_id || poll.for_email || poll.path
-        || poll.channel_id || poll.calendar_id || poll.url || '';
+        || poll.channel_id || poll.calendar_id || poll.query || poll.url || '';
     return target;
   }
   return `${poll.method && poll.method !== 'GET' ? `${poll.method} ` : ''}${poll.url || ''}`;

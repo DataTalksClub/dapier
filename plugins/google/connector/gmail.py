@@ -28,9 +28,13 @@ The poll source keys on each message's ``internalDate`` — the drive files
 source's watermark applied to mail: the first fire seeds the watermark at
 now and emits nothing (the mailbox is history, not news), later fires emit
 messages delivered strictly after it, oldest first, and the seen store
-dedupes the re-listed ids.
+dedupes the re-listed ids. The query is passed to Gmail as written: the
+default search scope hides Spam and Trash, so a watch that must see mail a
+filter trashed adds ``in:anywhere`` to its query.
 """
 import base64
+import html
+import re
 import urllib.parse
 from datetime import datetime, timezone
 
@@ -141,6 +145,12 @@ GMAIL_EPOCH_CURSOR = "0"
 # truncated here, so a pasted novel cannot bloat one fire's payloads.
 GMAIL_EXCERPT_CHARS = 2000
 
+# The event's ``links``: hrefs of the HTML body, unique, first N kept.
+GMAIL_LINKS_MAX = 50
+GMAIL_LINK_CHARS = 500
+GMAIL_HTML_SCAN_CHARS = 200_000  # only the head of a huge body is scanned
+HREF_PATTERN = re.compile(r"""href\s*=\s*("([^"]*)"|'([^']*)')""", re.IGNORECASE)
+
 
 def _gmail_now():
     """Gmail-format UTC now: internalDate renders epoch milliseconds, so the
@@ -160,8 +170,12 @@ def _gmail_poll_validate(body):
     if not str(body.get("connection_id") or "").strip():
         raise TriggerError(
             "connection_id is required: pick the Google connection to poll as")
+    include_links = body.get("include_links", False)
+    if type(include_links) is not bool:
+        raise TriggerError("include_links must be true or false")
     return {
         "query": str(body.get("query") or "").strip(),
+        "include_links": include_links,
         "cursor_mode": "next_cursor",
         "id_path": "id",
         "url": "",
@@ -177,6 +191,8 @@ def _list_message_stubs(token, query, *, transport=None):
     page_params = {"maxResults": GMAIL_POLL_PAGE_SIZE}
     if query:
         page_params["q"] = query
+        if re.search(r"(?:^|\s)(?:in:anywhere|in:trash|in:spam)(?=\s|$)", query, re.IGNORECASE):
+            page_params["includeSpamTrash"] = "true"
     stubs = []
     for _page in range(GMAIL_POLL_PAGES):
         url = GMAIL_MESSAGES_URL + "?" + urllib.parse.urlencode(page_params)
@@ -211,10 +227,50 @@ def _body_excerpt(payload):
     return None
 
 
-def _message_item(token, stub, *, transport=None):
+def _decoded_body(part):
+    """One body part's data decoded to text (None when absent or undecodable)."""
+    body = part.get("body") if isinstance(part.get("body"), dict) else {}
+    data = str(body.get("data") or "")
+    if not data:
+        return None
+    try:
+        return base64.urlsafe_b64decode(
+            data + "=" * (-len(data) % 4)).decode("utf-8", "replace")
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def _html_links(payload):
+    """The links of the message's text/html parts, in document order.
+
+    An HTML-only message — Zoom's "assets are ready" notice, most
+    transactional mail — carries its identifiers in links rather than in a
+    plain-text body, so the excerpt alone cannot tell two messages of one
+    thread apart. Duplicates collapse to their first occurrence; the list is
+    capped at GMAIL_LINKS_MAX and each link at GMAIL_LINK_CHARS.
+    """
+    links, seen = [], set()
+    stack = [payload] if isinstance(payload, dict) else []
+    while stack and len(links) < GMAIL_LINKS_MAX:
+        part = stack.pop(0)
+        if str(part.get("mimeType") or "") == "text/html":
+            text = _decoded_body(part)
+            if text:
+                for _quote, double, single in HREF_PATTERN.findall(text[:GMAIL_HTML_SCAN_CHARS]):
+                    link = html.unescape((double or single).strip())[:GMAIL_LINK_CHARS]
+                    if link and link not in seen:
+                        seen.add(link)
+                        links.append(link)
+                        if len(links) >= GMAIL_LINKS_MAX:
+                            break
+        stack.extend(part.get("parts") or [])
+    return links
+
+
+def _message_item(token, stub, *, include_links=False, transport=None):
     """One stub expanded to the event data shape: the addressing headers,
-    the internal timestamp the cursor keys on, Gmail's own snippet, and the
-    plain-text body excerpt."""
+    the internal timestamp the cursor keys on, Gmail's own snippet, the
+    plain-text body excerpt, the links of any HTML body, and the labels."""
     quoted = urllib.parse.quote(str(stub["id"]), safe="")
     url = f"{GMAIL_MESSAGES_URL}/{quoted}?format=full"
     data = provider._request("GET", url, token, None, transport=transport)
@@ -222,7 +278,7 @@ def _message_item(token, stub, *, transport=None):
     headers = {str(header.get("name") or "").lower(): str(header.get("value") or "")
                for header in payload.get("headers") or []
                if isinstance(header, dict) and header.get("name")}
-    return {
+    item = {
         "id": data.get("id") or stub["id"],
         "thread_id": data.get("threadId"),
         "from": headers.get("from"),
@@ -234,6 +290,10 @@ def _message_item(token, stub, *, transport=None):
         "snippet": data.get("snippet"),
         "text": _body_excerpt(payload),
     }
+    if include_links:
+        item["links"] = _html_links(payload)
+        item["labels"] = [str(label) for label in data.get("labelIds") or [] if label]
+    return item
 
 
 def _internal_date(message):
@@ -281,8 +341,8 @@ def _gmail_poll_fetch(item, cursor=None, *, transport=None):
             # mail predates it) without emitting anything — and without
             # paying a messages.get per existing stub.
             return [], _gmail_now()
-        messages = [_message_item(token, stub, transport=transport)
-                    for stub in stubs]
+        messages = [_message_item(token, stub, include_links=item.get("include_links") is True,
+                                  transport=transport) for stub in stubs]
     except provider.DiscoveryError as exc:
         raise RuntimeError(f"gmail poll failed: {exc}") from None
     watermark = _parse_cursor(cursor)
@@ -303,7 +363,7 @@ def _parse_cursor(cursor):
 
 def _gmail_poll_view(item):
     """The provider params ``public_view`` shows beside ``source``."""
-    return {"query": item.get("query") or None}
+    return {"query": item.get("query") or None, "include_links": item.get("include_links") is True}
 
 
 register_source(PollSource(
@@ -336,6 +396,8 @@ _GMAIL_SYNTHETIC_MESSAGE = {
     "internal_date": "1790584443000",
     "snippet": "Invoice #4137 for September is attached.",
     "text": "Invoice #4137 for September is attached.",
+    "links": ["https://example.test/invoices/4137"],
+    "labels": ["INBOX", "UNREAD"],
 }
 
 

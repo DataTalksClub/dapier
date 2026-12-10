@@ -1,64 +1,97 @@
-# AI Shipping Labs recording stages
+# AI Shipping Labs recording intake
 
-`aisl-recording-agent` sends both Zoom recording events directly to the
-platform's authenticated `POST /api/recording-intake`, before transcript
-archival, classification, or agent launch. It sends the recording instance
-UUID, meeting ID, start time, event type, and the signed Zoom producer timestamp
-(`data.available_at`, normalized from integer epoch-millisecond `event_ts`).
-The signature header `x-zm-request-timestamp` uses epoch seconds and is only
-for request freshness; it is not recording availability. Dapier
-`trigger.occurred_at` is local queue receipt and must not start the deadline.
-Delayed queue processing or retries retain the original producer time.
-Missing, malformed, or future recording timestamps fail closed with a visible
-webhook refusal/workflow error; there is no receipt-now fallback. The platform re-lists Zoom with its
-own credentials rather than trusting download URLs supplied in the event.
+On December 10, 2026, Zoom sent `recording.completed` for Freestyle Workshop.
+Dapier started the run at 10:39:36 UTC. Live revision 10 skipped the single
+MP4 in its transcript-only loop. The classifier chose `otherwise` and ran
+no downstream action. Zoom then sent the HTML-only assets-ready notice at
+10:53:19 UTC. The message was in Trash. A Zoom link in the email names the
+same recording UUID as the webhook, and the recording start corresponds
+to 09:01:35 UTC. The exact occurrence and private artifact evidence are in
+the operator intake.
 
-The website owns recording-instance matching, durable idempotency, S3 upload,
-host identity/forward-alias deduplication, email delivery state, and pipeline
-alerts. Zero matches return `200` with `matched: false`; exactly one match
-returns `202` with `matched: true`. Ambiguous matches return `409` and fail the
-workflow visibly rather than guessing. HTTP/network errors stop processing
-and use the workflow's bounded retry policy (four attempts, 30-second backoff).
-The normal workflow failure notice goes to the existing developer mailbox.
+## How the workflows fit together
 
-## Stage contracts
+- `aisl-recording-agent` forwards signed Zoom recording and transcript
+  callbacks before any generic classification. Zoom's normalized producer
+  `available_at` supplies the availability timestamp. Unmatched recordings
+  retain transcript archival and the one-on-one route.
+- `aisl-ready-mail` watches the Zoom host's connected Gmail mailbox. It
+  extracts one recording UUID from Zoom HTTPS links, then verifies that the
+  Zoom API returns that exact UUID and a completed MP4. The email Date header
+  supplies readiness for this path. Poll timing determines observation
+  latency. The email path skips the generic classifier.
+- Both call `aisl-workshop-occurrence`. It matches the website occurrence
+  without starting work, then finds the DataOps Card by its event link and
+  the Task by its upload-video template reference. Missing or ambiguous
+  matches fail visibly. The shared storage and preparation lease coordinate
+  email and webhook arrivals. The Dropbox filename includes a digest of the
+  recording UUID, and the DataOps note uses an occurrence marker and the
+  Task version to prevent duplicate appends.
 
-| Trigger | Action | Bound from Zoom producer availability |
-| --- | --- | --- |
-| `recording.completed` | Website queues MP4 upload and one host notice per person; no transcript dependency | S3 and host delivery within 60 minutes |
-| `recording.transcript_completed` | Website syncs transcript and invokes its configured restored Hub inbound webhook | Hetzner draft job running within 5 minutes; finished within 60 minutes |
+The private Dropbox folder is `/work/aishl-workshops/<UTC date>-<topic slug>/`.
+The compiled Markdown includes the owner instructions, overrides, and
+publication hold. The Task note records the applied override and Dropbox path.
+The workflow uses the connected Dropbox action and leaves sharing untouched.
 
-The platform watchdog checks at most every five minutes; alert detection can
-therefore follow the breached deadline by up to five minutes. The stage-two
-job prepares chapters and a workshop summary following the `workshops-raw`
-format and `workshop-followup-materials` skill. Results remain review drafts.
-The Dapier AISL path never launches the former recap-publishing agent.
+To set an explicit override before processing, store a JSON object in
+`aisl-workshop-occurrence` under `override/recording/<Zoom recording UUID>`.
+It accepts `no_transcript` (boolean) and `edit_instructions` (text).
+`override/meeting/<meeting ID>/<date>` supplies defaults for that meeting on
+that date. A recording-specific override takes precedence over those defaults.
+An explicit transcript prohibition in the Task notes also applies. Once
+recorded for an occurrence, a no-transcript decision remains in effect for
+later deliveries. It prevents Dapier archival and transcript forwarding.
+The website must also enforce it when preparing the MP4.
 
-Unmatched recordings retain transcript archival and the existing one-on-one
-`zoom-calls` processing branch. The classifier cannot override an AISL match
-or launch an AISL publication path. Transcript archival happens after the
-platform intake so an archive outage cannot delay recording acceptance.
+## Website deployment dependency
 
-## Configuration and rollout
+[Website PR #2138](https://github.com/AI-Shipping-Labs/website/pull/2138) covers
+the website's recording intake. The workflows require the following contract
+before publication.
 
-1. Deploy and verify the website recording-intake endpoint and Hub integration
-   before publishing this workflow. Publish only after independent review and
-   green CI for the exact source revision.
-2. Store the website staff Authorization header in this workflow's secret
-   storage key `aisl_authorization`, using the API/CLI storage setter. Its value
-   is the complete `Token <staff-token>` header. Never put it in YAML, command
-   arguments, test events, review evidence, or logs. A missing key fails the
-   request before any network call. Use the authenticated storage HTTP API from
-   a local script if the CLI cannot read secrets from a file or standard input.
-3. Save the workflow as a draft, inspect its diff, and publish the saved draft.
-   Inspect the live version afterward. Saving YAML alone does not publish it.
-4. Use mocked unit tests and the workflow dry-run API. Never replay a live
-   recording, execute a synthetic recipient campaign, or publish a recap to
-   test this change. End-to-end acceptance needs separately controlled
-   non-delivering website fixtures and an isolated Hub draft job.
+| Request to the staff-authenticated `POST /api/recording-intake` | Required behavior |
+| --- | --- |
+| `event: recording.match` with meeting ID, recording UUID, start and availability | Read-only occurrence matching. Return `stage: recording.match`, a boolean `matched` and the numeric `event_id` where matched. |
+| `recording.completed` with the same identity, event ID, DataOps Task ID, private Dropbox path and boolean `no_transcript` | Begin processing only after Dapier has saved both instructions. Enforce the transcript policy before fetching or generating transcripts. |
+| `recording.transcript_completed` with the same identity and instructions | Start the existing draft-preparation path for that occurrence. Dapier sends this phase only when a transcript is allowed. |
 
-The operator's Dapier CLI session must be valid to configure or publish. If
-`dapier workflows show aisl-recording-agent` says `Not signed in`, use the
-supported device login; do not bypass authentication with AWS/DynamoDB writes.
+Phase responses must confirm `matched: true`, `event_id`, `stage` and
+`no_transcript`. The website owns launch deduplication by recording UUID and
+phase, including concurrent submissions and retries after a lost response.
+The website also owns any processing-start email and bases it on confirmed
+native Hub start. If a transcript event arrives first, Dapier prepares the
+instructions and reports transcript availability without using that timestamp
+as evidence of MP4 readiness.
 
-Timestamp reference: [Zoom Meetings webhook event schemas](https://developers.zoom.us/docs/api/meetings/events/) (`event_ts`).
+## Rollout and verification
+
+1. Deploy Dapier connector support and verify the website contract above on a
+   benign fixture with outbound mail disabled. Verify that the Dropbox
+   connection can write to the operator's private workshop folder.
+2. Store the complete website Authorization header under `aisl_authorization`
+   and the scoped DataOps Task update token under `dataops_token`, both in
+   `aisl-workshop-occurrence` workflow storage. Use the supported storage API
+   and keep the values out of YAML and logs.
+3. Save and inspect workflow drafts. Publish the shared occurrence workflow
+   before its callers. Coordinate the swap of the existing live
+   `aisl-recording-agent` draft with its owner.
+4. Save the Gmail poll with `dapier polls save` using this shape. Resolve
+   `connection_id` to the verified Zoom host's personal Gmail connection.
+   Enable it only once the callers and website are ready. The first check
+   seeds the cursor at the current time.
+
+   ```json
+   {
+     "name": "aisl-zoom-ready-mail",
+     "source": "gmail.messages",
+     "connection_id": "<verified Gmail connection ID>",
+     "expression": "rate(1 minute)",
+     "query": "in:anywhere from:no-reply@zoom.us subject:\"Meeting assets for\" subject:\"are ready\"",
+     "include_links": true,
+     "enabled": false
+   }
+   ```
+
+5. Verify the approved fixture through the workflow API and check both the
+   Dropbox file and the exact DataOps Task. Exercise duplicate and
+   no-transcript cases. Keep historical event 71 outside live replay.

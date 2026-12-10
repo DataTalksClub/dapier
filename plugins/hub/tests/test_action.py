@@ -342,7 +342,7 @@ def test_migrated_repo_workflows_use_hub_session_and_fit_hub_limits(monkeypatch)
     aisl_wf = parse_workflow((root / "aisl-recording-agent.yaml").read_text(encoding="utf-8"))
     # AISL processing is a deterministic platform intake, not a Hub action
     # owned by Dapier. The unmatched one-on-one branch still uses this plugin.
-    classifier = aisl_wf["actions"][-1]["default"][0]
+    classifier = aisl_wf["actions"][-1]["paths"][0]["actions"][0]
     cases = {c["choice"]: c["actions"][0] for c in classifier["cases"] if c["actions"]}
     assert cases["one-on-one"]["type"] == "hub_session"
     assert cases["one-on-one"]["workspace"] == "zoom-calls"

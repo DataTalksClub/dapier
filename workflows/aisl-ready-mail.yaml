@@ -1,0 +1,93 @@
+# Zoom ready mail wakes AISL workshop processing. See docs/aisl-recording-pipeline.md.
+id: aisl-ready-mail
+description: >-
+  A Zoom "Meeting assets for <topic> are ready!" mail in the host's mailbox wakes
+  AI Shipping Labs workshop processing for exactly that recording: the mail's
+  recording id resolves the Zoom occurrence, which goes to the shared occurrence
+  chain — the same one the webhook feeds, so both paths process an occurrence
+  once. Watches Trash too; the Dec 10, 2026 ready mail had been filtered there.
+enabled: true
+notify:
+- dev@dtcdev.click
+actions:
+- id: occurrence-from-mail
+  type: code
+  code: |
+    import re
+    from datetime import datetime, timedelta, timezone
+
+    sender = str(input.get("from") or "").strip().lower()
+    if not re.fullmatch(r"(?:[^<>]*<no-reply@zoom\.us>|no-reply@zoom\.us)", sender):
+        raise ValueError("not a Zoom ready-mail sender")
+    subject = re.sub(r"\s+", " ", str(input.get("subject") or "")).strip()
+    named = re.match(r"Meeting assets for (.+?) are ready!$", subject, re.IGNORECASE)
+    if not named:
+        raise ValueError("not a Zoom assets-ready mail: " + subject)
+    # Zoom's ready mail is HTML-only: the recording id (the webhook's
+    # meeting_uuid) rides in its links as mid=, URL-encoded base64.
+    def decode(value):
+        return re.sub(r"%([0-9A-Fa-f]{2})", lambda found: chr(int(found.group(1), 16)), value)
+    ids = {decode(found.group(1))
+           for link in input.get("links") or []
+           if re.match(r"^https://(?:[a-z0-9-]+\.)*(?:zoom\.us|zoom\.com)/", str(link), re.IGNORECASE)
+           for found in [re.search(r"[?&]mid=([^&#]+)", str(link))] if found}
+    if any(not re.fullmatch(r"[A-Za-z0-9+/=_-]{1,255}", value) for value in ids):
+        raise ValueError("Zoom ready mail has an invalid recording id")
+    if len(ids) != 1:
+        raise ValueError("Zoom ready mail names {} recording ids; exactly one is required".format(len(ids)))
+    # Zoom's own Date header is the provider's readiness time for this path.
+    dated = re.match(r"\w{3}, (\d{1,2}) (\w{3}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) ([+-])(\d{2})(\d{2})",
+                     str(input.get("date") or ""))
+    if not dated:
+        raise ValueError("Zoom ready mail has no parseable Date header")
+    day, month, year, hour, minute, second, sign, offset_hours, offset_minutes = dated.groups()
+    months = {name: index for index, name in enumerate(
+        "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1)}
+    if month not in months:
+        raise ValueError("Zoom ready mail has no parseable Date header")
+    moment = datetime(int(year), months[month], int(day), int(hour), int(minute), int(second),
+                      tzinfo=timezone.utc)
+    shift = timedelta(hours=int(offset_hours), minutes=int(offset_minutes))
+    moment = moment - shift if sign == "+" else moment + shift
+    output = {"recording_uuid": ids.pop(), "topic": named.group(1).strip(),
+              "available_at": moment.strftime("%Y-%m-%dT%H:%M:%SZ")}
+- id: zoom-recording
+  type: zoom_find_recording
+  connection_id: zoom-api
+  meeting_id: '{steps.occurrence-from-mail.output.result.recording_uuid}'
+- id: verify-recording
+  type: code
+  code: |
+    lookup = ((steps.get("zoom-recording") or {}).get("output") or {})
+    recording = lookup.get("recording") or {}
+    mail = ((steps.get("occurrence-from-mail") or {}).get("output") or {}).get("result") or {}
+    if recording.get("uuid") != mail["recording_uuid"]:
+        raise ValueError("Zoom did not return the recording occurrence named in the mail")
+    if not any(item.get("file_type") == "MP4" and item.get("status") == "completed"
+               for item in recording.get("files") or []):
+        raise ValueError("Zoom has not returned a completed MP4 for this occurrence")
+    output = {"verified": True}
+- id: occurrence
+  type: run_workflow
+  workflow_id: aisl-workshop-occurrence
+  payload:
+    phase: recording.completed
+    meeting_id: '{steps.zoom-recording.output.recording.id}'
+    recording_uuid: '{steps.occurrence-from-mail.output.result.recording_uuid}'
+    start_time: '{steps.zoom-recording.output.recording.start_time}'
+    available_at: '{steps.occurrence-from-mail.output.result.available_at}'
+    source: zoom_ready_email
+    topic: '{steps.zoom-recording.output.recording.topic}'
+triggers:
+- connector: gmail
+  event: message.received
+  filters:
+    poll:
+      equals: aisl-zoom-ready-mail
+    from:
+      contains: no-reply@zoom.us
+    subject:
+      contains: are ready
+retry:
+  attempts: 4
+  backoff_seconds: 110

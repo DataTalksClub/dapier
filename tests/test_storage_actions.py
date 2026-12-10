@@ -31,10 +31,35 @@ class FakeStorageTable:
     def __init__(self):
         self.items = {}
 
-    def put_item(self, Item):
+    def put_item(self, Item, ConditionExpression=None,
+                 ExpressionAttributeNames=None, ExpressionAttributeValues=None,
+                 **_kwargs):
+        if ConditionExpression is not None:
+            self._check_condition(Item, ConditionExpression,
+                                  ExpressionAttributeNames or {},
+                                  ExpressionAttributeValues or {})
         self.items[(Item["scope"], Item["key"])] = dict(Item)
 
-    def get_item(self, Key):
+    def _check_condition(self, item, expression, names, values):
+        """The two condition shapes storage_claim writes, with the live
+        service's failure (ConditionalCheckFailedException)."""
+        from botocore.exceptions import ClientError
+
+        existing = self.items.get((item["scope"], item["key"]))
+        ok = True
+        if expression == "attribute_not_exists(#s)":
+            ok = existing is None
+        elif expression == "#l = :seen":
+            ok = (existing is not None
+                  and existing.get(names["#l"]) == values[":seen"])
+        else:
+            raise AssertionError(f"unexpected condition: {expression}")
+        if not ok:
+            raise ClientError(
+                {"Error": {"Code": "ConditionalCheckFailedException"}},
+                "PutItem")
+
+    def get_item(self, Key, ConsistentRead=False):
         item = self.items.get((Key["scope"], Key["key"]))
         return {"Item": dict(item)} if item else {}
 
@@ -193,8 +218,124 @@ def test_run_without_a_workflow_id_is_a_clear_error(storage_table):
             workflow_id="")
 
 
-def test_registry_has_the_four_storage_types():
-    assert {"storage_get", "storage_set", "storage_delete", "storage_find"} <= set(registry.ACTIONS)
+def test_claim_first_caller_wins_and_later_ones_read_the_holder(storage_table):
+    assert run("run_storage_claim", {
+        "type": "storage_claim", "key": "lock/occ-1", "value": "run-a",
+        "lease_seconds": 300}) == {
+        "key": "lock/occ-1", "claimed": True,
+        "lease_until": pytest.approx(time.time() + 300, abs=5),
+    }
+
+    assert run("run_storage_claim", {
+        "type": "storage_claim", "key": "lock/occ-1", "value": "run-b"}) == {
+        "key": "lock/occ-1", "claimed": False, "value": "run-a",
+        "lease_until": storage_table.items[("wf-1", "lock/occ-1")]["lease_until"],
+    }
+    assert storage_table.items[("wf-1", "lock/occ-1")]["value"] == "run-a"
+
+
+def test_claim_passes_to_the_next_caller_once_the_lease_lapses(storage_table, monkeypatch):
+    run("run_storage_claim", {"type": "storage_claim", "key": "lock/occ-1",
+                              "value": "run-a", "lease_seconds": 300})
+    later = time.time() + 301
+    monkeypatch.setattr(storage.time, "time", lambda: later)
+
+    output = run("run_storage_claim", {"type": "storage_claim", "key": "lock/occ-1",
+                                       "value": "run-b", "lease_seconds": 300})
+
+    assert output["claimed"] is True
+    assert storage_table.items[("wf-1", "lock/occ-1")]["value"] == "run-b"
+
+
+def test_expired_lease_takeover_is_a_compare_and_swap(storage_table, monkeypatch):
+    """Two callers that both read the same stale lease: the slower one's
+    put names the lease it saw, so it loses rather than overwriting."""
+    run("run_storage_claim", {"type": "storage_claim", "key": "lock/occ-1",
+                              "value": "run-a", "lease_seconds": 300})
+    stale = storage_table.items[("wf-1", "lock/occ-1")]["lease_until"]
+    real_get_item = storage_table.get_item
+
+    def racing_get_item(Key, ConsistentRead=False):
+        # The other caller takes the key over between our read and our put.
+        storage_table.items[(Key["scope"], Key["key"])] = {
+            "scope": "wf-1", "key": "lock/occ-1", "value": "run-b",
+            "lease_until": stale + 600}
+        return real_get_item(Key)
+
+    monkeypatch.setattr(storage_table, "get_item", racing_get_item)
+    just_after = stale + 1
+    monkeypatch.setattr(storage.time, "time", lambda: just_after)
+
+    output = run("run_storage_claim", {"type": "storage_claim", "key": "lock/occ-1",
+                                       "value": "run-c", "lease_seconds": 300})
+
+    assert output == {"key": "lock/occ-1", "claimed": False, "value": "run-b",
+                      "lease_until": stale + 600}
+
+
+def test_claim_without_a_lease_never_lapses(storage_table, monkeypatch):
+    run("run_storage_claim", {"type": "storage_claim", "key": "lock/occ-1", "value": "v"})
+    far_later = time.time() + 10 ** 8
+    monkeypatch.setattr(storage.time, "time", lambda: far_later)
+
+    assert run("run_storage_claim", {
+        "type": "storage_claim", "key": "lock/occ-1", "value": "later"})["claimed"] is False
+
+
+def test_a_plain_set_key_is_held_for_good(storage_table, monkeypatch):
+    run("run_storage_set", {"type": "storage_set", "key": "lock/occ-1", "value": "settled"})
+    far_later = time.time() + 10 ** 8
+    monkeypatch.setattr(storage.time, "time", lambda: far_later)
+
+    assert run("run_storage_claim", {
+        "type": "storage_claim", "key": "lock/occ-1", "value": "later"}) == {
+        "key": "lock/occ-1", "claimed": False, "value": "settled", "lease_until": None}
+
+
+def test_claim_renders_templates_and_stamps_ttl(storage_table):
+    output = run("run_storage_claim", {
+        "type": "storage_claim", "key": "lock/{text}", "value": "row {steps.lookup.output.row}",
+        "lease_seconds": "60", "ttl_seconds": 3600}, steps=STEPS)
+
+    assert output["claimed"] is True
+    stored = storage_table.items[("wf-1", "lock/todo buy milk")]
+    assert stored["value"] == "row 7"
+    assert stored["expires"] == pytest.approx(time.time() + 3600, abs=5)
+
+
+def test_storage_keys_and_prefixes_are_template_rendered(storage_table):
+    run("run_storage_set", {"type": "storage_set", "key": "seen/{text}", "value": "v"})
+    run("run_storage_set", {"type": "storage_set", "key": "seen/other", "value": "o"})
+
+    assert storage_table.items[("wf-1", "seen/todo buy milk")]["value"] == "v"
+    assert run("run_storage_get", {"type": "storage_get", "key": "seen/{text}"})["found"] is True
+    assert run("run_storage_find", {"type": "storage_find", "prefix": "seen/{text}"})["count"] == 1
+    assert run("run_storage_delete",
+               {"type": "storage_delete", "key": "seen/{text}"})["deleted"] is True
+    with pytest.raises(ValueError, match="requires a key"):
+        run("run_storage_set", {"type": "storage_set", "key": "{missing}", "value": "v"})
+
+
+@pytest.mark.parametrize("lease", ["0", "-5", "soon", 1.5])
+def test_claim_rejects_a_bad_lease(storage_table, lease):
+    with pytest.raises(ValueError, match="lease_seconds"):
+        run("run_storage_claim", {"type": "storage_claim", "key": "lock/occ-1",
+                                  "value": "v", "lease_seconds": lease})
+
+
+def test_claim_requires_a_value_and_the_table(storage_table, monkeypatch):
+    with pytest.raises(ValueError, match="storage_claim requires a value"):
+        run("run_storage_claim", {"type": "storage_claim", "key": "lock/occ-1"})
+    monkeypatch.delenv("STORAGE_TABLE")
+    with pytest.raises(ValueError, match="STORAGE_TABLE"):
+        run("run_storage_claim", {"type": "storage_claim", "key": "lock/occ-1", "value": "v"})
+
+
+def test_registry_has_the_storage_types():
+    assert {"storage_get", "storage_set", "storage_delete", "storage_find",
+            "storage_claim"} <= set(registry.ACTIONS)
+    assert registry.ACTIONS["storage_claim"].required == frozenset({"key", "value"})
+    assert registry.ACTIONS["storage_claim"].optional == frozenset({"ttl_seconds", "lease_seconds"})
     assert registry.ACTIONS["storage_set"].required == frozenset({"key", "value"})
     assert registry.ACTIONS["storage_set"].optional == frozenset({"ttl_seconds"})
     assert registry.ACTIONS["storage_find"].required == frozenset({"prefix"})

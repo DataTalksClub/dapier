@@ -623,10 +623,12 @@ export const actionCatalog: ActionEntry[] = [
     type: "dropbox_upload",
     label: "Dropbox upload",
     icon: DropboxLogo,
-    description: "Upload the email's stored attachments — or a rendered output file — into a folder in the connection's Dropbox. Output: {uploaded: [paths], already_exists}.",
+    description: "Upload the email's stored attachments, a rendered output file, or text the workflow renders itself (source: content) into a folder in the connection's Dropbox. Output: {uploaded: [paths], already_exists}.",
     fields: [
       { key: "connection_id", label: "Dropbox connection", placeholder: "dropbox", required: true, provider: "dropbox" },
-      { key: "source", label: "Source", type: "select", options: ["attachment", "output"], default: "attachment" },
+      { key: "source", label: "Source", type: "select", options: ["attachment", "output", "step", "content"], default: "attachment" },
+      { key: "step", label: "Step reference", placeholder: "route.then.make-document" },
+      { key: "content", label: "File content", type: "textarea", placeholder: "{steps.instructions.output.result.document}" },
       { key: "folder", label: "Folder", placeholder: "/Invoices", required: true,
         discover: { resource: "folders", value: "{path}" } },
       { key: "filename", label: "Filename override" },
@@ -688,10 +690,11 @@ export const actionCatalog: ActionEntry[] = [
     type: "dropbox_create_folder",
     label: "Dropbox: create folder",
     icon: DropboxLogo,
-    description: "Create one folder (files/create_folder_v2). The path is the full destination and renders from the event; an existing folder is an error. Output: {folder, item}.",
+    description: "Create one folder (files/create_folder_v2). The path is the full destination and renders from the event. With exist_ok, an existing folder at that exact path succeeds. Output: {folder, item}.",
     fields: [
       { key: "connection_id", label: "Dropbox connection", placeholder: "dropbox", required: true, provider: "dropbox" },
-      { key: "path", label: "Folder path", placeholder: "/Invoices/{month}", required: true }
+      { key: "path", label: "Folder path", placeholder: "/Invoices/{month}", required: true },
+      { key: "exist_ok", label: "Accept existing folder", type: "boolean", default: "false" }
     ]
   },
   {
@@ -1703,6 +1706,18 @@ export const actionCatalog: ActionEntry[] = [
     ]
   },
   {
+    type: "storage_claim",
+    label: "Storage: claim key",
+    icon: DatabaseZap,
+    description: "Store a value under a key only when nothing holds it: the first run wins (claimed: true), later runs read claimed: false with the holder's value. A lease lets the next run take over once the claiming run goes silent.",
+    fields: [
+      { key: "key", label: "Key", placeholder: "lock/{id}", required: true },
+      { key: "value", label: "Value", type: "textarea", required: true, placeholder: "{trigger.occurred_at}" },
+      { key: "lease_seconds", label: "Lease (seconds)", type: "number" },
+      { key: "ttl_seconds", label: "Expire after (seconds)", type: "number" }
+    ]
+  },
+  {
     type: "storage_delete",
     label: "Storage: delete",
     icon: DatabaseZap,
@@ -1935,6 +1950,7 @@ const stepCategories: Record<string, Exclude<StepSection, "app">> = {
   csv_format: "data",
   storage_get: "data",
   storage_set: "data",
+  storage_claim: "data",
   storage_delete: "data",
   storage_find: "data",
   cmp_read_course: "data",
