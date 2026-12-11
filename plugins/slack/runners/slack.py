@@ -91,7 +91,7 @@ def run_slack(action, event, *, steps=None):
     return {"ok": True, "channel": result.get("channel"), "ts": result.get("ts")}
 
 
-def _slack_rpc(url, token, payload, *, transport=None, method="POST"):
+def _slack_rpc(url, token, payload, *, transport=None, method="POST", timeout=15):
     """One Slack Web API request through the injectable transport.
 
     Unlike ``run_slack`` (which sits on ``base._json_request`` with no seam),
@@ -114,7 +114,7 @@ def _slack_rpc(url, token, payload, *, transport=None, method="POST"):
     try:
         status, raw = transport(
             method, url, headers=headers, body=body,
-            timeout=15,
+            timeout=timeout,
         )
     except Exception as exc:
         raise RuntimeError(f"slack call unreachable: {type(exc).__name__}")

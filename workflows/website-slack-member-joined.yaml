@@ -15,31 +15,12 @@ actions:
   type: storage_get
   key: website_member_joined_token
   secret: true
-- id: member-payload
-  type: code
-  code: |
-    import json
-
-    payload = {
-        "workspace_id": str(input.get("team_id") or ""),
-        "slack_user_id": str(input.get("user_id") or ""),
-        "event_id": str(input.get("event_id") or ""),
-        "event_time": input.get("event_time"),
-        "email": str(input.get("email") or "").strip() or None,
-    }
-    if not (payload["workspace_id"] and payload["slack_user_id"] and payload["event_id"]):
-        raise ValueError("workspace.member_joined needs team_id, user_id and event_id")
-    # Serialised here so untrusted Slack values stay escaped in the HTTP body.
-    output = json.dumps(payload)
 - id: website-callback
-  type: http_request
-  method: POST
+  type: slack_member_join_callback
+  connection_id: slack-onboarding
   url: '{steps.website-url.output.value}'
-  auth_type: bearer
   auth_token: '{steps.website-authorization.output.value}'
-  content_type: application/json
   timeout_seconds: 15
-  body: '{steps.member-payload.output.result}'
   autoretry:
     attempts: 3
     initial_seconds: 2
@@ -48,6 +29,8 @@ triggers:
 - connector: slack
   event: workspace.member_joined
   filters:
+    connection_id:
+      equals: slack-onboarding
     team_id:
       equals: T01ATQK62F8
     is_bot:

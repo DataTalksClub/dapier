@@ -14,6 +14,7 @@ The discovery and health-check runners delegate to the shared provider layer
 import json
 
 from src.dapier.connections import discovery as provider
+from plugins.slack.runners.member_join import run_slack_member_join_callback
 from plugins.slack.runners.slack import (
     run_slack,
     run_slack_add_reaction,
@@ -232,6 +233,26 @@ register(Action(
         {"key": "text", "label": "Text template", "type": "textarea", "placeholder": "{title}\n{url}"},
         {"key": "unfurl_links", "label": "Unfurl links", "type": "boolean", "default": "true"},
         {"key": "unfurl_media", "label": "Unfurl media", "type": "boolean", "default": "true"},
+    ),
+))
+
+
+register(Action(
+    type="slack_member_join_callback",
+    label="Slack: forward workspace join",
+    icon="slack",
+    description=("Send a workspace join to an authenticated HTTP callback. "
+                 "Uses Slack users.info when the event omits the member email, "
+                 "and sends null if Slack cannot verify an email."),
+    run=lambda action, event, workflow_id, steps=None: run_slack_member_join_callback(
+        action, event, steps=steps),
+    required=frozenset({"connection_id", "url", "auth_token"}),
+    optional=frozenset({"timeout_seconds"}),
+    fields=(
+        {"key": "connection_id", "label": "Slack connection", "required": True, "provider": "slack"},
+        {"key": "url", "label": "Callback URL", "type": "url", "required": True},
+        {"key": "auth_token", "label": "Callback bearer token", "required": True},
+        {"key": "timeout_seconds", "label": "Callback timeout (s)", "type": "number"},
     ),
 ))
 

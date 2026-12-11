@@ -17912,6 +17912,18 @@
       ]
     },
     {
+      type: "slack_member_join_callback",
+      label: "Slack: forward workspace join",
+      icon: SlackLogo,
+      description: "Send a workspace join to an authenticated HTTP callback, looking up the email when Slack omitted it.",
+      fields: [
+        { key: "connection_id", label: "Slack connection", required: true, provider: "slack" },
+        { key: "url", label: "Callback URL", required: true },
+        { key: "auth_token", label: "Callback bearer token", required: true },
+        { key: "timeout_seconds", label: "Callback timeout (s)", type: "number" }
+      ]
+    },
+    {
       type: "slack_find",
       label: "Slack: find user or channel",
       icon: SlackLogo,
