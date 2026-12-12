@@ -667,7 +667,7 @@ export function WorkflowBoard({
           <button
             className="palette-button"
             onClick={() => setPicker({ mode: "trigger", title: "When should this run?" })}
-            title="Add a trigger — when the workflow runs"
+            title="Add a trigger: when the workflow runs"
             type="button"
           >
             <Zap size={20} strokeWidth={1.8} />
@@ -676,7 +676,7 @@ export function WorkflowBoard({
           <button
             className="palette-button accent"
             onClick={() => setPicker({ mode: "action", title: "Add a step" })}
-            title="Add a step — flow control, AI, developer tools, or an app"
+            title="Add a step: flow control, AI, developer tools, or an app"
             type="button"
           >
             <Plus size={20} strokeWidth={1.8} />

@@ -33,7 +33,7 @@ function shortTime(value: Date): string {
 }
 
 function timeFromIso(iso?: string | null): { text: string; title?: string } {
-  if (!iso) return { text: "—" };
+  if (!iso) return { text: "unknown" };
   const date = new Date(iso);
   return Number.isNaN(date.getTime()) ? { text: iso } : { text: shortTime(date), title: date.toISOString() };
 }

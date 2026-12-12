@@ -1175,7 +1175,7 @@ function RawJsonInput({ value, draft, onChange, onInvalidChange }: {
           onInvalidChange(event.target.value);
         }}
       />
-      {invalid && <span className="save-problems">Invalid JSON — fixes apply once it parses.</span>}
+      {invalid && <span className="save-problems">Invalid JSON: fixes apply once it parses.</span>}
     </>
   );
 }
@@ -1225,7 +1225,7 @@ function StepsTemplatePicker({ steps, onPick, onClose }: {
       </div>
       <div className="dk-dialog__body">
         <p className="picker-status">
-          Outputs from earlier steps&rsquo; test runs — click one to copy its template,
+          Outputs from earlier steps&rsquo; test runs: click one to copy its template,
           then paste it into any action field.
         </p>
         <div className="picker-list">
@@ -1800,7 +1800,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
       label: shape.label
     });
     setClipboardHasStep(true);
-    setStatus({ kind: "ok", message: "Step copied — open another workflow and press Ctrl/Cmd+V or right-click → Paste step." });
+    setStatus({ kind: "ok", message: "Step copied. Open another workflow and press Ctrl/Cmd+V or right-click → Paste step." });
   }
 
   /** Paste the clipboard step as a NEW action node: fresh node id, the copied
@@ -1832,7 +1832,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
     commitEdit(draftRef.current);
     setShapes((current) => [...current, next]);
     setSelectedId(next.id);
-    setStatus({ kind: "ok", message: `Step pasted as "${label}" — connect it, review its settings, then save.` });
+    setStatus({ kind: "ok", message: `Step pasted as "${label}". Connect it, review its settings, then save.` });
   }
 
   // Editor shortcuts: Ctrl/Cmd+Z / +Shift+Z / Ctrl+Y mirror the toolbar
@@ -2026,7 +2026,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
       const id = data.id.trim();
       if (!id) return;
       if (view !== "canvas") {
-        setStatus({ kind: "error", message: "Switch to Canvas to rename — or edit id: in the YAML." });
+        setStatus({ kind: "error", message: "Switch to Canvas to rename, or edit id: in the YAML." });
         return;
       }
       renameWorkflow(id);
@@ -2045,7 +2045,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
       const data = event.data as { type?: string; name?: unknown };
       if (data?.type !== "designer:set-name" || typeof data.name !== "string") return;
       if (view !== "canvas") {
-        setStatus({ kind: "error", message: "Switch to Canvas to rename — or edit name: in the YAML." });
+        setStatus({ kind: "error", message: "Switch to Canvas to rename, or edit name: in the YAML." });
         return;
       }
       const name = data.name.replace(/\s+/g, " ").trim();
@@ -2243,7 +2243,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
         const noun = built.lost.length === 1 ? "node is" : "nodes are";
         setStatus({
           kind: "error",
-          message: `${built.lost.length} ${noun} not connected to a trigger and would be lost in YAML — connect or delete them first.`
+          message: `${built.lost.length} ${noun} not connected to a trigger and would be lost in YAML. Connect or delete them first.`
         });
         return;
       }
@@ -2351,7 +2351,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
       setStatus({
         kind: "ok",
         message: result.published === false
-          ? "Draft saved — nothing is live yet. Publish when it is ready."
+          ? "Draft saved. Nothing is live yet. Publish when it is ready."
           : `Saved live. Workflow is ${workflow.enabled === false ? "Off" : "On"}.`
             + (result.git_sync_error ? ` Git sync failed: ${result.git_sync_error}` : "")
       });
@@ -2398,7 +2398,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
       await api(config, `/workflows/${encodeURIComponent(sourceName)}/draft`, { method: "DELETE" });
       setDraftInfo(null);
       await refreshList();
-      setStatus({ kind: "ok", message: "Draft discarded — live is untouched." });
+      setStatus({ kind: "ok", message: "Draft discarded. Live is untouched." });
     } catch (error) {
       setStatus({ kind: "error", message: String(error) });
     }
@@ -2529,7 +2529,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
   async function pullSample() {
     const trigger = shapes.find((shape) => shape.data?.nodeKind === "trigger")?.data;
     if (!trigger?.connector) {
-      setStatus({ kind: "error", message: "Add a trigger node first — the sample is pulled for its connector." });
+      setStatus({ kind: "error", message: "Add a trigger node first: the sample is pulled for its connector." });
       return;
     }
     // Sample discovery answers on /api/admin, not /api/admin/designer — the
@@ -2569,7 +2569,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
     const nodeId = selected.id;
     const actionId = effectiveActionId(shapes, nodeId);
     if (!actionId) {
-      setStatus({ kind: "error", message: "Connect this step to the trigger first — the step test runs it in the workflow." });
+      setStatus({ kind: "error", message: "Connect this step to the trigger first: the step test runs it in the workflow." });
       return;
     }
     const { workflow, problems } = workflowFromShapes(shapes, workflowId, enabled);
@@ -2583,13 +2583,13 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
     } catch {
       setStoredOpen(false);
       setTestOpen(true);
-      setStepTest({ nodeId, busy: false, result: { mode: "test-step", matched: false, steps: [], error: "The sample event is not valid JSON — fix it in the Test run panel." } });
+      setStepTest({ nodeId, busy: false, result: { mode: "test-step", matched: false, steps: [], error: "The sample event is not valid JSON. Fix it in the Test run panel." } });
       return;
     }
     if (!sample || typeof sample !== "object" || Array.isArray(sample)) {
       setStoredOpen(false);
       setTestOpen(true);
-      setStepTest({ nodeId, busy: false, result: { mode: "test-step", matched: false, steps: [], error: "The sample event must be a JSON object — fix it in the Test run panel." } });
+      setStepTest({ nodeId, busy: false, result: { mode: "test-step", matched: false, steps: [], error: "The sample event must be a JSON object. Fix it in the Test run panel." } });
       return;
     }
     if (execute && !window.confirm(`Run the ${selected.data.actionType} step for real? It acts with live side effects.`)) return;
@@ -2669,7 +2669,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
     const nodeId = selected.id;
     const actionId = effectiveActionId(shapes, nodeId);
     if (!actionId) {
-      setStatus({ kind: "error", message: "Connect this step to the trigger first — its tests run it in the workflow." });
+      setStatus({ kind: "error", message: "Connect this step to the trigger first: its tests run it in the workflow." });
       return;
     }
     const { workflow, problems } = workflowFromShapes(shapes, workflowId, enabled);
@@ -2695,7 +2695,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
   async function copyTemplate(template: string) {
     try {
       await navigator.clipboard.writeText(template);
-      setStatus({ kind: "ok", message: `Copied ${template} — paste it into any action template.` });
+      setStatus({ kind: "ok", message: `Copied ${template}. Paste it into any action template.` });
     } catch {
       setStatus({ kind: "ok", message: template });
     }
@@ -2858,7 +2858,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
                 {data.event && (
                   <span className="connection-hint">
                     {eventInfo(connectorEntry.name, data.event)?.description
-                      ?? "Not a catalog event for this source — the trigger only fires if something emits it."}
+                      ?? "Not a catalog event for this source. The trigger only fires if something emits it."}
                   </span>
                 )}
               </label>
@@ -2870,7 +2870,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
                   placeholder="order.created"
                   onChange={(event) => updateSelected((current) => ({ ...current, event: event.target.value }))}
                 />
-                <span className="connection-hint">Any event name — this source has no fixed list.</span>
+                <span className="connection-hint">Any event name: this source has no fixed list.</span>
               </label>
             )}
           </section>
@@ -3334,7 +3334,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
                 prior outputs as <code>steps</code>:
                 <code>expected</code> asserts the result deep-equal,
                 <code>expected_error</code> asserts a failing run, neither only
-                asserts it runs. Pure — no connections, nothing recorded.
+                asserts it runs. Pure: no connections, nothing recorded.
               </p>
               <textarea
                 aria-label="Code tests (YAML)"
@@ -3362,7 +3362,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
                     {codeTest.result.error && codeTest.result.cases.length === 0
                       ? codeTest.result.error
                       : <strong>{codeTest.result.passed}/{codeTest.result.total} passed
-                          {codeTest.result.failed ? ` — ${codeTest.result.failed} FAILED` : ""}</strong>}
+                          {codeTest.result.failed ? ` (${codeTest.result.failed} FAILED)` : ""}</strong>}
                   </p>
                   {codeTest.result.cases.map((item) => (
                     <div key={item.name} className={item.ok ? "test-step ok" : "test-step failed"}>
@@ -3387,7 +3387,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
           <section className="inspector-group">
             <h3>Unknown action</h3>
             <p className="inspector-hint">
-              Not in the catalog — the YAML is kept as-is on save. Edit it as JSON:
+              Not in the catalog. The YAML is kept as-is on save. Edit it as JSON:
             </p>
             <RawJsonInput
               key={selected.id}
@@ -3483,7 +3483,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
             <h3>Test step</h3>
             <p className="inspector-hint">
               Test this step on the Test run panel&rsquo;s sample event.
-              Dry run renders its inputs and evaluates conditions — nothing is
+              Dry run renders its inputs and evaluates conditions. Nothing is
               sent. Run step executes it for real (side effects limited to this
               step) and feeds its output to the next step&rsquo;s test.
             </p>
@@ -3680,7 +3680,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
                 type="button"
                 onClick={duplicateWorkflow}
                 disabled={status.kind === "busy" || !sourceName}
-                title={!sourceName ? "Save the workflow first — duplicates copy the saved file" : undefined}
+                title={!sourceName ? "Save the workflow first: duplicates copy the saved file" : undefined}
               >
                 <span>Duplicate</span>
               </button>
@@ -3725,11 +3725,11 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
                 onClick={publishDraft}
                 disabled={status.kind === "busy" || !sourceName || !draftInfo || dirty}
                 title={!draftInfo
-                  ? "Save the workflow first — a save writes a draft"
+                  ? "Save the workflow first: a save writes a draft"
                   : dirty
                     ? "Save the draft before publishing it"
                     : draftInfo.stale
-                      ? `The live workflow moved past this draft (based on v${draftInfo.base_revision}) — publishing will refuse it until you save again`
+                      ? `The live workflow moved past this draft (based on v${draftInfo.base_revision}). Publishing will refuse it until you save again`
                       : `Publish the draft live (based on v${draftInfo.base_revision})`}
               >
                 <span>Publish draft</span>
@@ -3741,7 +3741,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
                 type="button"
                 onClick={discardDraft}
                 disabled={status.kind === "busy"}
-                title="Throw the saved draft away — the live workflow is untouched"
+                title="Throw the saved draft away. The live workflow is untouched"
               >
                 <span>Discard draft</span>
               </button>
@@ -3751,7 +3751,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
               type="button"
               onClick={revertChanges}
               disabled={status.kind === "busy" || !dirty}
-              title="Throw unsaved changes away — back to the last saved state"
+              title="Throw unsaved changes away: back to the last saved state"
             >
               <span>Revert</span>
             </button>
@@ -3883,7 +3883,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
                     <div key={`${step.action_id}-${index}`} className={step.ok ? "test-step ok" : "test-step failed"}>
                       <span className="test-step-title">
                         {index + 1}. {step.action_id} <em>({step.action_type || "?"})</em>
-                        {!step.ok && <span className="test-step-error"> — {step.error}</span>}
+                        {!step.ok && <span className="test-step-error">: {step.error}</span>}
                       </span>
                       {(step.rendered_input ?? step.output) !== undefined && (step.rendered_input ?? step.output) !== null && (
                         <pre className="test-io">{JSON.stringify(step.rendered_input ?? step.output, null, 2)}</pre>
@@ -3898,7 +3898,7 @@ export function App({ config = localConfig }: { config?: DesignerConfig }) {
             <StoredDataPanel workflowId={savedId} request={storageRequest} initialItems={storedItems} onClose={() => setStoredOpen(false)} />
           )}
           {/* "empty" lets the narrow-frame layout drop the panel until a node
-             is selected — on a phone the hints would cost half the canvas. */}
+             is selected. On a phone the hints would cost half the canvas. */}
           <aside className={selected?.type === "node" ? "inspector" : "inspector empty"}>
             {selected?.type === "node" && (
               <button className="icon-button inspector-close" type="button" aria-label="Close panel" onClick={() => setSelectedId(null)}>

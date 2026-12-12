@@ -194,7 +194,7 @@ export function StepPicker({ mode, title, onPick, onClose }: StepPickerProps) {
             ref={inputRef}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder={`${title} — search ${mode === "trigger" ? "triggers" : "steps"}`}
+            placeholder={`${title}: search ${mode === "trigger" ? "triggers" : "steps"}`}
             aria-label="Search steps"
             spellCheck={false}
           />
