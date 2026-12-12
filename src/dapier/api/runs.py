@@ -1046,11 +1046,11 @@ _AMBIGUOUS_MATCHES_SHOWN = 10
 
 # Bare-prefix fan-out reads each workflow partition newest-first but stops
 # after this many index pages per workflow: a bounded prefix search that
-# fits the API response budget. Three 1 MB pages of lean index rows cover
+# fits the API response budget. Two 1 MB pages of lean index rows cover
 # weeks of history for even the busiest workflows; older runs stay
 # reachable through their full id (exact GSI hit) or a workflow:prefix
 # form (one full partition read).
-_BARE_PREFIX_PAGES = 3
+_BARE_PREFIX_PAGES = 2
 
 
 def _resolve_run(raw):
