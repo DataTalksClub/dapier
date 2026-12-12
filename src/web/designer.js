@@ -18873,7 +18873,7 @@
       type: "youtube_upload_video",
       label: "Upload video",
       icon: YouTubeLogo,
-      description: "Upload one video to the connection's YouTube channel (Upload Video). Content comes from exactly one of source_url, a staged source_s3 {bucket, key}, or inline content; bytes stage in memory, so keep sources modest (~100 MB ceiling). Output: {video_id, title, privacy_status, upload_status, url}. Needs the youtube.upload OAuth scope.",
+      description: "Upload one video to the connection's YouTube channel (Upload Video). Content comes from exactly one of source_url, a staged source_s3 {bucket, key}, or inline content. Sources at or under 100 MB upload multipart in one shot; larger sources stream through a resumable session in 8 MiB chunks, so large files never stage fully in memory. Output: {video_id, title, privacy_status, upload_status, url}. Needs the youtube.upload OAuth scope.",
       fields: [
         { key: "connection_id", label: "YouTube connection", placeholder: "youtube", required: true, provider: "youtube" },
         { key: "title", label: "Title", placeholder: "Deploying dapier: a walkthrough", required: true },

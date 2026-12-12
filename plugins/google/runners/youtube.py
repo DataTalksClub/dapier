@@ -1,17 +1,20 @@
 """youtube_find_video / youtube_find_playlist_items: search YouTube and list
 playlist videos through a Google connection. The write-back actions run on
 the same connection: ``youtube_upload_video`` puts one video onto the channel
-(Data API multipart videos.insert), ``youtube_add_to_playlist`` files one
+(a one-shot multipart videos.insert for small sources, a chunked resumable
+session for larger ones), ``youtube_add_to_playlist`` files one
 into a playlist (playlistItems.insert), ``youtube_remove_from_playlist``
 takes one back out (playlistItems.delete), ``youtube_create_playlist`` opens
 an empty playlist (playlists.insert) and ``youtube_update_video`` rewrites
 a video's snippet metadata (videos.update)."""
 import json
+import re
 import urllib.parse
 
 from src.dapier.connections import tokens
 from src.dapier.engine.actions import base
 from src.dapier.engine.actions.templating import render
+from src.dapier.engine.actions.webhook import transport_response
 
 SEARCH_URL = "https://www.googleapis.com/youtube/v3/search"
 PLAYLIST_ITEMS_URL = "https://www.googleapis.com/youtube/v3/playlistItems"
@@ -36,10 +39,15 @@ MEDIA_CONTENT_TYPE = "video/mp4"
 # contain it by accident.
 UPLOAD_BOUNDARY = "dapier-youtube-multipart-9b2e47f"
 
-# The upload stages the whole video in memory (the Lambda has no scratch
-# disk to spill to), so sources should keep videos modest; anything larger
-# fails with a clear error instead of OOMing the run.
+# The one-shot multipart upload stages the whole video in memory (the Lambda
+# has no scratch disk to spill to), so sources at or under this size upload
+# in one shot; anything larger streams through a resumable session instead —
+# a bigger multipart body is a clear error, not an OOM.
 MAX_VIDEO_BYTES = 100 * 1024 * 1024
+
+# One resumable chunk: YouTube requires multiples of 256 KiB (except the
+# final chunk), and only one chunk is ever held in memory at a time.
+RESUMABLE_CHUNK_BYTES = 8 * 1024 * 1024
 
 
 def _youtube_connection(connection_id):
@@ -188,16 +196,50 @@ def run_youtube_find_playlist_items(action, event, *, transport=None, steps=None
 # --- youtube_upload_video: one video onto the channel, sourced like s3_upload -
 
 
-def _video_content(action, event, steps, *, transport=None):
-    """The uploaded bytes: an HTTP download, a staged S3 object, or inline
-    text — exactly one, mirroring s3_upload's source composition (and
-    drive_upload_file's).
+def _http(transport, method, url, *, headers=None, body=None, timeout=15):
+    """One provider call as ``(status, body, headers)``.
 
+    Injected transports may return ``(status, body)`` or ``(status, body,
+    headers)`` (the webhook action's seam); with no transport the urllib
+    fallback below returns all three, so the resumable session's
+    ``Location`` header is visible in production too.
+    """
+    call = transport or _default_transport_with_headers
+    return transport_response(
+        call(method, url, headers=headers or {}, body=body, timeout=timeout))
+
+
+def _default_transport_with_headers(method, url, *, headers=None, body=None, timeout=15):
+    """The urllib fallback, returning the response headers as well.
+
+    The request is exactly ``base._default_transport``'s — the upload just
+    needs the response headers too (the resumable session URI, the ranged
+    download's lengths), the same reason the webhook action carries its own
+    fallback.
+    """
+    import urllib.request
+
+    request = urllib.request.Request(url, data=body, headers=headers or {}, method=method)
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        raw = response.read()
+        try:
+            header_map = {str(name).lower(): str(value)
+                          for name, value in response.headers.items()}
+        except AttributeError:
+            header_map = {}
+        return response.status, raw, header_map
+
+
+def _rendered_source(action, event, steps):
+    """The action's content source as ``(kind, value)``.
+
+    Exactly one of ``source_url`` (a download URL), ``source_s3``
+    ``{bucket, key}`` (a staged object), or inline ``content`` — mirroring
+    s3_upload's source composition (and drive_upload_file's).
     ``source_s3`` bucket/key take templates, so an earlier step's staged
     file (dropbox_read_file's output, say) uploads without a literal
     bucket/key in the workflow; inline ``content`` takes templates too.
     """
-    transport = transport or base._default_transport
     url = render(str(action.get("source_url") or ""), event, steps).strip()
     inline = render(str(action.get("content") or ""), event, steps)
     source = action.get("source_s3") if isinstance(action.get("source_s3"), dict) else {}
@@ -214,20 +256,220 @@ def _video_content(action, event, steps, *, transport=None):
         raise ValueError("youtube_upload_video takes one content source "
                          f"({', '.join(given)} given): source_url, source_s3, or content")
     if url:
+        return "source_url", url
+    if staged["bucket"] and staged["key"]:
+        return "source_s3", staged
+    if inline:
+        return "content", inline
+    raise ValueError("youtube_upload_video needs source_url, source_s3 "
+                     "with bucket and key, or content")
+
+
+def _fetch_all(kind, value, *, transport=None):
+    """The source's bytes in one read (small sources only)."""
+    if kind == "source_url":
         try:
-            status, body = transport("GET", url, headers={}, body=None,
-                                     timeout=DOWNLOAD_TIMEOUT)
+            status, body, _headers = _http(
+                transport, "GET", value, headers={}, timeout=DOWNLOAD_TIMEOUT)
         except Exception as exc:
             raise RuntimeError(f"video download unreachable: {type(exc).__name__}") from None
         if status >= 300:
             raise RuntimeError(f"video download returned HTTP {status}")
         return body
-    if staged["bucket"] and staged["key"]:
-        return base._s3_body(staged)
-    if inline:
-        return inline.encode()
-    raise ValueError("youtube_upload_video needs source_url, source_s3 "
-                     "with bucket and key, or content")
+    if kind == "source_s3":
+        return base._s3_body(value)
+    return value.encode()
+
+
+def _s3_length(ref):
+    """A staged object's size without downloading it (head_object)."""
+    import boto3
+
+    try:
+        return int(boto3.client("s3").head_object(
+            Bucket=ref["bucket"], Key=ref["key"])["ContentLength"])
+    except Exception as exc:
+        raise RuntimeError(f"staged video unreadable: {type(exc).__name__}") from None
+
+
+def _s3_range(ref, start, end):
+    """Bytes ``[start, end]`` of the staged object (an inclusive Range GET)."""
+    import boto3
+
+    try:
+        return boto3.client("s3").get_object(
+            Bucket=ref["bucket"], Key=ref["key"],
+            Range=f"bytes={start}-{end}")["Body"].read()
+    except Exception as exc:
+        raise RuntimeError(f"staged video unreadable: {type(exc).__name__}") from None
+
+
+def _source_length(kind, value, *, transport=None):
+    """The source's byte size without fetching it.
+
+    Inline content measures directly, staged objects answer head_object, and
+    download URLs answer HEAD — nothing is staged. A URL whose HEAD answers
+    no content-length reports None: it downloads fully first and keeps the
+    multipart ceiling instead of streaming.
+    """
+    if kind == "content":
+        return len(value.encode())
+    if kind == "source_s3":
+        return _s3_length(value)
+    try:
+        status, _body, headers = _http(
+            transport, "HEAD", value, headers={}, timeout=DOWNLOAD_TIMEOUT)
+    except Exception as exc:
+        raise RuntimeError(f"video download unreachable: {type(exc).__name__}") from None
+    if status >= 300:
+        raise RuntimeError(f"video download returned HTTP {status}")
+    try:
+        return int(str((headers or {}).get("content-length") or "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _range_reader(kind, value, *, transport=None):
+    """``read_range(start, end)`` returning exactly those bytes (inclusive).
+
+    Only one chunk is ever in memory: staged objects re-read their Range per
+    chunk, download URLs re-GET theirs, inline content slices its bytes.
+    """
+    if kind == "content":
+        data = value.encode()
+        return lambda start, end: data[start:end + 1]
+    if kind == "source_s3":
+        return lambda start, end: _s3_range(value, start, end)
+    return lambda start, end: _url_range(value, start, end, transport=transport)
+
+
+def _url_range(url, start, end, *, transport=None):
+    """Bytes ``[start, end]`` of the download (an inclusive Range GET)."""
+    want = end - start + 1
+    try:
+        status, body, _headers = _http(
+            transport, "GET", url, headers={"Range": f"bytes={start}-{end}"},
+            timeout=DOWNLOAD_TIMEOUT)
+    except Exception as exc:
+        raise RuntimeError(f"video download unreachable: {type(exc).__name__}") from None
+    if status >= 300:
+        raise RuntimeError(f"video download returned HTTP {status}")
+    if len(body) != want:
+        if status == 200 and len(body) > want:
+            raise ValueError(
+                "youtube_upload_video source_url ignores Range requests: stage "
+                "the file to S3 and upload it with source_s3 {bucket, key}")
+        raise RuntimeError(
+            f"video download short read: got {len(body)} of {want} bytes")
+    return body
+
+
+def _start_resumable_session(access_token, metadata, total, *, transport=None):
+    """Open the resumable session; returns its upload URI (Location)."""
+    url = UPLOAD_URL + "?" + urllib.parse.urlencode({
+        "uploadType": "resumable", "part": "snippet,status",
+    })
+    headers = {
+        "authorization": f"Bearer {access_token}",
+        "content-type": "application/json; charset=UTF-8",
+        "X-Upload-Content-Type": MEDIA_CONTENT_TYPE,
+        "X-Upload-Content-Length": str(total),
+    }
+    try:
+        status, response, response_headers = _http(
+            transport, "POST", url, headers=headers,
+            body=json.dumps(metadata).encode(), timeout=15)
+    except Exception as exc:
+        raise RuntimeError(f"youtube upload unreachable: {type(exc).__name__}") from None
+    if status >= 300:
+        raise RuntimeError(
+            f"youtube upload returned HTTP {status}{_response_detail(response)}")
+    session = (response_headers or {}).get("location")
+    if not session:
+        raise RuntimeError("youtube upload returned no resumable session "
+                           "(the response carried no Location header)")
+    return session
+
+
+def _upload_chunk(access_token, session_url, chunk, start, total, *, transport=None):
+    """PUT one ``chunk`` at ``start``; returns ``(done, payload)`` — the
+    video resource on completion, else the next offset to send.
+
+    A 308 answers with the offset to resume from (its ``Range`` header, else
+    just past this chunk); anything at or above 300 aborts the upload with
+    the provider's error.
+    """
+    end = start + len(chunk) - 1
+    headers = {
+        "authorization": f"Bearer {access_token}",
+        "content-type": MEDIA_CONTENT_TYPE,
+        "content-length": str(len(chunk)),
+        "Content-Range": f"bytes {start}-{end}/{total}",
+    }
+    try:
+        status, response, response_headers = _http(
+            transport, "PUT", session_url, headers=headers, body=chunk,
+            timeout=UPLOAD_TIMEOUT)
+    except Exception as exc:
+        raise RuntimeError(f"youtube upload unreachable: {type(exc).__name__}") from None
+    if status in (200, 201):
+        return True, response
+    if status == 308:
+        received = (response_headers or {}).get("range") or ""
+        match = re.search(r"bytes=0-(\d+)", received)
+        if match:
+            return False, int(match.group(1)) + 1
+        return False, end + 1
+    raise RuntimeError(
+        f"youtube upload returned HTTP {status}{_response_detail(response)}")
+
+
+def _resumable_upload(access_token, metadata, read_range, total, *, transport=None):
+    """Stream ``total`` bytes through a resumable session in chunks.
+
+    ``read_range(start, end)`` returns exactly those bytes (inclusive); only
+    one chunk is in memory at a time. Completion returns the created video's
+    facts; a stalled server (no new bytes acknowledged) aborts loudly
+    instead of looping.
+    """
+    session_url = _start_resumable_session(
+        access_token, metadata, total, transport=transport)
+    start = 0
+    while start < total:
+        end = min(start + RESUMABLE_CHUNK_BYTES, total) - 1
+        chunk = read_range(start, end)
+        if not chunk:
+            raise RuntimeError(
+                f"youtube upload stalled: the source ended at byte {start} of {total}")
+        done, payload = _upload_chunk(
+            access_token, session_url, chunk, start, total, transport=transport)
+        if done:
+            return _parse_video_response(payload)
+        if payload <= start:
+            raise RuntimeError(
+                "youtube upload stalled: the server acknowledged no new bytes")
+        start = payload
+    raise RuntimeError("youtube upload ended without completing: the server "
+                       "never answered the final chunk")
+
+
+def _parse_video_response(response):
+    """The created video's facts out of a videos.insert answer."""
+    try:
+        result = json.loads(response.decode() or "{}")
+    except (ValueError, UnicodeDecodeError):
+        result = {}
+    video = result if isinstance(result, dict) else {}
+    snippet = video.get("snippet") if isinstance(video.get("snippet"), dict) else {}
+    video_status = video.get("status") if isinstance(video.get("status"), dict) else {}
+    video_id = video.get("id")
+    return {
+        "video_id": video_id,
+        "title": snippet.get("title"),
+        "privacy_status": video_status.get("privacyStatus"),
+        "upload_status": video_status.get("uploadStatus"),
+        "url": f"https://www.youtube.com/watch?v={video_id}" if video_id else None,
+    }
 
 
 def _multipart_body(metadata, content, content_type, boundary):
@@ -274,20 +516,20 @@ def _video_metadata(action, event, steps, title, privacy_status):
 
 
 def run_youtube_upload_video(action, event, *, transport=None, steps=None):
-    """Upload one video to the connection's channel (Data API multipart
-    videos.insert).
+    """Upload one video to the connection's channel (Data API videos.insert).
 
     The bytes come from exactly one content source — ``source_url`` (an
     HTTP download), ``source_s3`` ``{bucket, key}`` (a staged object), or
-    inline ``content`` — and stage in memory, so ``MAX_VIDEO_BYTES`` caps
-    them (a bigger source is a clear ``ValueError``, not an OOM). The
-    connection's OAuth grant must include the ``youtube.upload`` scope; a
-    read-only token fails with the API's HTTP 403. The output carries the
-    created video's facts: ``video_id``, ``title``, ``privacy_status``,
-    ``upload_status``, ``url``.
+    inline ``content``. Sources at or under ``MAX_VIDEO_BYTES`` upload in one
+    multipart shot; larger ones stream through a resumable session in
+    ``RESUMABLE_CHUNK_BYTES`` pieces, so only one chunk is ever in memory (a
+    source_url whose HEAD answers no content-length downloads fully first
+    and keeps the multipart ceiling). The connection's OAuth grant must
+    include the ``youtube.upload`` scope; a read-only token fails with the
+    API's HTTP 403. The output carries the created video's facts:
+    ``video_id``, ``title``, ``privacy_status``, ``upload_status``, ``url``.
     """
     connection = _youtube_connection(action["connection_id"])
-    transport = transport or base._default_transport
     access_token, _info = tokens.get_access_token(connection, transport=transport)
     title = render(str(action.get("title") or ""), event, steps).strip()
     if not title:
@@ -297,12 +539,18 @@ def run_youtube_upload_video(action, event, *, transport=None, steps=None):
         raise ValueError(
             "youtube_upload_video privacy_status must be one of: "
             f"{', '.join(PRIVACY_STATUSES)}")
-    content = _video_content(action, event, steps, transport=transport)
+    metadata = _video_metadata(action, event, steps, title, privacy_status)
+    kind, value = _rendered_source(action, event, steps)
+    total = _source_length(kind, value, transport=transport)
+    if total is not None and total > MAX_VIDEO_BYTES:
+        return _resumable_upload(access_token, metadata,
+                                 _range_reader(kind, value, transport=transport),
+                                 total, transport=transport)
+    content = _fetch_all(kind, value, transport=transport)
     if len(content) > MAX_VIDEO_BYTES:
         raise ValueError(
             "youtube_upload_video stages the video in memory, capped at "
             f"{MAX_VIDEO_BYTES} bytes (got {len(content)}): keep the source modest")
-    metadata = _video_metadata(action, event, steps, title, privacy_status)
     url = UPLOAD_URL + "?" + urllib.parse.urlencode({
         "uploadType": "multipart",
         "part": "snippet,status",
@@ -313,28 +561,15 @@ def run_youtube_upload_video(action, event, *, transport=None, steps=None):
     }
     body = _multipart_body(metadata, content, MEDIA_CONTENT_TYPE, UPLOAD_BOUNDARY)
     try:
-        status, response = transport("POST", url, headers=headers, body=body,
-                                     timeout=UPLOAD_TIMEOUT)
+        status, response, _response_headers = _http(
+            transport, "POST", url, headers=headers, body=body,
+            timeout=UPLOAD_TIMEOUT)
     except Exception as exc:
         raise RuntimeError(f"youtube upload unreachable: {type(exc).__name__}") from None
     if status >= 300:
         raise RuntimeError(
             f"youtube upload returned HTTP {status}{_response_detail(response)}")
-    try:
-        result = json.loads(response.decode() or "{}")
-    except (ValueError, UnicodeDecodeError):
-        result = {}
-    video = result if isinstance(result, dict) else {}
-    snippet = video.get("snippet") if isinstance(video.get("snippet"), dict) else {}
-    video_status = video.get("status") if isinstance(video.get("status"), dict) else {}
-    video_id = video.get("id")
-    return {
-        "video_id": video_id,
-        "title": snippet.get("title"),
-        "privacy_status": video_status.get("privacyStatus"),
-        "upload_status": video_status.get("uploadStatus"),
-        "url": f"https://www.youtube.com/watch?v={video_id}" if video_id else None,
-    }
+    return _parse_video_response(response)
 
 
 # --- youtube_add_to_playlist / youtube_update_video: the write-back staples ----

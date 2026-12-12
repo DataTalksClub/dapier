@@ -87,6 +87,7 @@ The project's current Dapier scopes are:
 | `https://www.googleapis.com/auth/calendar.freebusy` | Read free/busy availability | Sensitive |
 | `https://www.googleapis.com/auth/calendar.events.owned` | Read and edit events owned by the user | Sensitive |
 | `https://www.googleapis.com/auth/youtube.readonly` | Read the user's YouTube channel and published videos | Sensitive |
+| `https://www.googleapis.com/auth/youtube.upload` | Upload videos to the user's YouTube channel | Sensitive |
 | `https://www.googleapis.com/auth/userinfo.email` | Identify the consenting account | Basic identity |
 | `https://www.googleapis.com/auth/drive.readonly` | Read and download all files in Drive; accepted by the Drive Changes API | Restricted |
 | `https://www.googleapis.com/auth/documents` | Read, create, edit, and delete all Docs for the user | Sensitive |
@@ -317,7 +318,8 @@ with Gmail/Drive's own 403 plus a hint to widen the grant via
 - Create **Google Calendar → Create new** in the console. It requests
   `calendar.freebusy`, `calendar.events.owned`, and `userinfo.email` by
   default. Approve from the Google account that should own this connection.
-- Create **YouTube → Create new** and approve `youtube.readonly`. Dapier
+- Create **YouTube → Create new** and approve `youtube.readonly` plus
+  `youtube.upload`. Dapier
   verifies the channel. If it finds no channel, use the Brand Account that
   owns it and reconnect.
 - If the Google account has no usable refresh token yet, complete the consent
@@ -337,7 +339,7 @@ title changes or provider retries. Failed steps can retry. Execution records
 retain this protection for 90 days; explicit CLI or console replays get a new
 identity and can run again. Existing WebSub execution records remain compatible.
 
-1. Connect the channel (OAuth, `youtube.readonly`) as described above.
+1. Connect the channel (OAuth, `youtube.readonly` plus `youtube.upload`) as described above.
 2. Create a workflow item with `connector: youtube`,
    `event: video.published`, and a `channel_id` filter (for example
    `channel_id: {equals: UC…}`). A renewal schedule runs every four days and
@@ -370,7 +372,7 @@ documented notification when none exists).
 ## YouTube upload video
 
 The **Upload video** action (`youtube_upload_video`) posts one video to the
-connected channel through the Data API's multipart `videos.insert`. The bytes
+connected channel through the Data API's `videos.insert`. The bytes
 come from exactly one of `source_url` (a download URL), a staged
 `source_s3: {bucket, key}` object (e.g. `dropbox_read_file`'s output), or
 inline `content`. Metadata: `title` (required), optional `description`,
@@ -381,19 +383,22 @@ other choices. Output: `{video_id, title, privacy_status, upload_status,
 url}`, with `url` the `https://www.youtube.com/watch?v=<id>` watch link.
 
 Scope caveat: **uploading needs the `youtube.upload` scope
-(`https://www.googleapis.com/auth/youtube.upload`), and Dapier connections
-request only `youtube.readonly` today.** A read-only token fails the upload
-with the API's HTTP 403. Enabling the action end to end means adding
-`youtube.upload` to the Google Cloud project's scope table (the project
-currently lists only `youtube.readonly`, and scope additions need the
-project owner's approval — see the governance note under *Current
-configuration*), adding the scope to the Dapier YouTube connection with
-`dapier connections edit`, and reconnecting the channel so consent covers
-it.
+(`https://www.googleapis.com/auth/youtube.upload`)**, and a read-only token
+fails the upload with the API's HTTP 403. New YouTube connections request
+both `youtube.readonly` and `youtube.upload` (the console's YouTube card and
+the services catalog agree — see the console/catalog parity test); existing
+connections gain the scope with `dapier connections edit <id> --scopes …`
+plus a re-consent (`dapier connections connect <id>`), after allowing
+`youtube.upload` in the Google Cloud project's scope table (scope additions
+need the project owner's approval — see the governance note under *Current
+configuration*).
 
-The upload stages the whole video in memory (the Lambda has no scratch
-disk), so sources should stay modest: Dapier rejects anything larger than
-100 MB with a clear error rather than exhausting the run.
+Sources at or under 100 MB upload multipart in one shot. Larger sources
+stream through a resumable `videos.insert` session in 8 MiB chunks, so a
+multi-hundred-megabyte recording never stages fully in memory; only one
+chunk is held at a time. A `source_url` whose HEAD answers no
+content-length downloads fully first and keeps the 100 MB ceiling — stage
+such files to S3 and use `source_s3 {bucket, key}` instead.
 
 ## YouTube playlists
 
@@ -640,16 +645,16 @@ YouTube is a Google OAuth connection (provider `youtube`) on the shared
 Google client. The [Google guide) is the source of truth for:
 
 - creating and connecting the channel — OAuth consent with
-  `youtube.readonly`, channel verification, and the Brand Account fallback
+  `youtube.readonly` plus `youtube.upload`, channel verification, and the Brand Account fallback
   when no channel is found ([Google setup](#google-cloud-scope-configuration)
   and [account connections](#calendar-youtube-and-other-accounts));
 - the `video.published` push trigger — YouTube's PubSubHubbub feed on the
   shared `/hooks/youtube` callback, the hub secret, and the five-day
   renewal schedule ([YouTube video push](#youtube-video-push-websub));
 - the **Upload video** action and its scope caveat: uploading needs
-  `https://www.googleapis.com/auth/youtube.upload`, and Dapier connections
-  request only `youtube.readonly` today — a read-only token fails the
-  upload with HTTP 403 ([YouTube upload video](#youtube-upload-video)).
+  `https://www.googleapis.com/auth/youtube.upload` — new connections request
+  it alongside `youtube.readonly`, existing ones gain it through
+  `connections edit --scopes` plus a re-consent ([YouTube upload video](#youtube-upload-video)).
 
 This page is the YouTube-specific rest: triggers without webhooks, the
 action catalog, and discovery.
@@ -691,7 +696,7 @@ All actions take `connection_id`.
 | --- | --- | --- |
 | `youtube_find_video` | `search.list` | top videos for a search query |
 | `youtube_find_playlist_items` | `playlistItems.list` | one playlist's videos, newest first; `playlist_id` from the playlists discovery |
-| `youtube_upload_video` | `videos.insert` (multipart) | needs the `youtube.upload` scope ([caveat](#youtube-upload-video)); bytes from exactly one of `source_url`, staged `source_s3 {bucket, key}`, or inline `content`; `privacy_status` defaults to unlisted; ~100 MB ceiling |
+| `youtube_upload_video` | `videos.insert` (multipart up to 100 MB, resumable above) | needs the `youtube.upload` scope ([caveat](#youtube-upload-video)); bytes from exactly one of `source_url`, staged `source_s3 {bucket, key}`, or inline `content`; large sources stream in 8 MiB chunks without staging fully in memory; `privacy_status` defaults to unlisted |
 | `youtube_add_to_playlist` | `playlistItems.insert` | adds one video to an editable playlist; an already-present video surfaces YouTube's `videoAlreadyInPlaylist` error rather than duplicating silently |
 | `youtube_update_video` | `videos.update` (snippet) | title required — YouTube replaces the whole snippet, so pass `category_id` (and the description, which an omitted value clears) when they matter |
 

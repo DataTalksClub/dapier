@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+`youtube_upload_video` streams sources larger than 100 MB through a
+resumable `videos.insert` session in 8 MiB chunks, so a multi-hundred-megabyte
+recording uploads without staging the whole file in memory (intake
+c3dcd096). Small sources keep the one-shot multipart upload. The YouTube
+connection default gains the `youtube.upload` scope (the console YouTube
+card, the services catalog's `default_scopes`) alongside `youtube.readonly`:
+new connections consent to uploads up front, and existing ones gain it with
+`dapier connections edit <id> --scopes …` plus a re-consent (`dapier
+connections connect <id>`) after the project owner allows the scope in the
+Google Cloud scope table. Grants are still the connection's own scopes.
+
 `gmail` / `message.received` events carry two more fields: `links` (the
 hrefs of the message's HTML body, unique, in document order, at most 50) and
 `labels` (the message's label ids). An HTML-only message — Zoom's

@@ -97,13 +97,16 @@ register(Action(
     type="youtube_upload_video",
     label="Upload video",
     description=("Upload one video to the connection's YouTube channel (YouTube Data "
-                 "API videos.insert, multipart; Zapier's Upload Video). Content comes "
+                 "API videos.insert; Zapier's Upload Video). Content comes "
                  "from exactly one of source_url (a download URL), source_s3 "
                  "{bucket, key} (a staged object, e.g. dropbox_read_file's output), or "
-                 "inline content; bytes stage in memory, so keep sources modest "
-                 "(~100 MB ceiling). Output: {video_id, title, privacy_status, "
-                 "upload_status, url}. The connection's OAuth grant needs the "
-                 "youtube.upload scope (read-only tokens get HTTP 403)."),
+                 "inline content. Sources at or under 100 MB upload multipart in one "
+                 "shot; larger sources stream through a resumable session in 8 MiB "
+                 "chunks, so large files never stage fully in memory (a source_url "
+                 "whose HEAD answers no content-length downloads fully first and "
+                 "keeps the 100 MB ceiling). Output: {video_id, title, "
+                 "privacy_status, upload_status, url}. The connection's OAuth grant "
+                 "needs the youtube.upload scope (read-only tokens get HTTP 403)."),
     icon="youtube",
     run=lambda action, event, workflow_id, steps=None: run_youtube_upload_video(
         action, event, steps=steps),

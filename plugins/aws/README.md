@@ -152,7 +152,8 @@ and their `{bucket, key}` output plugs straight into the `source_s3` input
 of `s3_upload`, `drive_upload_file`, `slack_upload_file`,
 `telegram_send_photo` / `telegram_send_document`, and
 `youtube_upload_video`. Staging is in memory (the Lambda has no scratch
-disk), so keep sources modest.
+disk), so keep sources modest — except `youtube_upload_video`, which streams
+sources over 100 MB through a resumable session instead of staging them.
 
 ## Gotchas
 
