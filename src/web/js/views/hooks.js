@@ -78,7 +78,7 @@ function verification(hook) {
 }
 
 function formatSize(bytes) {
-  if (bytes == null) return '—';
+  if (bytes == null) return 'N/A';
   return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
 }
 
@@ -86,7 +86,7 @@ function responseLabel(row) {
   if (row.response_status) return `<span class="mono">${escapeHtml(row.response_status)}</span>`;
   // Telegram answers are fixed by the intake; only webhook
   // requests record theirs.
-  return '<span class="muted-cell">—</span>';
+  return '<span class="muted-cell">N/A</span>';
 }
 
 /* --- endpoints (the tab's sources) ----------------------------------------------- */
@@ -132,7 +132,7 @@ function endpointRow(hook) {
     selected: filter === hook.hook_id,
     lines: [
       `<span class="source-url"><code class="clip" title="${escapeHtml(hook.url || '')}">${escapeHtml(hook.url || '')}</code><button class="icon-button hook-copy" type="button" data-copy="${escapeHtml(hook.url || '')}" aria-label="Copy ${name} URL" title="Copy URL"><i data-lucide="copy"></i></button></span>`,
-      { html: `<span>${escapeHtml(KIND_LABEL[kind] || kind)}${hook.description ? ` · ${escapeHtml(hook.description)}` : ''}</span>`, title: [verification(hook), hook.description].filter(Boolean).join(' — ') },
+      { html: `<span>${escapeHtml(KIND_LABEL[kind] || kind)}${hook.description ? ` · ${escapeHtml(hook.description)}` : ''}</span>`, title: [verification(hook), hook.description].filter(Boolean).join('; ') },
       startsLine(hook),
       health.last ? `<span>Last call ${escapeHtml(ago(health.last))}</span>` : '',
     ],
@@ -145,12 +145,12 @@ function deliveryRow(row) {
   const id = escapeHtml(row.delivery_id);
   const badges = [row.test && '<span class="dk-badge badge-muted">test</span>', row.replay && '<span class="dk-badge badge-muted">replay</span>'].filter(Boolean).join('');
   const facts = [KIND_LABEL[row.kind] ? `${KIND_LABEL[row.kind]} ${row.kind === 'webhook' ? 'request' : 'update'}` : 'Request', formatSize(row.size_bytes),
-    row.response_status ? `answered ${row.response_status}` : ''].filter((part) => part && part !== '—');
+    row.response_status ? `answered ${row.response_status}` : ''].filter((part) => part && part !== 'N/A');
   return activityRow({
     attrs: `data-delivery="${id}"`,
     label: `Open delivery to ${row.hook || 'hook'}`,
     when: whenHtml(row.received_at),
-    primary: `<span class="mono">${escapeHtml(row.hook || '—')}</span>${badges}`,
+    primary: `<span class="mono">${escapeHtml(row.hook || 'N/A')}</span>${badges}`,
     secondary: escapeHtml(facts.join(' · ')),
     outcome: outcomeLine(row),
   });
@@ -456,7 +456,7 @@ function openHookDialog(hook) {
   // is replaced or explicitly cleared.
   const signed = Boolean(hook && hook.signed);
   form.secret.value = '';
-  form.secret.placeholder = signed ? '(configured — leave empty to keep)' : 'shared secret';
+  form.secret.placeholder = signed ? '(configured, leave empty to keep)' : 'shared secret';
   form.signature_header.value = signed ? (hook.signature_header || '') : '';
   form.clear_secret.checked = false;
   $('#hook-clear-secret-field').hidden = !signed;

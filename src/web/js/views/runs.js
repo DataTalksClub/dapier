@@ -111,13 +111,13 @@ function statusCell(run) {
 
 function runRow(run) {
   const name = run.workflow_id ? workflowName(run.workflow_id) : 'Run';
-  const started = formatTimestamp(run.started_at) || '—';
+  const started = formatTimestamp(run.started_at) || 'N/A';
   return `<tr class="run-open" data-run="${escapeHtml(run.run_id)}" role="button" tabindex="0">
     <td class="cell-title run-name"><span class="cell-name workflow-label clip" title="${escapeHtml(run.workflow_id || name)}">${workflowLabelHtml(run.workflow_id)}</span></td>
     <td class="run-trigger" data-label="Trigger"${run.connector ? '' : ' data-empty'}><span class="clip" title="${escapeHtml(machineTrigger(run))}">${escapeHtml(triggerLabel(run))}</span>${run.event_summary
       ? `<span class="cell-note clip run-event-summary" title="${escapeHtml(run.event_summary)}">${escapeHtml(run.event_summary)}</span>` : ''}</td>
     <td class="run-status" data-label="Status">${statusCell(run)}</td>
-    <td class="num mono run-steps" data-label="Steps">${run.steps ?? '—'}</td>
+    <td class="num mono run-steps" data-label="Steps">${run.steps ?? 'N/A'}</td>
     <td class="mono muted-cell nowrap run-when" data-label="Started">${escapeHtml(started)}</td>
   </tr>`;
 }
@@ -299,7 +299,7 @@ $('#runs-export').addEventListener('click', async (event) => {
     link.download = data.filename || 'dapier-runs.csv';
     link.click();
     URL.revokeObjectURL(url);
-    notice(`Exported ${data.count || 0} runs${data.truncated ? ' (capped — narrow the filters for the rest)' : ''}`);
+    notice(`Exported ${data.count || 0} runs${data.truncated ? ' (capped, narrow the filters for the rest)' : ''}`);
   } catch (error) {
     notice(error.message, true);
   } finally {
@@ -662,7 +662,7 @@ document.addEventListener('click', async (event) => {
       body: JSON.stringify({ workflow_id: workflowId }),
     });
     notice(`Replayed ${data.replayed} failed run(s) of ${workflowId}` +
-      (data.skipped ? ` — ${data.skipped} skipped (no recorded event data)` : '') + '.');
+      (data.skipped ? ` (${data.skipped} skipped, no recorded event data)` : '') + '.');
     fetchRunsPage(); // the replayed rows re-enter history as running
   } catch (error) {
     notice(error.message, true);

@@ -84,7 +84,7 @@ export function openWorkflow(id) {
     <div class="detail-summary">
       ${workflowState(workflow)}
       ${workflow.source ? `<code>workflows/${escapeHtml(workflow.source)}</code>` : ''}
-      ${workflow.auto_paused ? `<p class="sub">Paused by the engine after ${escapeHtml(String(workflow.failures || 0))} failed run(s) ${escapeHtml(formatTimestamp(workflow.auto_paused_at) || '')} — last error: ${escapeHtml(workflow.auto_paused_reason || 'unknown')}. Turn the workflow off and on again (or Resume) to clear it.</p>` : ''}
+      ${workflow.auto_paused ? `<p class="sub">Paused by the engine after ${escapeHtml(String(workflow.failures || 0))} failed run(s) ${escapeHtml(formatTimestamp(workflow.auto_paused_at) || '')}; last error: ${escapeHtml(workflow.auto_paused_reason || 'unknown')}. Turn the workflow off and on again (or Resume) to clear it.</p>` : ''}
     </div>
     <section class="detail-block">
       <h3>Trigger${many ? 's' : ''}</h3>
@@ -128,9 +128,9 @@ function render(section) {
   if (['workflows', 'activity'].includes(section) && data.workflows && data.runs) {
     $('#overview-runs').innerHTML = model.runs.slice(0, 6).map((run) =>
       `<button type="button" class="home-result workflow-run-link" data-run="${escapeHtml(run.run_id)}" aria-label="Open run of ${escapeHtml(workflowName(run.workflow_id || 'workflow'))}">
-        <span class="home-row-main"><span class="cell-name workflow-label" title="${escapeHtml(run.workflow_id || '')}">${workflowLabelHtml(run.workflow_id)}</span>${run.stalled ? `<span class="home-row-sub" title="Stalled at ${escapeHtml(run.stalled_step || 'a step')} — the worker stopped mid-step; replay to continue">Stalled at ${escapeHtml(run.stalled_step || 'a step')}</span>` : (run.failed_step ? `<span class="home-row-sub" title="Failed at ${escapeHtml(run.failed_step)}">Failed at ${escapeHtml(run.failed_step)}</span>` : '')}</span>
+        <span class="home-row-main"><span class="cell-name workflow-label" title="${escapeHtml(run.workflow_id || '')}">${workflowLabelHtml(run.workflow_id)}</span>${run.stalled ? `<span class="home-row-sub" title="Stalled at ${escapeHtml(run.stalled_step || 'a step')} : the worker stopped mid-step; replay to continue">Stalled at ${escapeHtml(run.stalled_step || 'a step')}</span>` : (run.failed_step ? `<span class="home-row-sub" title="Failed at ${escapeHtml(run.failed_step)}">Failed at ${escapeHtml(run.failed_step)}</span>` : '')}</span>
         <span class="home-result-status">${runStatusLine(run)}</span>
-        <span class="home-result-when mono">${escapeHtml(formatTimestamp(run.started_at) || '—')}</span>
+        <span class="home-result-when mono">${escapeHtml(formatTimestamp(run.started_at) || 'N/A')}</span>
       </button>`).join('');
     $('#overview-runs-empty').hidden = model.runs.length > 0;
   }
@@ -231,7 +231,7 @@ function paintWorkflows() {
       ${location}
       <td class="workflow-latest" data-label="Latest run">${recent ? `<button class="workflow-run-link" type="button" aria-label="Inspect latest run of ${name}" title="${escapeHtml(runStatusTitle(recent) || statusLabel(recent.status))} · ${when}" data-run="${escapeHtml(recent.run_id)}">${runStatusDot(recent)}<span>${when}</span></button>` : `<span class="muted-cell">${state.loadedSections.has('activity') ? 'No runs yet' : 'Loading…'}</span>`}</td>
       <td data-label="State"><div class="workflow-state-control">${workflow.auto_paused
-          ? `${statusLine('auto-paused', { 'auto-paused': 'Auto-paused' })}<span class="visually-hidden">${Number(workflow.failures || 0)} failed runs</span><button type="button" class="dk-button dk-button--secondary workflow-resume" data-file="${escapeHtml(workflow.source || '')}" ${sourceButtons} title="Re-enable — clears the auto-pause and resets the failure streak">Resume</button>`
+          ? `${statusLine('auto-paused', { 'auto-paused': 'Auto-paused' })}<span class="visually-hidden">${Number(workflow.failures || 0)} failed runs</span><button type="button" class="dk-button dk-button--secondary workflow-resume" data-file="${escapeHtml(workflow.source || '')}" ${sourceButtons} title="Re-enable: clears the auto-pause and resets the failure streak">Resume</button>`
           : `<button type="button" class="workflow-switch workflow-toggle" role="switch" aria-checked="${workflow.enabled ? 'true' : 'false'}" aria-label="Enable ${name}" data-file="${escapeHtml(workflow.source || '')}" data-enabled="${workflow.enabled ? 'true' : 'false'}" ${sourceButtons}><span class="workflow-switch-track" aria-hidden="true"></span><span aria-hidden="true">${workflow.enabled ? 'On' : 'Off'}</span></button>`}
       </div></td>
       <td class="action-cell workflow-actions" data-label="Manage">${rowActions('', [
@@ -260,7 +260,7 @@ function paintWorkflows() {
   empty.hidden = listed.length > 0;
   if (emptyTitle) emptyTitle.textContent = scheduledOnly ? 'Scheduled jobs live under Schedules' : (emptyTitle.dataset.default || '');
   if (emptyText) emptyText.textContent = scheduledOnly
-    ? 'Every workflow here runs on a cron or rate schedule — open the Schedules tab to see them.'
+    ? 'Every workflow here runs on a cron or rate schedule. Open the Schedules tab to see them.'
     : (emptyText.dataset.default || '');
   $('#workflow-filter-empty').hidden = listed.length === 0 || shown.length > 0;
   $('#workflow-table-wrap').hidden = shown.length === 0;
@@ -341,8 +341,8 @@ function renderErrors() {
     const error = String(row.last_error || '');
     return `<tr><td class="cell-title"><button type="button" class="cell-name workflow-runs clip" data-workflow="${escapeHtml(row.workflow_id)}" data-status="problems" title="${escapeHtml(row.workflow_id)}">${escapeHtml(workflowName(row.workflow_id))}</button></td>`
       + `<td class="num mono" data-label="Failed">${escapeHtml(row.failed_runs)}</td>`
-      + `<td class="mono muted-cell nowrap" data-label="Last failure">${escapeHtml(formatTimestamp(row.last_failed_at) || '—')}</td>`
-      + `<td class="muted-cell" data-label="Error"${error ? '' : ' data-empty'}><span class="clamp-2" title="${escapeHtml(error)}">${escapeHtml(error || '—')}</span></td></tr>`;
+      + `<td class="mono muted-cell nowrap" data-label="Last failure">${escapeHtml(formatTimestamp(row.last_failed_at) || 'N/A')}</td>`
+      + `<td class="muted-cell" data-label="Error"${error ? '' : ' data-empty'}><span class="clamp-2" title="${escapeHtml(error)}">${escapeHtml(error || 'N/A')}</span></td></tr>`;
   }).join('');
   $('#overview-errors-empty').hidden = rows.length > 0;
   $('#overview-errors-table').hidden = rows.length === 0;
@@ -412,10 +412,10 @@ function renderQuota() {
   const period = humanMonth(quota.month);
   if (quota.enabled) {
     const left = quota.remaining;
-    line.textContent = `Monthly limit ${quota.limit} — ${used} used`
+    line.textContent = `Monthly limit ${quota.limit}: ${used} used`
       + (left != null ? `, ${left} left for ${period}.` : ` for ${period}.`);
   } else {
-    line.textContent = `No monthly limit — ${used} tasks used in ${period}.`;
+    line.textContent = `No monthly limit. ${used} tasks used in ${period}.`;
   }
   if (summary) {
     summary.textContent = quota.enabled
@@ -431,7 +431,7 @@ $('#quota-form').addEventListener('submit', async (event) => {
   const limit = raw === '' ? 'off' : Number(raw);
   try {
     await api('/api/admin/quota', { method: 'PUT', body: JSON.stringify({ limit }) });
-    notice(limit === 'off' ? 'Task quota removed — usage is uncapped again.'
+    notice(limit === 'off' ? 'Task quota removed. Usage is uncapped again.'
                            : `Monthly task quota set to ${limit}.`);
     await refresh();
   } catch (error) {
@@ -552,9 +552,9 @@ function fetchVersions(file, signal) {
 function renderVersions(data) {
   const rows = (data.versions || []).map((version) => `<tr>
     <td class="mono">v${version.revision}${version.current ? ' <span class="muted-cell">(current)</span>' : ''}</td>
-    <td data-label="When" class="mono muted-cell">${escapeHtml(formatTimestamp(version.published_at) || version.published_at || '—')}</td>
+    <td data-label="When" class="mono muted-cell">${escapeHtml(formatTimestamp(version.published_at) || version.published_at || 'N/A')}</td>
     <td data-label="Change">${escapeHtml(version.cause || 'save')}</td>
-    <td data-label="By" class="mono muted-cell">${escapeHtml(version.published_by || '—')}</td>
+    <td data-label="By" class="mono muted-cell">${escapeHtml(version.published_by || 'N/A')}</td>
     <td data-label="State">${version.enabled ? 'On' : 'Off'}</td>
     <td class="action-cell" data-label="Manage">${version.current ? '' : `<button type="button" class="dk-button dk-button--secondary version-restore" data-revision="${version.revision}">Restore</button>`}</td>
   </tr>`).join('');
@@ -584,7 +584,7 @@ export function openVersions(id, trigger) {
   if (!workflow || !workflow.source) return undefined;
   return openWhenReady(trigger, 'version history', (signal) => fetchVersions(workflow.source, signal), (data) => {
     const dialog = $('#versions-dialog');
-    $('#versions-title').textContent = `Version history — ${workflow.id}`;
+    $('#versions-title').textContent = `Version history: ${workflow.id}`;
     dialog.dataset.file = workflow.source;
     $('#versions-feedback').hidden = true;
     renderVersions(data);
@@ -614,7 +614,7 @@ export async function restoreVersion(button) {
       body: JSON.stringify({ revision: Number(revision) }),
     });
     feedback.textContent = data.published
-      ? `Restored v${revision} — live now.`
+      ? `Restored v${revision}: live now.`
       : `Restored v${revision}. The deploy pipeline publishes it in a few minutes.`;
     feedback.hidden = false;
     await refresh();
@@ -675,7 +675,7 @@ if (sendDigestButton) sendDigestButton.addEventListener('click', async () => {
   try {
     const data = await api('/api/admin/errors/digest', { method: 'POST', body: '{}' });
     notice(data.skipped
-      ? `Nothing failed in the last ${data.window_days || 1} day(s) — no digest sent.`
+      ? `Nothing failed in the last ${data.window_days || 1} day(s), so no digest sent.`
       : `Digest sent to ${data.to} (${data.total_failed_runs} failed).`);
   } catch (error) {
     notice(error.message, true);
@@ -721,8 +721,8 @@ async function bulkToggle(action, button) {
     });
     const failed = (data.results || []).filter((result) => !result.ok);
     notice(failed.length
-      ? `${data.ok || 0} of ${data.requested || ids.length} ${action}d; ${failed.length} failed: ${failed.map((result) => `${result.id} — ${result.error}`).join('; ')}`
-      : `${data.ok ?? ids.length} workflow${ids.length === 1 ? '' : 's'} ${action}d — live now.`);
+      ? `${data.ok || 0} of ${data.requested || ids.length} ${action}d; ${failed.length} failed: ${failed.map((result) => `${result.id}: ${result.error}`).join('; ')}`
+      : `${data.ok ?? ids.length} workflow${ids.length === 1 ? '' : 's'} ${action}d: live now.`);
     selectedWorkflows.clear();
     await refresh();
   } catch (error) {
@@ -751,8 +751,8 @@ async function bulkToggleShown(action, button) {
     });
     const failed = (data.results || []).filter((result) => !result.ok);
     notice(failed.length
-      ? `${data.ok || 0} of ${data.requested || ids.length} ${done}; failures: ${failed.map((result) => `${result.id} — ${result.error}`).join('; ')}`
-      : `${data.ok ?? ids.length} workflow${ids.length === 1 ? '' : 's'} ${done} — live now.`);
+      ? `${data.ok || 0} of ${data.requested || ids.length} ${done}; failures: ${failed.map((result) => `${result.id}: ${result.error}`).join('; ')}`
+      : `${data.ok ?? ids.length} workflow${ids.length === 1 ? '' : 's'} ${done}: live now.`);
     await refresh();
   } catch (error) {
     notice(error.message, true);
@@ -775,7 +775,7 @@ document.addEventListener('click', async (event) => {
   const dialog = $('#workflow-delete-confirm-dialog');
   $('#workflow-delete-confirm-message').textContent =
     `Delete ${button.dataset.workflow} permanently? `
-    + (workflow && workflow.enabled ? 'The workflow is On — deleting stops it immediately. ' : '')
+    + (workflow && workflow.enabled ? 'The workflow is On, so deleting stops it immediately. ' : '')
     + `Its version history is removed and workflows/${button.dataset.file} is deleted from the repository. Past runs stay in history. This cannot be undone.`;
   dialog.returnValue = '';
   dialog.showModal();
@@ -800,7 +800,7 @@ $('#workflow-table').addEventListener('click', (event) => {
   const button = event.target.closest('.workflow-tags');
   if (!button || button.disabled || !button.dataset.file) return;
   const dialog = $('#workflow-tags-dialog');
-  $('#workflow-tags-title').textContent = `Tags — ${button.dataset.workflow || button.dataset.file.replace(/\.yaml$/, '')}`;
+  $('#workflow-tags-title').textContent = `Tags: ${button.dataset.workflow || button.dataset.file.replace(/\.yaml$/, '')}`;
   $('#workflow-tags-blurb').textContent = `Organize ${button.dataset.file} with labels you can filter the list by.`;
   $('#workflow-tags-input').value = button.dataset.tags || '';
   const error = $('#workflow-tags-error');
@@ -842,7 +842,7 @@ $('#workflow-table').addEventListener('click', (event) => {
   const button = event.target.closest('.workflow-folder');
   if (!button || button.disabled || !button.dataset.file) return;
   const dialog = $('#workflow-folder-dialog');
-  $('#workflow-folder-title').textContent = `Folder — ${button.dataset.workflow || button.dataset.file.replace(/\.yaml$/, '')}`;
+  $('#workflow-folder-title').textContent = `Folder: ${button.dataset.workflow || button.dataset.file.replace(/\.yaml$/, '')}`;
   $('#workflow-folder-blurb').textContent = `File ${button.dataset.file} under a folder you can filter the list by.`;
   $('#workflow-folder-input').value = button.dataset.folder || '';
   const error = $('#workflow-folder-error');
@@ -884,7 +884,7 @@ $('#workflow-table').addEventListener('click', async (event) => {
     await navigator.clipboard.writeText(button.dataset.workflow);
     notice(`Copied workflow id ${button.dataset.workflow}.`);
   } catch (_) {
-    notice(`Copy failed — the id is ${button.dataset.workflow}.`, true);
+    notice(`Copy failed. The id is ${button.dataset.workflow}.`, true);
   }
 });
 
@@ -902,7 +902,7 @@ $('#workflow-table').addEventListener('click', async (event) => {
       body: '{}',
     });
     const newId = String(data.file || '').replace(/\.yaml$/, '') || button.dataset.workflow;
-    notice(`Duplicated ${button.dataset.workflow} as ${newId}${data.published ? ' — live now' : ''}.`);
+    notice(`Duplicated ${button.dataset.workflow} as ${newId}${data.published ? ': live now' : ''}.`);
     await refresh();
   } catch (error) {
     notice(error.message, true);
@@ -957,7 +957,7 @@ document.addEventListener('click', async (event) => {
       body: JSON.stringify({ enabled: true }),
     });
     await refresh();
-    notice('Workflow resumed — the auto-pause is cleared.');
+    notice('Workflow resumed. The auto-pause is cleared.');
   } catch (error) {
     notice(error.message, true);
   } finally {

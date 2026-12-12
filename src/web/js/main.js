@@ -101,7 +101,7 @@ $('#import-yaml-input').addEventListener('change', async (event) => {
       method: 'PUT',
       body: JSON.stringify({ yaml }),
     });
-    notice(`Imported ${data.file || file.name}${data.published ? ' — live now' : ' as a draft — publish it from the designer to go live'}.`);
+    notice(`Imported ${data.file || file.name}${data.published ? ': live now' : ' as a draft. Publish it from the designer to go live'}.`);
     await refresh();
   } catch (error) {
     notice(error.message, true);

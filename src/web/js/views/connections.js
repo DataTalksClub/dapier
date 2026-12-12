@@ -86,7 +86,7 @@ const CONNECT_SERVICES = {
   },
   telegram: {
     label: 'Telegram',
-    blurb: 'Message triggers and bot posts — paste a bot token from @BotFather.',
+    blurb: 'Message triggers and bot posts: paste a bot token from @BotFather.',
     provider: 'telegram',
     connectionId: 'telegram-bot',
     scopes: [],
@@ -551,7 +551,7 @@ function renderConnectList(connections) {
     return `<li class="connect-card">
       <span class="connect-title">${serviceMark(meta.provider === 'zoom' ? 'zoom' : serviceId)}<span class="connect-name">${meta.label}</span></span>
       <span class="connect-blurb">${meta.blurb}${needsClient ? ` <span class="connect-pending">Set up the ${escapeHtml(clientProvider)} OAuth client in <a href="/credentials">App setup</a> first.</span>` : ''}</span>
-      <button class="dk-button dk-button--secondary dk-button--sm connect-button" data-service="${serviceId}" type="button" aria-label="${escapeHtml(`${addLabel} — ${meta.label}`)}">${addLabel}</button>
+      <button class="dk-button dk-button--secondary dk-button--sm connect-button" data-service="${serviceId}" type="button" aria-label="${escapeHtml(`${addLabel}: ${meta.label}`)}">${addLabel}</button>
     </li>`;
   }).join('');
 }
@@ -849,7 +849,7 @@ export function openEditConnection(connectionId, serviceId = '') {
   form.token.placeholder = zoomWebhook ? 'Secret Token from Zoom Marketplace' : 'xoxb-… or 123456:ABC-…';
   $('#edit-token-field .field-hint').textContent = zoomWebhook
     ? 'Leave blank to keep the stored secret. Replacing it requires Zoom to validate the callback again.'
-    : 'Leave blank to keep the stored token — it is re-verified on save.';
+    : 'Leave blank to keep the stored token. It is re-verified on save.';
   const cliRef = (connection.refs || [])[0];
   $('#edit-connection-cli').hidden = !cliRef;
   $('#edit-connection-cli').innerHTML = cliRef
@@ -1276,10 +1276,10 @@ $('#edit-connection-test').addEventListener('click', async (event) => {
   result.textContent = $('#edit-connection-form').dataset.provider === 'llm' ? 'Sending a short prompt…' : 'Testing connection…';
   try {
     const verdict = await api(`/api/admin/connections/${encodeURIComponent(connectionId)}/test`, { method: 'POST' });
-    const identity = verdict.identity?.name ? ` — ${verdict.identity.name}` : '';
+    const identity = verdict.identity?.name ? `: ${verdict.identity.name}` : '';
     const reply = verdict.reply ? ` · Reply: ${verdict.reply}` : '';
     const model = verdict.model ? ` · Model: ${verdict.model}` : '';
-    result.textContent = `${verdict.ok ? 'OK' : 'Failed'} — ${verdict.detail || 'no health check for this provider'}${identity}${model}${reply}`;
+    result.textContent = `${verdict.ok ? 'OK' : 'Failed'}: ${verdict.detail || 'no health check for this provider'}${identity}${model}${reply}`;
     result.hidden = false;
     result.classList.toggle('form-error', !verdict.ok);
   } catch (error) {
@@ -1321,7 +1321,7 @@ function openDiscover(connectionId, trigger) {
   return openWhenReady(trigger, 'data catalog', load, (catalog) => {
     discoverCatalog = { connectionId, resources: catalog.resources || [] };
     const connection = ((state.data || {}).connections || []).find((item) => item.connection_id === connectionId);
-    $('#connection-discover-title').textContent = `Explore data — ${connection ? accountLabel(connection) : connectionId}`;
+    $('#connection-discover-title').textContent = `Explore data: ${connection ? accountLabel(connection) : connectionId}`;
     $('#connection-discover-meta').textContent = connection ? `${connection.provider} · ${connectionId}` : connectionId;
     $('#discover-error').textContent = '';
     $('#discover-result').hidden = true;

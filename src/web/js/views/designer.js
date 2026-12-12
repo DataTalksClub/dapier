@@ -54,8 +54,8 @@ function applyMeta() {
     if (!editing) paintTitle(meta.name || (meta.saved ? meta.id : 'New workflow'));
     title.title = meta.editable
       ? (meta.nameSource === 'custom'
-        ? 'Click to rename — clear the name to use the generated one'
-        : 'Generated from the trigger and actions — click to rename')
+        ? 'Click to rename. Clear the name to use the generated one'
+        : 'Generated from the trigger and actions. Click to rename')
       : '';
   } else {
     title.title = '';

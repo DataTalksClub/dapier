@@ -107,7 +107,7 @@ export function runStatusDot(run) {
 export function resolvedLine(run) {
   if (!run || !run.resolved) return '';
   const why = run.resolved_reason === 'acknowledged'
-    ? 'Marked fixed by an operator — it stays in history but is no longer a problem.'
+    ? 'Marked fixed by an operator. It stays in history but is no longer a problem.'
     : 'Recovered: a later run of this workflow completed, so this failure no longer needs action.';
   const at = run.resolved_at ? ` Fixed ${formatTimestamp(run.resolved_at)}.` : '';
   return `<span class="status ok" title="${escapeHtml(why + at)}"><span class="status-dot" aria-hidden="true"></span>Fixed</span>`;
@@ -232,20 +232,20 @@ export function jsonBlock(value) {
 
 /* Human layer over machine data: the informative fields flattened to dotted
    paths (nested objects become one row each), long strings collapsed to one
-   line and truncated — the untouched JSON stays one click away below. */
+   line and truncated, the untouched JSON stays one click away below. */
 const DIGEST_ROWS = 10;
 const DIGEST_DEPTH = 3;
 const DIGEST_TEXT = 160;
 
 /* Fields that only add noise at digest level: nulls, empty strings, empty
-   objects. Zero and false stay — they usually are the answer. */
+   objects. Zero and false stay since they usually are the answer. */
 function emptyish(value) {
   return value === null || value === undefined || value === '' ||
     (typeof value === 'object' && !Array.isArray(value) && !Object.keys(value).length);
 }
 
 /* Most informative first: real text and meaningful flags outrank numbers,
-   id-shaped keys (`*_id`, `id`) sink — they are machine bookkeeping. Depth
+   id-shaped keys (`*_id`, `id`) sink: they are machine bookkeeping. Depth
    nudges toward near-root fields; equal scores keep their natural order. */
 const ID_KEY = /(^|_)(id|ids)$|_id$/;
 
@@ -295,7 +295,7 @@ export function dataBlock(value, { openRaw = false } = {}) {
     ? `<div><dt>${escapeHtml(key)}</dt><dd>${escapeHtml(text)}</dd></div>`
     : `<div class="json-digest-solo"><dd>${escapeHtml(text)}</dd></div>`).join('') +
     (rows.length > DIGEST_ROWS
-      ? `<div class="json-digest-rest"><dd>+ ${rows.length - DIGEST_ROWS} more fields — see raw JSON</dd></div>`
+      ? `<div class="json-digest-rest"><dd>+ ${rows.length - DIGEST_ROWS} more fields (see raw JSON)</dd></div>`
       : '');
   return `${digest ? `<dl class="json-digest">${digest}</dl>` : ''}
     <details class="json-raw"${openRaw ? ' open' : ''}><summary>Show raw JSON</summary>${jsonBlock(value)}</details>`;

@@ -37,7 +37,7 @@ function renderCredentials(credentials) {
       : '';
     return `<tr>
       <td class="cell-title"><span class="cell-name">${escapeHtml(name)}</span><div class="sub credential-test-result" role="status" hidden></div></td>
-      <td class="mono muted-cell nowrap" data-label="Updated"${credential.updated_at ? '' : ' data-empty'}>${credential.updated_at ? formatTimestamp(credential.updated_at) : '—'}</td>
+      <td class="mono muted-cell nowrap" data-label="Updated"${credential.updated_at ? '' : ' data-empty'}>${credential.updated_at ? formatTimestamp(credential.updated_at) : 'N/A'}</td>
       <td data-empty></td>
       <td data-label="Status">${statusLine(status)}</td>
       <td class="action-cell">${credential.provider === 'openrouter' ? `<div class="row-actions">${edit}${test}</div>` : rowActions(edit, [test], { id: `credential-menu-${provider}`, label: escapeHtml(name) })}</td>
@@ -59,7 +59,7 @@ async function testCredential(button) {
     const verdict = await api(`/api/admin/connections/${provider}/test`, { method: 'POST', body: '{}' });
     const reply = verdict.reply ? ` · Reply: ${verdict.reply}` : '';
     const model = verdict.model ? ` · Model: ${verdict.model}` : '';
-    result.textContent = `${verdict.ok ? 'OK' : 'Failed'} — ${verdict.detail || (verdict.ok ? 'connection OK' : 'check failed')}${model}${reply}`;
+    result.textContent = `${verdict.ok ? 'OK' : 'Failed'}: ${verdict.detail || (verdict.ok ? 'connection OK' : 'check failed')}${model}${reply}`;
     result.classList.toggle('form-error', !verdict.ok);
   } catch (error) {
     result.textContent = `Test failed: ${error.message}`;

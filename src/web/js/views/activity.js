@@ -56,7 +56,7 @@ export function ago(value) {
   return new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-export function whenHtml(value, empty = '—') {
+export function whenHtml(value, empty = 'N/A') {
   if (!value) return `<span class="muted-cell">${escapeHtml(empty)}</span>`;
   return `<time datetime="${escapeHtml(value)}" title="${escapeHtml(timeTitle(value))}">${escapeHtml(formatTimestamp(value) || String(value))}</time>`;
 }

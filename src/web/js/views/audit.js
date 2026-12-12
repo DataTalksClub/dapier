@@ -74,20 +74,20 @@ function outcomeParts(outcome) {
 
 function outcomeCell(outcome) {
   const value = String(outcome || '');
-  if (!value) return '<span class="muted-cell">—</span>';
+  if (!value) return '<span class="muted-cell">N/A</span>';
   const { problem, word } = outcomeParts(value);
   return `<span class="status ${problem ? 'err' : 'ok'}" title="${escapeHtml(value)}"><span class="status-dot" aria-hidden="true"></span><span class="status-text">${escapeHtml(word)}</span></span>`;
 }
 
 function clipCell(value, { mono = true } = {}) {
-  if (!value) return { html: '<span class="muted-cell">—</span>', empty: true };
+  if (!value) return { html: '<span class="muted-cell">N/A</span>', empty: true };
   return { html: `<span class="clip${mono ? ' mono' : ''}" title="${escapeHtml(value)}">${escapeHtml(value)}</span>`, empty: false };
 }
 
 function eventRow(item) {
   const resource = item.connection_id && item.connection_id !== 'unknown' ? item.connection_id : '';
   const cells = [
-    ['When', { html: `<span class="mono nowrap">${escapeHtml(formatTimestamp(item.timestamp) || '—')}</span>`, empty: false }, 'audit-when'],
+    ['When', { html: `<span class="mono nowrap">${escapeHtml(formatTimestamp(item.timestamp) || 'N/A')}</span>`, empty: false }, 'audit-when'],
     ['Action', { html: `<span class="cell-name clip" title="${escapeHtml(item.action || '')}">${escapeHtml(actionLabel(item.action))}</span>`, empty: false }, 'cell-title audit-action'],
     ['Resource', clipCell(resource), 'audit-resource'],
     ['Actor', clipCell(item.actor_subject), 'audit-actor'],
@@ -102,7 +102,7 @@ function eventRow(item) {
       const note = [outcomeParts(item.outcome).reason, item.error].filter(Boolean).join('. ');
       return note
         ? { html: `<span class="clamp-2" title="${escapeHtml(note)}">${escapeHtml(note)}</span>`, empty: false }
-        : { html: '<span class="muted-cell">—</span>', empty: true };
+        : { html: '<span class="muted-cell">N/A</span>', empty: true };
     })(), 'audit-error'],
   ];
   return `<tr>${cells.map(([label, cell, cls]) =>
@@ -162,7 +162,7 @@ $('#audit-log-export').addEventListener('click', async (event) => {
     link.download = data.filename || 'dapier-audit.csv';
     link.click();
     URL.revokeObjectURL(url);
-    notice(`Exported ${data.count || 0} audit events${data.truncated ? ' (capped — narrow the filters for the rest)' : ''}`);
+    notice(`Exported ${data.count || 0} audit events${data.truncated ? ' (capped, narrow the filters for the rest)' : ''}`);
   } catch (error) {
     notice(error.message, true);
   } finally {

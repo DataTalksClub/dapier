@@ -146,10 +146,10 @@ export async function setView(view, push = true, options = {}) {
   };
   const VIEW_META = {
     overview: ['Home', 'Automations and their latest results at a glance.'],
-    runs: ['Runs', 'Every trigger, run, and failure — newest first.'],
+    runs: ['Runs', 'Every trigger, run, and failure, newest first.'],
     tokens: ['Access', 'Machine tokens for API access.'],
     costs: ['Costs', 'Recorded paid API charges and token usage.'],
-    audit: ['Audit', 'Who changed what — newest first.'],
+    audit: ['Audit', 'Who changed what, newest first.'],
   };
   const family = TAB_FAMILY[view];
   const [title, description] = (family && FAMILY_META[family])

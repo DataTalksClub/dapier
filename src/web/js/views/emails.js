@@ -70,7 +70,7 @@ function mailTitle(event) {
   return email.subject || '(no subject)';
 }
 
-/* The workflows bound to an address in the current configuration — used
+/* The workflows bound to an address in the current configuration, used
    to point a failed message at the run that failed, which the inbox row
    cannot name (the failure closes the row before matching is recorded). */
 function handlersFor(event) {
@@ -220,7 +220,7 @@ function emptyMessage() {
   if (mail.filter === 'failed') return '<p class="dk-empty__title">Nothing failed</p><p class="dk-empty__desc">Messages whose workflow run failed show up here.</p>';
   if (mail.filter === 'handled') return '<p class="dk-empty__title">Nothing handled yet</p><p class="dk-empty__desc">Messages a workflow ran for show up here.</p>';
   if (first) {
-    return `<p class="dk-empty__title">No email received yet</p><p class="dk-empty__desc">Send a message to <span class="mono">${escapeHtml(first.address)}</span> from an allowed sender — it shows up here within seconds.</p>`;
+    return `<p class="dk-empty__title">No email received yet</p><p class="dk-empty__desc">Send a message to <span class="mono">${escapeHtml(first.address)}</span> from an allowed sender. It shows up here within seconds.</p>`;
   }
   return '<p class="dk-empty__title">No email received yet</p><p class="dk-empty__desc">Add an email trigger with an address filter in <a class="text-link view-link" href="/workflows" data-target="workflows">Workflows</a>, then send a message to that address.</p>';
 }
@@ -252,7 +252,7 @@ function setMailUrl(id, { push = false } = {}) {
 
 /* Family tabs (router.js) swap Received / Addresses under the shared
    strip, like Workflows / Hooks / Polls. A row open always lands on
-   Received — rows only exist there — without pushing a history entry. */
+   Received (rows only exist there) without pushing a history entry. */
 function addressesActive() {
   const panel = $('[data-email-panel="addresses"]');
   return Boolean(panel && !panel.hidden);
@@ -283,7 +283,7 @@ function runsHtml(event) {
   const email = event.email || {};
   const runs = event.runs || [];
   /* Compact workflow line: one row per run (status + name + Open run).
-     The message-level error renders once here — readHtml() no longer
+     The message-level error renders once here; readHtml() no longer
      renders outcomeHtml() above this, so the text cannot repeat. */
   if (runs.length) {
     const error = event.error
@@ -303,7 +303,7 @@ function runsHtml(event) {
   }
   if (event.outcome === 'refused') {
     const sender = email.from_address;
-    return `<p class="email-workflow-note sub">${sender ? `<span class="mono">${escapeHtml(sender)}</span> is not` : 'The sender is not'} allowed — allow the sender, then replay to run it.</p>`;
+    return `<p class="email-workflow-note sub">${sender ? `<span class="mono">${escapeHtml(sender)}</span> is not` : 'The sender is not'} allowed. Allow the sender, then replay to run it.</p>`;
   }
   if (event.outcome === 'unmatched') {
     return `<p class="email-workflow-note sub">${isFeedback(event)
@@ -445,7 +445,7 @@ function pickMail() {
     detail = null;
   }
   /* An explicit ?mail= deep link always reads on Received. Otherwise the
-     Addresses tab stays put — no auto-selecting a hidden row. */
+     Addresses tab stays put, no auto-selecting a hidden row. */
   if (fromUrl) showReceivedTab();
   else if (addressesActive()) { renderRead(); return; }
   /* The URL is the selection, resolved through the detail endpoint whether

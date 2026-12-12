@@ -26,10 +26,10 @@ function matchedLabel(event) {
 function eventRow(event) {
   const matched = (event.matched || []).length ? 'matched' : 'unmatched';
   return `<tr class="inbox-open" data-inbox="${escapeHtml(event.inbox_id)}" role="button" tabindex="0" data-matched="${matched}">
-    <td class="mono muted-cell nowrap" data-label="Received">${escapeHtml(formatTimestamp(event.received_at) || '—')}</td>
+    <td class="mono muted-cell nowrap" data-label="Received">${escapeHtml(formatTimestamp(event.received_at) || 'N/A')}</td>
     <td class="cell-title" data-label="Trigger"><span class="clip" title="${escapeHtml(`${event.connector || '?'} · ${event.event || '?'}`)}">${escapeHtml(triggerLabel(event))}</span></td>
     <td data-label="Matched">${matchedLabel(event)}</td>
-    <td class="muted-cell" data-label="Source"${event.source ? '' : ' data-empty'}><span class="mono clip" title="${escapeHtml(event.source || '')}">${escapeHtml(event.source || '—')}</span></td>
+    <td class="muted-cell" data-label="Source"${event.source ? '' : ' data-empty'}><span class="mono clip" title="${escapeHtml(event.source || '')}">${escapeHtml(event.source || 'N/A')}</span></td>
     <td class="action-cell"><button class="dk-button dk-button--secondary dk-button--sm inbox-replay" data-inbox="${escapeHtml(event.inbox_id)}" type="button">Replay</button></td>
   </tr>`;
 }
@@ -82,8 +82,8 @@ function openEvent(inboxId, trigger) {
     const matched = event.matched || [];
     $('#inbox-event-detail').innerHTML = `
       <dl class="run-summary">
-        <div><dt>Received</dt><dd class="mono">${escapeHtml(formatTimestamp(event.received_at) || '—')}</dd></div>
-        <div><dt>Source</dt><dd><span class="mono clip" title="${escapeHtml(event.source || '')}">${escapeHtml(event.source || '—')}</span></dd></div>
+        <div><dt>Received</dt><dd class="mono">${escapeHtml(formatTimestamp(event.received_at) || 'N/A')}</dd></div>
+        <div><dt>Source</dt><dd><span class="mono clip" title="${escapeHtml(event.source || '')}">${escapeHtml(event.source || 'N/A')}</span></dd></div>
         <div><dt>Matched</dt><dd>${matched.length ? escapeHtml(matched.join(', ')) : 'No workflow picked this up'}</dd></div>
       </dl>
       ${event.error ? `<div class="detail-error"><span>${escapeHtml(event.error)}</span></div>` : ''}

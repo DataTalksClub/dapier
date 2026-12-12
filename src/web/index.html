@@ -193,7 +193,7 @@
           </section>
           <aside id="hooks-sources-pane" class="trigger-sources" aria-label="Endpoints">
             <section class="data-panel" aria-labelledby="hooks-endpoints-title">
-              <div class="section-head"><h2 id="hooks-endpoints-title" class="visually-hidden">Endpoints</h2><p class="sub">Select one to see only its deliveries</p></div>
+              <div class="section-head"><h2 id="hooks-endpoints-title" class="visually-hidden">Endpoints</h2></div>
               <ul id="hook-endpoints" class="source-list"></ul>
             </section>
           </aside>
@@ -242,7 +242,7 @@
             <button id="import-connection" class="dk-button dk-button--secondary" type="button">Import</button>
           </div>
         </div>
-        <div id="connection-filter-empty" class="empty-state" hidden><h3>No matching accounts</h3><p>No accounts match these filters.</p></div>
+        <div id="connection-filter-empty" class="empty-state" hidden><h3>No matching accounts</h3></div>
         <div id="connection-register" class="connection-register"></div>
         <section id="connect-services" class="data-panel connect-services" aria-labelledby="connect-services-title" hidden>
           <div class="section-head"><h2 id="connect-services-title">Connect another service</h2></div>
@@ -605,8 +605,8 @@
         <button class="icon-button dialog-close" type="button" aria-label="Close"><i data-lucide="x"></i></button>
       </div>
       <div class="dialog-body dk-dialog__body">
-        <label>Name<input name="name" class="mono-input" placeholder="morning-digest" pattern="[a-z0-9][a-z0-9-]{0,30}[a-z0-9]" maxlength="32" required><small class="field-hint">Lowercase letters, numbers, dashes. The name is fixed after creation — it names the EventBridge rule.</small></label>
-        <label>Schedule expression<input name="expression" class="mono-input" placeholder="rate(1 day)" pattern="(cron|rate)\(.*\)" required><small class="field-hint"><code>cron(minute hour day month weekday year)</code> — use <code>?</code> for day-or-weekday, e.g. <code>cron(0 7 * * ? *)</code> for 07:00 UTC daily — or <code>rate(&lt;number&gt; minutes|hours|days)</code>.</small></label>
+        <label>Name<input name="name" class="mono-input" placeholder="morning-digest" pattern="[a-z0-9][a-z0-9-]{0,30}[a-z0-9]" maxlength="32" required><small class="field-hint">Lowercase letters, numbers, dashes. The name is fixed after creation: it names the EventBridge rule.</small></label>
+        <label>Schedule expression<input name="expression" class="mono-input" placeholder="rate(1 day)" pattern="(cron|rate)\(.*\)" required><small class="field-hint"><code>cron(minute hour day month weekday year)</code>: use <code>?</code> for day-or-weekday, e.g. <code>cron(0 7 * * ? *)</code> for 07:00 UTC daily, or <code>rate(&lt;number&gt; minutes|hours|days)</code>.</small></label>
         <label>Description<input name="description" placeholder="What runs and why" maxlength="200"></label>
         <label><input type="checkbox" name="enabled" checked> Enabled</label>
         <p class="field-hint">The schedule publishes its fires as events; the designer workflows filtering on <code>schedule: {equals: &lt;name&gt;}</code> run on them.</p>
@@ -645,17 +645,17 @@
         <button class="icon-button dialog-close" type="button" aria-label="Close"><i data-lucide="x"></i></button>
       </div>
       <div class="dialog-body dk-dialog__body">
-        <label>Name<input name="name" class="mono-input" placeholder="orders" pattern="[a-z0-9][a-z0-9-]{0,30}[a-z0-9]" maxlength="32" required><small class="field-hint">Lowercase letters, numbers, dashes. Fixed after creation — it is the last segment of the hook URL.</small></label>
+        <label>Name<input name="name" class="mono-input" placeholder="orders" pattern="[a-z0-9][a-z0-9-]{0,30}[a-z0-9]" maxlength="32" required><small class="field-hint">Lowercase letters, numbers, dashes. Fixed after creation: it is the last segment of the hook URL.</small></label>
         <label>Kind<select name="kind"><option value="webhook">Webhook</option><option value="telegram">Telegram</option></select><small class="field-hint">Telegram forwards bot messages to the trigger; webhook callers POST to its URL.</small></label>
         <label id="hook-connection-field" hidden>Telegram bot connection<input name="connection_id" class="mono-input" placeholder="telegram-bot" required><small class="field-hint">The connection whose bot receives messages; its webhook registration is managed for you.</small></label>
         <label>Description<input name="description" placeholder="What happens when it fires" maxlength="200"></label>
         <label>Dedupe path<input name="dedupe_path" class="mono-input" placeholder="data.delivery_id"><small class="field-hint">Optional: dot-path to a stable delivery id in the payload, so a provider retry of the same delivery fires once.</small></label>
         <div id="hook-response-field">
-          <label>Response<select name="response_mode"><option value="ack">Ack (queue, answer 202)</option><option value="challenge">Challenge (verification handshake)</option><option value="sync">Sync (run inline, answer the outcome)</option></select><small class="field-hint">Webhook only. Sync answers with the run's outcome — a template if given, else <code>{"ok", "workflow", "steps"}</code> — and must finish inside ~30&nbsp;s.</small></label>
+          <label>Response<select name="response_mode"><option value="ack">Ack (queue, answer 202)</option><option value="challenge">Challenge (verification handshake)</option><option value="sync">Sync (run inline, answer the outcome)</option></select><small class="field-hint">Webhook only. Sync answers with the run's outcome (a template if given, else <code>{"ok", "workflow", "steps"}</code>) and must finish inside ~30&nbsp;s.</small></label>
           <label id="hook-response-template-field" hidden>Response template (JSON)<textarea name="response_template" rows="6" class="mono-input" placeholder='{"challenge": "{trigger.body.challenge}"}'></textarea><small class="field-hint">Optional, sync mode: any JSON value; string parts render like actions (<code>{trigger.body.*}</code>, <code>{steps.&lt;id&gt;.output.*}</code>).</small></label>
         </div>
         <div id="hook-secret-field">
-          <label>Signature secret (optional)<input name="secret" class="mono-input" placeholder="shared secret" maxlength="512" autocomplete="off"><small class="field-hint">Webhook only. When set, callers sign the raw body — <code>x-dapier-signature: sha256=&lt;HMAC-SHA256 of the body&gt;</code> — and the bearer token alone is rejected with 401. Editing: leave empty to keep the stored secret.</small></label>
+          <label>Signature secret (optional)<input name="secret" class="mono-input" placeholder="shared secret" maxlength="512" autocomplete="off"><small class="field-hint">Webhook only. When set, callers sign the raw body (<code>x-dapier-signature: sha256=&lt;HMAC-SHA256 of the body&gt;</code>) and the bearer token alone is rejected with 401. Editing: leave empty to keep the stored secret.</small></label>
           <label>Signature header<input name="signature_header" class="mono-input" placeholder="x-dapier-signature"><small class="field-hint">Optional: the header carrying the signature, for providers that sign in their own (e.g. <code>x-hub-signature-256</code>). Defaults to <code>x-dapier-signature</code>.</small></label>
           <label id="hook-clear-secret-field" hidden><input type="checkbox" name="clear_secret"> Remove the signature lock (callers go back to the bearer token)</label>
         </div>
@@ -707,7 +707,7 @@
         <button class="icon-button dialog-close" type="button" aria-label="Close"><i data-lucide="x"></i></button>
       </div>
       <div class="dialog-body dk-dialog__body">
-        <label>Name<input name="name" class="mono-input" placeholder="inbox-watch" pattern="[a-z0-9][a-z0-9-]{0,30}[a-z0-9]" maxlength="32" required><small class="field-hint">Lowercase letters, numbers, dashes. Fixed after creation — it names the EventBridge rule.</small></label>
+        <label>Name<input name="name" class="mono-input" placeholder="inbox-watch" pattern="[a-z0-9][a-z0-9-]{0,30}[a-z0-9]" maxlength="32" required><small class="field-hint">Lowercase letters, numbers, dashes. Fixed after creation: it names the EventBridge rule.</small></label>
         <label>Schedule expression<input name="expression" class="mono-input" placeholder="rate(15 minutes)" pattern="(cron|rate)\(.*\)" required><small class="field-hint"><code>cron(minute hour day month weekday year)</code> or <code>rate(&lt;number&gt; minutes|hours|days)</code>, like schedules.</small></label>
         <label>Source<select name="source"><option value="">HTTP URL</option><option value="hub.sessions">Hub session completions</option><option value="s3">S3 bucket</option><option value="s3.updates">S3 updates</option><option value="s3.deletions">S3 deletions</option><option value="google-sheets.rows">Google Sheets rows</option><option value="google-sheets.updates">Google Sheets row updates</option><option value="google-drive.files">Google Drive files</option><option value="google-drive.updates">Google Drive updates</option><option value="google-drive.deletions">Google Drive deletions</option><option value="zoom.recordings">Zoom recordings</option><option value="dropbox.files">Dropbox files</option><option value="youtube.videos">YouTube videos</option><option value="slack.messages">Slack messages</option><option value="google-calendar.events">Google Calendar events</option><option value="gmail.messages">Gmail messages</option></select><small class="field-hint">What gets polled. Provider sources fetch through a stored connection or credential (new objects / rows / files / recordings / messages only; the S3 update/delete watches diff consecutive listings); the URL and Method apply to the HTTP source.</small></label>
         <label>URL<input name="url" type="url" class="mono-input" placeholder="https://api.example.test/items"><small class="field-hint">HTTP source only. Other provider sources take their target (bucket, spreadsheet, folder, path, channel) through Options.</small></label>
@@ -732,7 +732,7 @@
     <div class="dialog-body dk-dialog__body">
       <p id="poll-sample-meta" class="sub mono"></p>
       <pre id="poll-sample-data" class="mono break-all"></pre>
-      <p class="field-hint">The newest event the poll would publish — pulled live from the provider when it can, else the newest recorded run, else a documented example. This is the shape <code>{trigger.*}</code> templates read.</p>
+      <p class="field-hint">The newest event the poll would publish: pulled live from the provider when it can, else the newest recorded run, else a documented example. This is the shape <code>{trigger.*}</code> templates read.</p>
     </div>
     <div class="dialog-actions dk-dialog__foot"><button class="dk-button dk-button--primary dialog-close" type="button">Close</button></div>
   </dialog>
@@ -798,7 +798,7 @@
       <button class="icon-button dialog-close" type="button" aria-label="Close"><i data-lucide="x"></i></button>
     </div>
     <div class="dialog-body dk-dialog__body">
-      <p class="sub">Copy it now — this value is never shown or stored again. Store it in the consumer's secret store.</p>
+      <p class="sub">Copy it now. This value is never shown or stored again. Store it in the consumer's secret store.</p>
       <div class="token-reveal">
         <code id="token-reveal-value" class="mono"></code>
         <button id="token-copy" class="dk-button dk-button--secondary" type="button">Copy</button>
@@ -853,14 +853,14 @@
           <h3>Slack event subscriptions</h3>
           <p>Set this Request URL in your Slack app's Event Subscriptions, subscribe to the <code>message.channels</code>, <code>message.groups</code>, <code>message.im</code>, <code>message.mpim</code> and <code>app_mention</code> events, then reinstall the app.</p>
           <code id="edit-slack-url" class="manage-url break-all"></code>
-          <label>Signing secret<input name="signing_secret" class="mono-input secret-input" type="password" autocomplete="new-password" placeholder="the app's Signing Secret (fa…)"><small class="field-hint">Required for events — Slack signs every delivery with it. Leave blank to keep the stored value. Bot posts never fire the trigger, so a workflow posting into the channel it listens on cannot loop.</small></label>
+          <label>Signing secret<input name="signing_secret" class="mono-input secret-input" type="password" autocomplete="new-password" placeholder="the app's Signing Secret (fa…)"><small class="field-hint">Required for events: Slack signs every delivery with it. Leave blank to keep the stored value. Bot posts never fire the trigger, so a workflow posting into the channel it listens on cannot loop.</small></label>
           <p class="field-hint">Use the <code>slack / message.received</code> trigger in a workflow; filter on <code>channel_id</code> or <code>type</code> (e.g. <code>app_mention</code>).</p>
         </section>
         <section id="edit-youtube-setup" class="manage-section" hidden>
           <h3>YouTube video push</h3>
           <p>New uploads arrive as PubSubHubbub (WebSub) pushes to this callback URL:</p>
           <code id="edit-youtube-url" class="manage-url break-all"></code>
-          <p>Subscribe the channel on the hub — pass the callback above, the topic <code>https://www.youtube.com/xml/feeds/videos.xml?channel_id=<em>CHANNEL_ID</em></code>, and <code>hub.secret</code> set to the configured webhook secret:</p>
+          <p>Subscribe the channel on the hub: pass the callback above, the topic <code>https://www.youtube.com/xml/feeds/videos.xml?channel_id=<em>CHANNEL_ID</em></code>, and <code>hub.secret</code> set to the configured webhook secret:</p>
           <pre id="edit-youtube-curl" class="sample-json mono"></pre>
           <p class="field-hint">The renewal schedule re-subscribes every channel a <code>youtube / video.published</code> workflow item filters on every four days, so subscriptions stay live; the manual subscribe above starts watching immediately. With a webhook secret configured, unsigned deliveries are rejected.</p>
         </section>
@@ -873,13 +873,13 @@
         </section>
         <section id="edit-dataops-setup" class="manage-section" hidden>
           <h3>DataOps API</h3>
-          <label id="edit-dataops-url-field">API origin<input name="url" class="mono-input" placeholder="https://ops.dtcdev.click" type="url"><small class="field-hint">https origin of the DataOps API. A dataops step appends <code>/api/v1/intake/leads</code> or <code>/api/v1/intake/email-documents</code>. Pasting a full intake path is fine — it strips to the origin.</small></label>
+          <label id="edit-dataops-url-field">API origin<input name="url" class="mono-input" placeholder="https://ops.dtcdev.click" type="url"><small class="field-hint">https origin of the DataOps API. A dataops step appends <code>/api/v1/intake/leads</code> or <code>/api/v1/intake/email-documents</code>. Pasting a full intake path is fine. It strips to the origin.</small></label>
         </section>
         <details id="edit-advanced" class="manage-advanced">
           <summary>Advanced <span id="edit-advanced-count" class="manage-advanced-count"></span></summary>
           <div class="manage-advanced-body">
-            <label id="edit-scopes-field">Scopes<textarea name="scopes" class="mono-input manage-scopes" rows="4" spellcheck="false" placeholder="one scope per line"></textarea><small class="field-hint">One per line; Google scopes may drop the <code>https://www.googleapis.com/auth/</code> prefix. Changes take effect after Reconnect — revoke the old token before reducing scopes.</small></label>
-            <label id="edit-token-field" hidden>Replace token<input name="token" class="mono-input secret-input" type="password" autocomplete="new-password" placeholder="xoxb-… or 123456:ABC-…"><small class="field-hint">Leave blank to keep the stored token — it is re-verified on save.</small></label>
+            <label id="edit-scopes-field">Scopes<textarea name="scopes" class="mono-input manage-scopes" rows="4" spellcheck="false" placeholder="one scope per line"></textarea><small class="field-hint">One per line; Google scopes may drop the <code>https://www.googleapis.com/auth/</code> prefix. Changes take effect after Reconnect. Revoke the old token before reducing scopes.</small></label>
+            <label id="edit-token-field" hidden>Replace token<input name="token" class="mono-input secret-input" type="password" autocomplete="new-password" placeholder="xoxb-… or 123456:ABC-…"><small class="field-hint">Leave blank to keep the stored token. It is re-verified on save.</small></label>
             <p id="edit-connection-cli" class="manage-cli" hidden></p>
           </div>
         </details>

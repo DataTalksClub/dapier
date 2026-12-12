@@ -41,8 +41,8 @@ function renderGrantConnections() {
   select.closest('label').hidden = connections.length === 0;
   $('#token-grant').hidden = connections.length === 0;
   $('#token-reveal-dialog .dialog-body .sub').textContent = connections.length
-    ? 'Copy it now — this value is never shown or stored again. Store it in the consumer’s secret store. You can grant connection access without closing this window.'
-    : 'Copy it now — this value is never shown or stored again. Add a connection after safely storing the token, then grant that connection access.';
+    ? 'Copy it now. This value is never shown or stored again. Store it in the consumer’s secret store. You can grant connection access without closing this window.'
+    : 'Copy it now. This value is never shown or stored again. Add a connection after safely storing the token, then grant that connection access.';
 }
 
 function renderTokens(tokens) {
@@ -59,9 +59,9 @@ function renderTokens(tokens) {
       : statusLine('active');
     return `<tr class="${revoked ? 'is-revoked' : ''}">
       <td class="cell-title"><span class="cell-name clip" title="${escapeHtml(token.token_id)}">${escapeHtml(token.token_id)}</span></td>
-      <td class="mono muted-cell nowrap" data-label="Prefix">${escapeHtml(token.token_prefix || '—')}</td>
+      <td class="mono muted-cell nowrap" data-label="Prefix">${escapeHtml(token.token_prefix || 'N/A')}</td>
       <td class="muted-cell" data-label="Agent"><span class="mono clip" title="${escapeHtml(token.agent)}">${escapeHtml(token.agent)}</span></td>
-      <td class="mono muted-cell nowrap" data-label="Created">${formatTimestamp(token.created_at) || '—'}</td>
+      <td class="mono muted-cell nowrap" data-label="Created">${formatTimestamp(token.created_at) || 'N/A'}</td>
       <td class="mono muted-cell nowrap" data-label="Last used">${formatTimestamp(token.last_used_at) || 'Never'}</td>
       <td data-label="Status">${status}</td>
       <td class="action-cell">${revoked
@@ -76,7 +76,7 @@ function renderTokens(tokens) {
     button.textContent = 'Revoking…';
     try {
       await api(`/api/admin/tokens?token_id=${encodeURIComponent(button.dataset.token)}`, { method: 'DELETE' });
-      notice(`Token ${button.dataset.token} revoked — its grants remain but no longer authenticate`);
+      notice(`Token ${button.dataset.token} revoked. Its grants remain but no longer authenticate`);
       await refresh();
     } catch (error) { notice(error.message, true); }
     finally { button.disabled = false; button.textContent = 'Revoke'; }

@@ -18,8 +18,8 @@ function renderOAuthClients(clients) {
     return `<tr>
       <td class="cell-title"><span class="cell-name">${name}</span></td>
       <td class="muted-cell" data-label="Client ID"${client.client_id ? '' : ' data-empty'}>${client.client_id
-        ? `<span class="mono clip" title="${escapeHtml(client.client_id)}">${escapeHtml(client.client_id)}</span>` : '—'}</td>
-      <td class="muted-cell" data-label="Source"${sources[source] === '' || !source ? ' data-empty' : ''} title="${escapeHtml(source)}">${escapeHtml((source in sources ? sources[source] : source) || '—')}</td>
+        ? `<span class="mono clip" title="${escapeHtml(client.client_id)}">${escapeHtml(client.client_id)}</span>` : 'N/A'}</td>
+      <td class="muted-cell" data-label="Source"${sources[source] === '' || !source ? ' data-empty' : ''} title="${escapeHtml(source)}">${escapeHtml((source in sources ? sources[source] : source) || 'N/A')}</td>
       <td data-label="Status">${statusLine(client.configured ? 'configured' : 'missing')}</td>
       <td class="action-cell">${rowActions(`<button class="dk-button dk-button--secondary dk-button--sm oauth-client-edit" data-provider="${escapeHtml(client.provider)}" type="button">${client.configured ? 'Replace' : 'Set up'}</button>`, [], { id: '', label: name })}</td>
     </tr>`;
@@ -52,7 +52,7 @@ $('#oauth-client-form').addEventListener('submit', async (event) => {
     });
     form.client_secret.value = '';
     $('#oauth-client-dialog').close();
-    notice('OAuth client saved — Connect buttons are live');
+    notice('OAuth client saved. Connect buttons are live');
     await refresh();
   } catch (error) { $('#oauth-client-error').textContent = error.message; }
   finally { submit.disabled = false; submit.textContent = 'Save client'; }

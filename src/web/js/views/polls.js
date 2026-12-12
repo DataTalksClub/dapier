@@ -263,7 +263,7 @@ function renderPollDetail(poll, recent) {
     : '<span class="poll-muted">Nothing found yet</span>';
   const position = poll.cursor != null && poll.cursor !== ''
     ? `<span class="mono break-all">${escapeHtml(poll.cursor)}</span>`
-    : '<span class="poll-muted">Not started — the first check sets it</span>';
+    : '<span class="poll-muted">Not started: the first check sets it</span>';
   const lastError = status.last_error && poll.health !== 'failing'
     ? `${when(status.last_error_at)} <span class="poll-muted">· ${escapeHtml(status.last_error)}</span>`
     : '';
@@ -273,7 +273,7 @@ function renderPollDetail(poll, recent) {
       ['Checks', `${escapeHtml(every(poll))} <span class="poll-muted mono">${escapeHtml(poll.expression || '')}</span>`],
       ['Last check', lastCheckText(status)],
       ['Last new item', lastNew],
-      ['Starts', workflowLinks(poll.workflows, 'No workflow — items are recorded but nothing runs')],
+      ['Starts', workflowLinks(poll.workflows, 'No workflow: items are recorded but nothing runs')],
       ['Earlier error', lastError],
       ['Position', position],
       ['About', poll.description ? escapeHtml(poll.description) : ''],
@@ -385,7 +385,7 @@ $('#poll-reset-form').addEventListener('submit', async (event) => {
     $('#poll-reset-dialog').close();
     notice(to === 'date'
       ? `${name} picks up items newer than ${form.date.value} on its next check.`
-      : `${name} now starts from now${result.skipped ? ` — ${result.skipped} waiting item${result.skipped === 1 ? '' : 's'} skipped` : ''}.`);
+      : `${name} now starts from now${result.skipped ? ` (${result.skipped} waiting item${result.skipped === 1 ? '' : 's'} skipped)` : ''}.`);
     await refreshDetail(name);
   } catch (error) {
     $('#poll-reset-error').textContent = error.message;
@@ -543,7 +543,7 @@ function pullSample(pollId, trigger) {
   });
   return openWhenReady(trigger, 'sample', load, (result) => {
     const sample = result.sample || {};
-    $('#poll-sample-title').textContent = `Sample — ${pollId}`;
+    $('#poll-sample-title').textContent = `Sample: ${pollId}`;
     $('#poll-sample-meta').textContent =
       `${result.connector || 'poll'} · ${sample.event || ''} · ${result.source || 'sample'}`
       + (sample.occurred_at ? ` · ${sample.occurred_at}` : '');
