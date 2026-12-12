@@ -56,7 +56,7 @@ def test_llm_test_buttons_run_inference_and_show_results(monkeypatch, provider, 
                 "ok": True, "detail": "Inference completed", "model": "test-model",
                 "reply": "working <script>unsafe</script>",
             }))
-            expect(result).to_contain_text("OK — Inference completed")
+            expect(result).to_contain_text("OK: Inference completed")
             expect(result).to_contain_text("Model: test-model")
             expect(result).to_contain_text("Reply: working <script>unsafe</script>")
             if provider == "openrouter":
@@ -75,7 +75,7 @@ def test_llm_test_buttons_run_inference_and_show_results(monkeypatch, provider, 
             routes.pop().fulfill(status=200, content_type="application/json", body=json.dumps({
                 "ok": False, "detail": "Authentication rejected",
             }))
-            expect(result).to_have_text("Failed — Authentication rejected")
+            expect(result).to_have_text("Failed: Authentication rejected")
             expect(result).to_have_class(re.compile(".*form-error.*"))
             expect(pending_button).to_be_enabled()
             pending_button.click()
