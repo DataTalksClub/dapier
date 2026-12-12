@@ -175,6 +175,13 @@ def test_gmail_defaults_include_modify_for_mark_and_label():
     assert "https://www.googleapis.com/auth/gmail.modify" in JS
 
 
+def test_youtube_defaults_include_upload_for_upload_video():
+    youtube = next(spec for spec in CATALOG if spec["id"] == "youtube")
+    assert "https://www.googleapis.com/auth/youtube.readonly" in youtube["default_scopes"]
+    assert "https://www.googleapis.com/auth/youtube.upload" in youtube["default_scopes"]
+    assert "https://www.googleapis.com/auth/youtube.upload" in JS
+
+
 def test_console_groups_rows_by_service():
     assert "connection-register" in HTML
     assert "Connect another service" in HTML

@@ -567,7 +567,7 @@ dapier grants list [--connection youtube-personal]
 dapier grants save grant.json         # {"connection_id", "subject", "agent", "operations"}
 dapier grants delete youtube-personal "subject-9#buildcamp-uploader"
 dapier connections revoke youtube-personal   # revoke stored tokens
-dapier connections create youtube-team --provider youtube --scopes https://www.googleapis.com/auth/youtube.readonly
+dapier connections create youtube-team --provider youtube --scopes https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube.upload
 dapier connections connect youtube-team --agent my-agent   # open consent in Chrome
 dapier connections edit dropbox --root-path /incoming
 dapier connections edit dropbox --scopes account_info.read files.metadata.read files.content.read files.content.write

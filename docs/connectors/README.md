@@ -117,7 +117,8 @@ Provision metadata and launch the same provider consent flow with the CLI:
 
 ```sh
 uv run dapier connections create youtube-team --provider youtube \
-  --scopes https://www.googleapis.com/auth/youtube.readonly
+  --scopes https://www.googleapis.com/auth/youtube.readonly \
+  https://www.googleapis.com/auth/youtube.upload
 uv run dapier connections connect youtube-team --agent <agent-name>
 ```
 

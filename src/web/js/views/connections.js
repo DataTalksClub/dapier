@@ -64,10 +64,10 @@ const CONNECT_SERVICES = {
   },
   youtube: {
     label: 'YouTube',
-    blurb: 'Published-video triggers for your channel.',
+    blurb: 'Published-video triggers and uploads for your channel.',
     provider: 'youtube',
     connectionId: 'youtube',
-    scopes: ['https://www.googleapis.com/auth/youtube.readonly'],
+    scopes: ['https://www.googleapis.com/auth/youtube.readonly', 'https://www.googleapis.com/auth/youtube.upload'],
   },
   dropbox: {
     label: 'Dropbox',

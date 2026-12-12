@@ -103,6 +103,7 @@ CATALOG = (
         "markers": ("/auth/youtube", "youtube.force-ssl", "yt-analytics"),
         "default_scopes": (
             "https://www.googleapis.com/auth/youtube.readonly",
+            "https://www.googleapis.com/auth/youtube.upload",
         ),
     },
     {
