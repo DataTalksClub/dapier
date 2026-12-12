@@ -11,8 +11,7 @@ path) re-runs the workflow from a chosen step on, seeded with the recorded
 outputs of everything before it.
 
 Content search answers "which run carried X": the ``q`` filter matches the
-recorded step input/output/error inside the same bounded scan window the
-list already walks.
+recorded step input/output/error in the workflow history or global scan window.
 
 Failure resolution tracks what still needs action. A failed run is
 *resolved* two ways: the operator says so (the Fixed button / ``runs
@@ -42,6 +41,7 @@ from ..engine.history import redact
 from botocore.exceptions import ClientError
 
 GSI_NAME = "runs-by-run-id"
+WORKFLOW_INDEX = "runs-by-workflow-started"
 
 STEP_FIELDS = (
     "execution_id", "run_id", "workflow_id", "action_id", "action_type",
@@ -219,9 +219,10 @@ def run_summary(run_id, items):
         status = "filtered"
     else:
         status = "completed"
-    started = min(str(item.get("started_at") or "") for item in items)
-    finished = max(str(item.get("finished_at") or "") for item in items)
-    first = min(items, key=lambda item: str(item.get("started_at") or ""))
+    first = min(items, key=lambda item: (_time_key(item.get("started_at")),
+                                         item.get("execution_id") or ""))
+    started = str(first.get("started_at") or "")
+    finished = max((str(item.get("finished_at") or "") for item in items), key=_time_key)
     failed = next((item for item in items if item.get("status") == "failed"), None)
     delayed = next((item for item in items if item.get("status") == "delayed"), None)
     errors = [item.get("error") for item in items if item.get("error")]
@@ -336,9 +337,15 @@ def _step_view(item):
     return redact(view)
 
 
+def _time_key(value):
+    """Compare UTC instants across offsets, Z, and different precisions."""
+    parsed = parse_ts(value)
+    return parsed.isoformat(timespec="microseconds") if parsed else str(value or "")
+
+
 def _sort_key(run):
     """Newest-first ordering with a run-id tiebreak, so paging is stable."""
-    return (run.get("started_at") or "", run.get("run_id") or "")
+    return (_time_key(run.get("started_at")), run.get("run_id") or "")
 
 
 def _encode_token(run):
@@ -352,15 +359,14 @@ def _decode_token(token):
     data = decode_token(token)
     if not data:
         return None
-    return (str(data.get("s") or ""), str(data.get("r") or "")) or None
+    return (_time_key(data.get("s")), str(data.get("r") or ""))
 
 
 def _out_of_window(started, since=None, before=None):
     """Whether a run start falls outside ``[since, before)``.
 
     since is inclusive, before exclusive. Both sides parse as timestamps
-    when possible; anything unparseable compares as written — every stored
-    timestamp shares one UTC offset, so lexicographic order still holds.
+    when possible. Unparseable legacy values compare as written.
     """
     if not since and not before:
         return False
@@ -466,6 +472,85 @@ def _scan_items(filtered=False, lean=False, workflow_id=None, since=None, before
     return items, True
 
 
+def _workflow_items(workflow_id):
+    """Read the entire indexed workflow partition, including legacy steps.
+
+    Date bounds apply to the run's first step. Applying either bound to the
+    index would split runs whose steps straddle it and misclassify status.
+    The index projects the fields needed to group and filter runs. Steps
+    recorded before run_id already used workflow_id and started_at.
+    """
+    table = _table()
+    kwargs = {
+        "IndexName": WORKFLOW_INDEX,
+        "KeyConditionExpression": Key("workflow_id").eq(workflow_id),
+        "ScanIndexForward": False,
+    }
+    items = []
+    try:
+        while True:
+            page = table.query(**kwargs)
+            items.extend(page.get("Items", []))
+            if not page.get("LastEvaluatedKey"):
+                return items
+            kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+    except ClientError as exc:
+        error = exc.response.get("Error", {})
+        message = error.get("Message", "").lower()
+        if error.get("Code") == "ResourceNotFoundException" or (
+            error.get("Code") == "ValidationException"
+            and ("backfilling" in message or "does not have the specified index" in message)
+        ):
+            return None
+        raise
+
+
+def _step_payloads(steps):
+    """Read input/output by primary key, including old steps without run_id."""
+    db = boto3.resource("dynamodb")
+    name = os.environ["EXECUTIONS_TABLE"]
+    payloads = {}
+    for start in range(0, len(steps), 100):
+        request = {name: {
+            "Keys": [{"execution_id": step["execution_id"]} for step in steps[start:start + 100]],
+            "ProjectionExpression": "execution_id, #input, #output",
+            "ExpressionAttributeNames": {"#input": "input", "#output": "output"},
+        }}
+        for attempt in range(6):
+            result = db.batch_get_item(RequestItems=request)
+            payloads.update((item["execution_id"], item)
+                            for item in result.get("Responses", {}).get(name, []))
+            request = result.get("UnprocessedKeys", {})
+            if not request:
+                break
+            if attempt < 5:
+                time.sleep(0.05 * 2 ** attempt)
+        else:
+            raise RuntimeError("Run history payload read did not complete")
+    return payloads
+
+
+def _hydrate_workflow_runs(rows, grouped, query, limit):
+    """Hydrate candidates in order until the page and its lookahead are full."""
+    matches = []
+    for start in range(0, len(rows), 20):
+        candidates = rows[start:start + 20]
+        payloads = _step_payloads([step for row in candidates for step in grouped[row["run_id"]]])
+        for row in candidates:
+            run_id = row["run_id"]
+            steps = [{**step, **payloads.get(step["execution_id"], {})}
+                     for step in grouped[run_id]]
+            if query and query not in _search_blob(run_id, steps):
+                continue
+            full = run_summary(run_id, steps)
+            row["event_summary"] = full["event_summary"]
+            row["delayed_until"] = full["delayed_until"]
+            matches.append(row)
+            if len(matches) > limit:
+                return matches
+    return matches
+
+
 def _hydrate_page(page_runs):
     """Fill display-only fields for a lean-scanned page.
 
@@ -557,9 +642,8 @@ def _derive_recovered(runs):
     no later completed run of its workflow stays unresolved — that is the
     whole point: it still needs action.
 
-    Recovery needs both runs in the same window, which the caller's bounded
-    scan already read; a failure whose recovering run aged out of the window
-    stays unresolved (conservative — the operator can still mark it fixed).
+    Recovery is derived within the caller's time window, before the
+    status filter and page cursor are applied.
     """
     recovered_at = {}
     for run in runs:
@@ -567,13 +651,13 @@ def _derive_recovered(runs):
             continue
         workflow_id = run.get("workflow_id")
         started = run.get("started_at") or ""
-        if started > (recovered_at.get(workflow_id) or ""):
+        if _time_key(started) > _time_key(recovered_at.get(workflow_id)):
             recovered_at[workflow_id] = started
     for run in runs:
         if run.get("resolved") or run.get("status") not in RESOLVED_STATUSES:
             continue
         fixing = recovered_at.get(run.get("workflow_id"))
-        if not fixing or fixing <= (run.get("started_at") or ""):
+        if not fixing or _time_key(fixing) <= _time_key(run.get("started_at")):
             continue
         run["resolved"] = True
         run["resolved_at"] = fixing
@@ -604,8 +688,8 @@ def recent(limit=25, workflow_id=None, status=None, since=None, before=None,
            lean=False):
     """The most recent runs, newest first, optionally filtered.
 
-    A bounded scan groups into runs; runs older than the scan window age
-    out of the list but stay reachable through api_get. Failure-notice
+    Workflow history is queried by workflow; the global scan is bounded.
+    Runs beyond that scan window stay reachable through api_get. Failure-notice
     bookkeeping items (written by the worker's notification path) never
     group into the list. Filters narrow the scanned window client-side,
     like the grouping itself — a filter matching only runs older than the
@@ -622,8 +706,8 @@ def latest_by_workflow():
 
     The overview's recent-runs block is the newest N runs across every
     workflow, so one chatty workflow fills it and every quieter one reads
-    "No runs yet". This asks per workflow instead, over the same bounded
-    (filtered-budget) scan a ``?workflow_id=`` list uses.
+    "No runs yet". This asks per workflow instead, over the bounded
+    global scan with the larger filtered page budget.
     """
     items, _ = _scan_items(filtered=True, lean=True)
     grouped = _grouped(items)
@@ -670,65 +754,35 @@ def api_list(limit=25, workflow_id=None, status=None, since=None, before=None,
         return 400, {"error": "Invalid page token"}
     query = str(q or "").strip().lower()
     narrowed = bool(workflow_id or status or since or before or query)
-    if query:
-        # Content search needs the recorded payloads; push the cheap
-        # server-side narrowings so the full scan carries less.
-        items, clipped = _scan_items(filtered=narrowed, lean=False,
+    items = _workflow_items(workflow_id) if workflow_id else None
+    indexed = items is not None
+    clipped = False
+    if not indexed:
+        # Keep the bounded global path, also used during index creation.
+        # Workflow date filters must still be applied after grouping.
+        items, clipped = _scan_items(filtered=narrowed, lean=not query,
                                      workflow_id=workflow_id,
-                                     since=since, before=before)
-        grouped = _grouped(items)
-        runs = [run_summary(run_id, group) for run_id, group in grouped.items()]
-        _derive_recovered(runs)
-        runs = [run for run in runs
-                if _wanted(run, workflow_id=workflow_id, status=status,
-                           since=since, before=before)]
+                                     since=since if not workflow_id else None,
+                                     before=before if not workflow_id else None)
+    grouped = _grouped(items)
+    summaries = [run_summary(run_id, group) for run_id, group in grouped.items()]
+    runs = [run for run in summaries
+            if _wanted(run, workflow_id=workflow_id, since=since, before=before)]
+    _derive_recovered(runs)
+    runs = [run for run in runs
+            if _wanted(run, status=status)
+            and (token_key is None or _sort_key(run) < token_key)]
+    runs.sort(key=_sort_key, reverse=True)
+    if indexed and (query or not lean):
+        candidates = runs if query else runs[:limit + 1]
+        runs = _hydrate_workflow_runs(candidates, grouped, query, limit)
+    elif query:
         runs = [run for run in runs
                 if query in _search_blob(run["run_id"], grouped[run["run_id"]])]
-    elif lean:
-        # Explicit lean callers (error digest, latest-by-workflow) keep the
-        # payload-free rows; they never show event_summary/delayed_until.
-        items, clipped = _scan_items(filtered=narrowed, lean=True,
-                                     workflow_id=workflow_id,
-                                     since=since, before=before)
-        grouped = _grouped(items)
-        runs = [run_summary(run_id, group) for run_id, group in grouped.items()]
-        _derive_recovered(runs)
-        runs = [run for run in runs
-                if _wanted(run, workflow_id=workflow_id, status=status,
-                           since=since, before=before)]
-    else:
-        # Default list: lean scan (small transfer) then hydrate only the page
-        # rows' display fields. A workflow + since list otherwise pulls
-        # thousands of full executions and times out the Lambda/API Gateway.
-        items, clipped = _scan_items(filtered=narrowed, lean=True,
-                                     workflow_id=workflow_id,
-                                     since=since, before=before)
-        grouped = _grouped(items)
-        runs = [run_summary(run_id, group) for run_id, group in grouped.items()]
-        _derive_recovered(runs)
-        runs = [run for run in runs
-                if _wanted(run, workflow_id=workflow_id, status=status,
-                           since=since, before=before)]
-        runs.sort(key=_sort_key, reverse=True)
-        if token_key is not None:
-            runs = [run for run in runs if _sort_key(run) < token_key]
-        page = runs[:limit]
-        more = len(runs) > limit
-        _hydrate_page(page)
-        return 200, {
-            "runs": page,
-            "paging": {
-                "next": _encode_token(page[-1]) if more and page else None,
-                "limit": limit,
-                "filtered": bool(narrowed or next_token),
-                "bounded": clipped,
-            },
-        }
-    runs.sort(key=_sort_key, reverse=True)
-    if token_key is not None:
-        runs = [run for run in runs if _sort_key(run) < token_key]
     page = runs[:limit]
     more = len(runs) > limit
+    if not indexed and not query and not lean:
+        _hydrate_page(page)
     return 200, {
         "runs": page,
         "paging": {

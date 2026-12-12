@@ -4,6 +4,7 @@ from dataclasses import replace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from botocore.exceptions import ClientError
 
 from src.dapier.connections.providers import slack_tokens
 from src.dapier.connectors import registry as connector_registry
@@ -52,3 +53,13 @@ def stubbed_action(action_type, runner):
         yield
     finally:
         connector_registry.ACTIONS[action_type] = original
+
+
+def require_run_id_index(request):
+    """Execution table doubles for the original schema expose only run lookup."""
+    if request.get("IndexName") != "runs-by-run-id":
+        raise ClientError(
+            {"Error": {"Code": "ValidationException",
+                       "Message": "The table does not have the specified index"}},
+            "Query",
+        )

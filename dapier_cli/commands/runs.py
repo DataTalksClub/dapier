@@ -78,7 +78,7 @@ def runs_list(api_url, limit=25, workflow=None, status=None, since=None, before=
         print("No runs match these filters." if filtered else
               "No runs recorded yet. Runs appear once a workflow handles a trigger event.")
         if clipped:
-            print("The search window was clipped; older rows may not have been reached.")
+            print("The search window was clipped; additional matching rows may exist.")
         return 0
     print_runs(items)
     if paging.get("next"):
@@ -87,7 +87,7 @@ def runs_list(api_url, limit=25, workflow=None, status=None, since=None, before=
         # The server's scan budget clipped the window, so with filters on,
         # "no rows" means "none in the part searched" - say so rather than
         # letting an empty list read as a clean bill of health.
-        print("note: the search window was clipped; older rows may not have been reached.")
+        print("note: the search window was clipped; additional matching rows may exist.")
     return 0
 
 

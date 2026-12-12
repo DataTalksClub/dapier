@@ -238,7 +238,7 @@ export function renderRuns() {
     }
   }
   const clippedNote = serverPaged && runsPage.bounded
-    ? ' (the search window was clipped, so older rows may not have been reached)'
+    ? ' (the search window was clipped, so additional matching rows may exist)'
     : '';
   const emptyText = (workflowFilter.value ? 'No recent runs for this workflow'
     : runs.length || statusFilter.value ? 'No runs match these filters' : 'No runs yet')
@@ -255,7 +255,7 @@ export function renderRuns() {
     ? `Showing ${noun(shown.length)}${runsPage.nextToken ? ', more to load' : ''}${clipped ? ' (search window clipped)' : ''}`
     : `Showing the latest ${noun(shown.length)}`;
   $('#runs-sample-note').title = clipped
-    ? 'Records are kept for 90 days. The search window was clipped, so older rows may exist that these filters did not reach.'
+    ? 'Records are kept for 90 days. The search window was clipped, so additional matching rows may exist.'
     : 'Records are kept for 90 days.';
   $('#runs-load-more').hidden = !(serverPaged && runsPage.nextToken);
   /* Bulk replay names one workflow (the API's requirement), so the button

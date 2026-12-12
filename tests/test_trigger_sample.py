@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+from conftest import require_run_id_index
 from src.dapier.api import admin
 from src.dapier.api import agent as agent_api
 from src.dapier.api import runs
@@ -43,6 +44,7 @@ class FakeExecTable:
         return {"Items": list(self.items)}
 
     def query(self, **kwargs):
+        require_run_id_index(kwargs)
         values = list((kwargs.get("ExpressionAttributeValues") or {}).values())
         wanted = values[0] if values else None
         return {"Items": [item for item in self.items if item.get("run_id") == wanted]}

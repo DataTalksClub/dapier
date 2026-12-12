@@ -212,6 +212,21 @@ jobs:
             UPDATE_COMPLETE|UPDATE_ROLLBACK_COMPLETE) ;;
             *) echo "Unexpected dapier stack status: $status"; exit 1 ;;
           esac
+      - name: Wait for the workflow run history index
+        run: |
+          table=$(aws cloudformation describe-stack-resource --stack-name dapier \
+            --logical-resource-id ExecutionsTable --query StackResourceDetail.PhysicalResourceId --output text)
+          for attempt in {1..60}; do
+            status=$(aws dynamodb describe-table --table-name "$table" --query \
+              "Table.GlobalSecondaryIndexes[?IndexName=='runs-by-workflow-started'].IndexStatus | [0]" --output text)
+            if [ "$status" = "ACTIVE" ]; then
+              echo "Workflow run history index is ACTIVE"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Workflow run history index did not become ACTIVE (last status: $status)" >&2
+          exit 1
       - run: curl --fail --silent --show-error https://dapier.dtcdev.click/health
       - name: Inspect DynamoDB backup health (read-only)
         # Missing inspection permissions must be reported as unverified,

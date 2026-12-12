@@ -1365,6 +1365,8 @@ Resources:
       AttributeDefinitions:
         - {AttributeName: execution_id, AttributeType: S}
         - {AttributeName: run_id, AttributeType: S}
+        - {AttributeName: workflow_id, AttributeType: S}
+        - {AttributeName: started_at, AttributeType: S}
       KeySchema:
         - {AttributeName: execution_id, KeyType: HASH}
       GlobalSecondaryIndexes:
@@ -1372,6 +1374,28 @@ Resources:
           KeySchema:
             - {AttributeName: run_id, KeyType: HASH}
           Projection: {ProjectionType: ALL}
+        - IndexName: runs-by-workflow-started
+          KeySchema:
+            - {AttributeName: workflow_id, KeyType: HASH}
+            - {AttributeName: started_at, KeyType: RANGE}
+          # Query the workflow without reading large step inputs and outputs.
+          Projection:
+            ProjectionType: INCLUDE
+            NonKeyAttributes:
+              - kind
+              - run_id
+              - action_id
+              - connector
+              - event_type
+              - status
+              - finished_at
+              - error
+              - resolved_at
+              - resolved_reason
+              - resolved_by
+              - retry_attempt
+              - duration_ms
+              - lease_until
       TimeToLiveSpecification:
         AttributeName: expires_at
         Enabled: true
