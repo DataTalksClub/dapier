@@ -179,8 +179,8 @@ a.brand:hover span:last-child {
 }
 
 .workflow-name {
-  font-size: var(--dk-text-md);
-  font-weight: var(--dk-weight-medium);
+  font-size: var(--dk-text-body);
+  font-weight: var(--dk-weight-regular);
   overflow-wrap: anywhere;
 }
 
@@ -190,7 +190,7 @@ a.brand:hover span:last-child {
   display: flex;
   flex-wrap: wrap;
   font-family: var(--dk-font-mono);
-  font-size: var(--dk-text-xs);
+  font-size: var(--dk-text-sm);
   gap: var(--dk-space-1);
 }
 
@@ -202,7 +202,7 @@ a.brand:hover span:last-child {
   background: var(--dk-bg-muted);
   border-radius: var(--dk-radius-sm);
   color: var(--dk-text-muted);
-  font-size: var(--dk-text-xs);
+  font-size: var(--dk-text-sm);
   padding: var(--dk-space-1) var(--dk-space-1);
   position: absolute;
   right: var(--dk-space-2);
@@ -229,7 +229,7 @@ a.brand:hover span:last-child {
   border-top: 1px solid var(--dk-border-default);
   color: var(--dk-text-faint);
   display: flex;
-  font-size: var(--dk-text-xs);
+  font-size: var(--dk-text-sm);
   gap: var(--dk-space-1);
   margin-top: auto;
   padding-top: var(--dk-space-2);
@@ -294,7 +294,7 @@ a.brand:hover span:last-child {
 
 .yaml-editor-bar .mono-file {
   font-family: var(--dk-font-mono);
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .yaml-text {
@@ -303,7 +303,7 @@ a.brand:hover span:last-child {
   border-radius: var(--dk-radius-md);
   flex: 1;
   font-family: var(--dk-font-mono);
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
   line-height: 1.55;
   min-height: 0;
   padding: var(--dk-space-3);
@@ -320,15 +320,15 @@ a.brand:hover span:last-child {
 
 .id-input {
   font-family: var(--dk-font-mono);
-  font-size: var(--dk-text-md);
-  font-weight: 500;
+  font-size: var(--dk-text-body);
+  font-weight: 400;
   width: 240px;
 }
 
 .save-problems {
   color: var(--dk-danger-text);
   font-size: var(--dk-text-sm);
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .topbar-actions {
@@ -338,14 +338,14 @@ a.brand:hover span:last-child {
   gap: 8px;
 }
 
-.state-save-hint { color: var(--dk-text-muted); font-size: var(--dk-text-xs); white-space: nowrap; }
+.state-save-hint { color: var(--dk-text-muted); font-size: var(--dk-text-sm); white-space: nowrap; }
 
 /* Secondary workflow actions sit inline on wide frames; phones fold them
    behind More (a dropdown under the toolbar). */
 .topbar-secondary { display: contents; }
 .topbar-more { display: none; }
 /* Saved is a state, not a button. */
-.save-state { display: inline-flex; align-items: center; gap: var(--dk-space-2); min-height: var(--dk-size-control-md); padding: 0 var(--dk-space-2); color: var(--dk-text-muted); font-size: var(--dk-text-sm); font-weight: var(--dk-weight-medium); }
+.save-state { display: inline-flex; align-items: center; gap: var(--dk-space-2); min-height: var(--dk-size-control-md); padding: 0 var(--dk-space-2); color: var(--dk-text-muted); font-size: var(--dk-text-sm); font-weight: var(--dk-weight-regular); }
 .save-state::before { content: ""; width: 8px; height: 8px; border-radius: var(--dk-radius-full); background: var(--dk-success-text); }
 
 /* Enabled sits with the save action: the workflow's on/off switch belongs
@@ -356,7 +356,7 @@ a.brand:hover span:last-child {
   display: flex;
   flex-direction: row;
   font-size: var(--dk-text-sm);
-  font-weight: 500;
+  font-weight: 400;
   gap: var(--dk-space-1);
   margin-right: 4px;
   white-space: nowrap;
@@ -414,7 +414,7 @@ a.brand:hover span:last-child {
   border-radius: var(--dk-radius-md);
   display: inline-flex;
   font-size: var(--dk-text-sm);
-  font-weight: var(--dk-weight-medium);
+  font-weight: var(--dk-weight-regular);
   gap: var(--dk-space-1);
   padding: var(--dk-space-1) var(--dk-space-2);
 }
@@ -495,7 +495,7 @@ textarea {
   border: 1px solid var(--dk-border-default);
   border-radius: var(--dk-radius-md);
   color: var(--dk-text-primary);
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
   min-height: var(--dk-size-control-md);
   padding: 0 var(--dk-space-3);
 }
@@ -522,7 +522,7 @@ input::placeholder, textarea::placeholder { color: var(--dk-text-faint); }
   display: flex;
   flex-direction: column;
   font-size: var(--dk-text-sm);
-  font-weight: 500;
+  font-weight: 400;
   gap: var(--dk-space-1);
 }
 
@@ -531,7 +531,7 @@ input::placeholder, textarea::placeholder { color: var(--dk-text-faint); }
 .inspector textarea {
   width: 100%;
   min-width: 0;
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
 }
 .inspector input:not([type="checkbox"]):not([type="radio"]),
 .inspector select { min-height: 36px; }
@@ -617,7 +617,7 @@ input[type="checkbox"], input[type="radio"] {
   cursor: pointer;
   display: inline-flex;
   font-size: var(--dk-text-sm);
-  font-weight: var(--dk-weight-medium);
+  font-weight: var(--dk-weight-regular);
   gap: var(--dk-space-1);
   height: var(--dk-size-control-sm);
   padding: 0 var(--dk-space-3);
@@ -693,7 +693,7 @@ input[type="checkbox"], input[type="radio"] {
 
 .step-picker-empty {
   color: var(--dk-text-muted);
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
   padding: var(--dk-space-3) var(--dk-space-2);
 }
 
@@ -706,8 +706,8 @@ input[type="checkbox"], input[type="radio"] {
   color: var(--dk-text-faint);
   cursor: default;
   display: flex;
-  font-size: var(--dk-text-xs);
-  font-weight: 600;
+  font-size: var(--dk-text-sm);
+  font-weight: 700;
   gap: var(--dk-space-1);
   letter-spacing: 0;
   padding: 8px 8px 4px;
@@ -719,9 +719,9 @@ input[type="checkbox"], input[type="radio"] {
 
 .step-group-head em {
   color: var(--dk-text-muted);
-  font-size: var(--dk-text-xs);
+  font-size: var(--dk-text-sm);
   font-style: normal;
-  font-weight: 500;
+  font-weight: 400;
   letter-spacing: 0;
   margin-left: auto;
   text-transform: none;
@@ -752,14 +752,14 @@ input[type="checkbox"], input[type="radio"] {
 }
 
 .step-row-label {
-  font-size: var(--dk-text-md);
-  font-weight: 500;
+  font-size: var(--dk-text-body);
+  font-weight: 400;
 }
 
 .step-row-detail {
   color: var(--dk-text-muted);
   display: -webkit-box;
-  font-size: var(--dk-text-xs);
+  font-size: var(--dk-text-sm);
   -webkit-line-clamp: 1;
   -webkit-box-orient: vertical;
   overflow: hidden;
@@ -842,7 +842,7 @@ input[type="checkbox"], input[type="radio"] {
   background: transparent;
   border-color: transparent;
   color: var(--dk-text-faint);
-  font-size: var(--dk-text-xs);
+  font-size: var(--dk-text-sm);
   height: 28px;
   min-width: 42px;
   padding: 0 var(--dk-space-1);
@@ -864,7 +864,7 @@ input[type="checkbox"], input[type="radio"] {
   border-radius: var(--dk-radius-sm);
   color: var(--dk-text-primary);
   font-size: 13.5px; /* canvas density exception */
-  font-weight: 500;
+  font-weight: 400;
   line-height: 1.15;
   padding: var(--dk-space-1) var(--dk-space-1) var(--dk-space-1);
   position: fixed;
@@ -893,7 +893,7 @@ input[type="checkbox"], input[type="radio"] {
   color: var(--dk-text-primary);
   cursor: pointer;
   display: flex;
-  font-weight: 500;
+  font-weight: 400;
   gap: 8px;
   min-height: 34px;
   min-width: 130px;
@@ -960,7 +960,7 @@ input[type="checkbox"], input[type="radio"] {
   .topbar-title { display: contents; }
   .view-switch { grid-area: switch; justify-self: start; }
   .id-input { grid-area: title; min-height: 44px; }
-  .save-problems { grid-area: hint; justify-self: start; font-size: var(--dk-text-xs); }
+  .save-problems { grid-area: hint; justify-self: start; font-size: var(--dk-text-sm); }
   .topbar-actions { grid-area: actions; }
   /* Embedded in the console, the console's app bar already names the
      workflow: no empty name row. The Canvas/YAML track spans its own row
@@ -1109,7 +1109,7 @@ input[type="checkbox"], input[type="radio"] {
 .inspector-summary {
   color: var(--dk-text-muted);
   font-family: var(--dk-font-mono);
-  font-size: var(--dk-text-xs);
+  font-size: var(--dk-text-sm);
   overflow-wrap: anywhere;
 }
 
@@ -1125,8 +1125,8 @@ input[type="checkbox"], input[type="radio"] {
 
 .inspector-group h3 {
   color: var(--dk-text-faint);
-  font-size: var(--dk-text-xs);
-  font-weight: 500;
+  font-size: var(--dk-text-sm);
+  font-weight: 400;
   margin: 0;
 }
 
@@ -1146,7 +1146,7 @@ input[type="checkbox"], input[type="radio"] {
    nudge when it matches nothing in Connections. */
 .connection-hint {
   color: var(--dk-text-faint);
-  font-size: var(--dk-text-xs);
+  font-size: var(--dk-text-sm);
   line-height: 1.4;
 }
 
@@ -1169,7 +1169,7 @@ input[type="checkbox"], input[type="radio"] {
 .field-label {
   color: var(--dk-text-muted);
   font-size: var(--dk-text-sm);
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .filter-row {
@@ -1188,7 +1188,7 @@ input[type="checkbox"], input[type="radio"] {
   border-radius: var(--dk-radius-sm);
   color: var(--dk-text-muted);
   font-size: var(--dk-text-sm);
-  font-weight: 500;
+  font-weight: 400;
   padding: var(--dk-space-2) 0;
   width: 100%;
 }
@@ -1225,8 +1225,8 @@ input[type="checkbox"], input[type="radio"] {
 
 .branch-badge {
   border-radius: var(--dk-radius-sm);
-  font-size: var(--dk-text-xs);
-  font-weight: 600;
+  font-size: var(--dk-text-sm);
+  font-weight: 700;
   padding: var(--dk-space-1) var(--dk-space-2);
 }
 
@@ -1242,7 +1242,7 @@ input[type="checkbox"], input[type="radio"] {
 
 .branch-count {
   color: var(--dk-text-faint);
-  font-size: var(--dk-text-xs);
+  font-size: var(--dk-text-sm);
 }
 
 .branch-error {
@@ -1276,7 +1276,7 @@ input[type="checkbox"], input[type="radio"] {
   color: var(--dk-text-muted);
   display: inline-flex;
   flex-shrink: 0;
-  font-size: var(--dk-text-xs);
+  font-size: var(--dk-text-sm);
   height: 20px;
   justify-content: center;
   width: 20px;
@@ -1291,18 +1291,18 @@ input[type="checkbox"], input[type="radio"] {
 
 .branch-step-label {
   font-size: var(--dk-text-sm);
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .branch-step-id {
   font-family: var(--dk-font-mono);
-  font-size: var(--dk-text-xs);
+  font-size: var(--dk-text-sm);
   color: var(--dk-text-muted);
 }
 
 .branch-step-detail {
   font-family: var(--dk-font-mono);
-  font-size: var(--dk-text-xs);
+  font-size: var(--dk-text-sm);
   color: var(--dk-text-faint);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1361,7 +1361,7 @@ input[type="checkbox"], input[type="radio"] {
   display: flex;
   flex-direction: column;
   font-size: var(--dk-text-sm);
-  font-weight: 500;
+  font-weight: 400;
   gap: var(--dk-space-1);
 }
 
@@ -1388,8 +1388,8 @@ input[type="checkbox"], input[type="radio"] {
 .inspector-advanced > summary {
   color: var(--dk-text-faint);
   cursor: pointer;
-  font-size: var(--dk-text-xs);
-  font-weight: 500;
+  font-size: var(--dk-text-sm);
+  font-weight: 400;
   list-style-position: inside;
 }
 .inspector-advanced > summary:focus-visible { outline: 3px solid var(--dk-focus-ring); outline-offset: 2px; }
@@ -1435,7 +1435,7 @@ input[type="checkbox"], input[type="radio"] {
 
 .test-step-title {
   font-size: var(--dk-text-sm);
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .test-step-title em {
@@ -1457,7 +1457,7 @@ input[type="checkbox"], input[type="radio"] {
   background: var(--dk-bg-muted);
   border: 1px solid var(--dk-border-default);
   font-family: var(--dk-font-mono);
-  font-size: var(--dk-text-xs);
+  font-size: var(--dk-text-sm);
   line-height: 1.5;
   margin: 0;
   overflow-x: auto;
@@ -1522,14 +1522,14 @@ input[type="checkbox"], input[type="radio"] {
 }
 
 .picker-item-name {
-  font-size: var(--dk-text-md);
-  font-weight: 500;
+  font-size: var(--dk-text-body);
+  font-weight: 400;
 }
 
 .picker-item-id {
   color: var(--dk-text-faint);
   font-family: var(--dk-font-mono);
-  font-size: var(--dk-text-xs);
+  font-size: var(--dk-text-sm);
   overflow-wrap: anywhere;
 }
 
@@ -1544,7 +1544,7 @@ input[type="checkbox"], input[type="radio"] {
   margin: 0 0 4px;
   color: var(--dk-text-muted);
   font-size: var(--dk-text-sm);
-  font-weight: var(--dk-weight-semibold);
+  font-weight: var(--dk-weight-bold);
 }
 .node-jump-item {
   background: transparent;
@@ -1573,7 +1573,7 @@ input[type="checkbox"], input[type="radio"] {
   color: var(--dk-text-primary);
   cursor: pointer;
   font-family: var(--dk-font-mono);
-  font-size: var(--dk-text-xs);
+  font-size: var(--dk-text-sm);
   padding: var(--dk-space-1) var(--dk-space-2);
 }
 .template-chip:hover { border-color: var(--dk-border-strong); color: var(--dk-accent-default); }
@@ -1600,7 +1600,7 @@ input[type="checkbox"], input[type="radio"] {
   background: var(--dk-bg-surface);
   border: 1px solid var(--dk-border-default);
   font-family: var(--dk-font-mono);
-  font-size: var(--dk-text-xs);
+  font-size: var(--dk-text-sm);
   line-height: 1.5;
   margin: 0;
   max-height: 260px;
@@ -1648,7 +1648,7 @@ input[type="checkbox"], input[type="radio"] {
   border: 1px solid var(--dk-border-default);
   border-radius: var(--dk-radius-sm);
   font-family: var(--dk-font-mono);
-  font-size: var(--dk-text-xs);
+  font-size: var(--dk-text-sm);
   padding: var(--dk-space-1) var(--dk-space-1);
   white-space: nowrap;
 }
@@ -1666,7 +1666,7 @@ input[type="checkbox"], input[type="radio"] {
 .prompt-expand { padding: 0; border: 0; background: transparent; color: var(--dk-accent-default); font: 500 var(--dk-text-sm) var(--dk-font-sans); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .inspector .prompt-inline { min-height: 240px; width: 100%; font: var(--dk-text-body)/1.65 var(--dk-font-sans); padding: 12px; resize: vertical; }
 .prompt-editor-dialog { --dk-dialog-width: 920px; }
-.prompt-editor-hint { color: var(--dk-text-muted); font-size: var(--dk-text-md); line-height: 1.5; margin: 0; }
+.prompt-editor-hint { color: var(--dk-text-muted); font-size: var(--dk-text-body); line-height: 1.5; margin: 0; }
 .prompt-editor-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .prompt-editor-dialog .prompt-expanded { display: block; width: 100%; max-width: 72ch; height: min(56vh, 580px); min-height: 200px; margin: 0 auto; padding: 20px; color: var(--dk-text-primary); background: var(--dk-bg-surface); border: 1px solid var(--dk-border-default); border-radius: var(--dk-radius-md); font: var(--dk-text-lg)/1.7 var(--dk-font-sans); resize: vertical; }
 @media (max-width: 600px) {
@@ -1702,9 +1702,9 @@ input[type="checkbox"], input[type="radio"] {
   z-index: 60;
 }
 .stored-panel-head { align-items: center; display: flex; gap: var(--dk-space-3); justify-content: space-between; }
-.stored-panel-head h2 { font-size: var(--dk-text-lg); font-weight: 600; margin: 0; }
+.stored-panel-head h2 { font-size: var(--dk-text-lg); font-weight: 700; margin: 0; }
 .stored-hint { color: var(--dk-text-muted); font-size: var(--dk-text-sm); line-height: 1.5; margin: 0; }
-.stored-panel .mono-field { font-family: var(--dk-font-mono); font-size: var(--dk-text-md); }
+.stored-panel .mono-field { font-family: var(--dk-font-mono); font-size: var(--dk-text-body); }
 .stored-panel .dk-input { height: var(--dk-size-control-md); min-height: var(--dk-size-control-md); }
 .stored-filter { display: flex; gap: var(--dk-space-3); }
 .stored-filter .dk-input { flex: 1; min-width: 0; }
@@ -1726,8 +1726,8 @@ input[type="checkbox"], input[type="radio"] {
 .stored-key {
   color: var(--dk-text-primary);
   font-family: var(--dk-font-mono);
-  font-size: var(--dk-text-md);
-  font-weight: 500;
+  font-size: var(--dk-text-body);
+  font-weight: 400;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1754,17 +1754,17 @@ input[type="checkbox"], input[type="radio"] {
 .stored-value.open { -webkit-line-clamp: unset; cursor: zoom-out; display: block; }
 .stored-value em { color: var(--dk-text-faint); font-family: var(--dk-font-sans); }
 .stored-value:focus-visible { outline: 3px solid var(--dk-focus-ring); outline-offset: 2px; }
-.stored-meta { color: var(--dk-text-faint); font-size: var(--dk-text-xs); }
+.stored-meta { color: var(--dk-text-faint); font-size: var(--dk-text-sm); }
 .stored-delete { flex: none; }
 .stored-empty { padding: var(--dk-space-4); }
-.stored-empty h3 { font-size: var(--dk-text-lg); font-weight: 600; margin: 0 0 var(--dk-space-1); }
+.stored-empty h3 { font-size: var(--dk-text-lg); font-weight: 700; margin: 0 0 var(--dk-space-1); }
 .stored-empty p { color: var(--dk-text-muted); font-size: var(--dk-text-sm); margin: 0; }
 
 .stored-form { border-top: 1px solid var(--dk-border-default); display: flex; flex-direction: column; gap: var(--dk-space-3); padding-top: var(--dk-space-4); }
-.stored-form h3 { font-size: var(--dk-text-body); font-weight: 600; margin: 0; }
+.stored-form h3 { font-size: var(--dk-text-body); font-weight: 700; margin: 0; }
 .stored-fields { display: grid; gap: var(--dk-space-3); grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
 .stored-field { display: flex; flex-direction: column; min-width: 0; }
-.stored-field .dk-label { font-weight: 500; }
+.stored-field .dk-label { font-weight: 400; }
 .stored-value-field { grid-column: 1 / -1; }
 .stored-value-field .dk-textarea { max-height: 14rem; min-height: 64px; overflow-y: auto; }
 .stored-actions { justify-content: flex-end; margin-top: 0; }
@@ -1800,8 +1800,8 @@ input[type="checkbox"], input[type="radio"] {
 
 .branch-rules-title {
   color: var(--dk-text-muted);
-  font-size: var(--dk-text-xs);
-  font-weight: 600;
+  font-size: var(--dk-text-sm);
+  font-weight: 700;
 }
 
 .branch-key-input {
@@ -1813,7 +1813,7 @@ input[type="checkbox"], input[type="radio"] {
   color: var(--dk-text-muted);
   display: flex;
   flex-direction: column;
-  font-size: var(--dk-text-xs);
+  font-size: var(--dk-text-sm);
   gap: var(--dk-space-1);
 }
 
@@ -1878,7 +1878,7 @@ input[type="checkbox"], input[type="radio"] {
   color: var(--dk-accent-default);
   cursor: pointer;
   font-size: var(--dk-text-sm);
-  font-weight: 600;
+  font-weight: 700;
   padding: 0;
   text-decoration: underline;
   text-underline-offset: 2px;
