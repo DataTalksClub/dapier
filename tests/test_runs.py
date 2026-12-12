@@ -205,6 +205,83 @@ def test_api_get_unknown_run_is_404_and_blank_is_400(monkeypatch):
     assert runs.api_get("  ")[0] == 400
 
 
+EVENT_ID = "62d7ca90f5cff9f3e4b347692e6b899744910bfeaa51eadff63dfbecc9ac24f5"
+
+
+def _mailbox_run(monkeypatch, event=EVENT_ID, workflow="orin-mailbox"):
+    _configure(monkeypatch, [
+        _step(workflow, "webhook", event, started="2026-11-28T09:04:00+00:00",
+              finished="2026-11-28T09:04:01+00:00",
+              input_data={"subject": "[Automated] Slack ban request"},
+              output={"status": 200}, run_id=f"{workflow}:{event}"),
+    ])
+
+
+def test_api_get_accepts_the_inbox_bare_event_id(monkeypatch):
+    _mailbox_run(monkeypatch)
+
+    status, payload = runs.api_get(EVENT_ID)
+
+    assert status == 200
+    assert payload["run"]["run_id"] == f"orin-mailbox:{EVENT_ID}"
+
+
+def test_api_get_accepts_short_prefix_and_workflow_prefix(monkeypatch):
+    _mailbox_run(monkeypatch)
+
+    status, payload = runs.api_get("62d7ca90")
+    assert status == 200
+    assert payload["run"]["run_id"] == f"orin-mailbox:{EVENT_ID}"
+
+    status, payload = runs.api_get("orin-mailbox:62d7ca90")
+    assert status == 200
+    assert payload["run"]["run_id"] == f"orin-mailbox:{EVENT_ID}"
+
+
+def test_api_get_ambiguous_prefix_names_matches(monkeypatch):
+    _configure(monkeypatch, [
+        _step("orin-mailbox", "webhook", EVENT_ID,
+              started="2026-11-28T09:04:00+00:00",
+              finished="2026-11-28T09:04:01+00:00", run_id=f"orin-mailbox:{EVENT_ID}"),
+        _step("other-flow", "webhook", EVENT_ID,
+              started="2026-11-28T09:05:00+00:00",
+              finished="2026-11-28T09:05:01+00:00", run_id=f"other-flow:{EVENT_ID}"),
+    ])
+
+    status, payload = runs.api_get("62d7ca90")
+
+    assert status == 409
+    assert "Ambiguous" in payload["error"]
+    assert sorted(payload["matches"]) == [f"orin-mailbox:{EVENT_ID}",
+                                          f"other-flow:{EVENT_ID}"]
+
+
+def test_api_get_workflow_prefix_disambiguates_shared_event(monkeypatch):
+    _configure(monkeypatch, [
+        _step("orin-mailbox", "webhook", EVENT_ID,
+              started="2026-11-28T09:04:00+00:00",
+              finished="2026-11-28T09:04:01+00:00", run_id=f"orin-mailbox:{EVENT_ID}"),
+        _step("other-flow", "webhook", EVENT_ID,
+              started="2026-11-28T09:05:00+00:00",
+              finished="2026-11-28T09:05:01+00:00", run_id=f"other-flow:{EVENT_ID}"),
+    ])
+
+    status, payload = runs.api_get("other-flow:62d7ca90")
+
+    assert status == 200
+    assert payload["run"]["run_id"] == f"other-flow:{EVENT_ID}"
+
+
+def test_api_replay_accepts_short_prefix_and_reports_canonical_run(monkeypatch):
+    _mailbox_run(monkeypatch)
+    _configure_queue(monkeypatch)
+
+    status, payload = runs.api_replay("62d7ca90")
+
+    assert status == 202
+    assert payload["replayed_from"] == f"orin-mailbox:{EVENT_ID}"
+
+
 def test_decimal_numbers_are_json_safe(monkeypatch):
     from decimal import Decimal
 

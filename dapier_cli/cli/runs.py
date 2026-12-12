@@ -7,6 +7,9 @@ GROUPS = ("runs",)
 OUTCOME_HELP = ("Only events with this outcome: handled, failed, refused, unmatched, "
                 "pending (comma-separate several)")
 
+RUN_ID_HELP = ("Run ID from `dapier runs list` (or the console); a bare event id "
+               "or a unique short prefix also works, including `workflow:prefix`")
+
 
 def register(sub):
     runs_p = sub.add_parser("runs", help="Workflow executions and incoming trigger events")
@@ -35,15 +38,15 @@ def register(sub):
     runs_list_p.add_argument("--next", dest="next_token",
                              help="Page token from the previous call's `next page:` footer")
     runs_show_p = runs_sub.add_parser("show", help="Show one run's step-by-step flow")
-    runs_show_p.add_argument("run_id", help="Run ID from `dapier runs list` (or the console)")
+    runs_show_p.add_argument("run_id", help=RUN_ID_HELP)
     runs_replay_p = runs_sub.add_parser("replay", help="Re-run a past run by re-injecting its original trigger event")
-    runs_replay_p.add_argument("run_id", help="Run ID from `dapier runs list` (or the console)")
+    runs_replay_p.add_argument("run_id", help=RUN_ID_HELP)
     runs_replay_p.add_argument("--from-step", dest="from_step",
                                help="Replay from this top-level step id onward: earlier "
                                     "steps do not run again; their recorded outputs are reused")
     runs_resolve_p = runs_sub.add_parser(
         "resolve", help="Mark a failed run fixed: it stops counting as a problem")
-    runs_resolve_p.add_argument("run_id", help="Run ID from `dapier runs list` (or the console)")
+    runs_resolve_p.add_argument("run_id", help=RUN_ID_HELP)
     runs_resolve_p.add_argument("--note",
                                 help="Why it is handled (kept on the resolve call's audit entry)")
     runs_replay_failed_p = runs_sub.add_parser(
@@ -53,7 +56,7 @@ def register(sub):
     runs_replay_failed_p.add_argument("workflow_id", help="Workflow whose failed runs to replay")
     runs_cancel_p = runs_sub.add_parser(
         "cancel", help="Cancel a suspended run: it closes out cancelled and will not resume")
-    runs_cancel_p.add_argument("run_id", help="Run ID from `dapier runs list` (or the console)")
+    runs_cancel_p.add_argument("run_id", help=RUN_ID_HELP)
     runs_export_p = runs_sub.add_parser("export", help="Export run history as CSV")
     runs_export_p.add_argument("--workflow", help="Only runs of this workflow id")
     runs_export_p.add_argument("--status",

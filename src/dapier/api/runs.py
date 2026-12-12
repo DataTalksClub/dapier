@@ -932,13 +932,98 @@ def _run_items(run_id):
     return _order_steps_hierarchically(items)
 
 
-def api_get(run_id):
-    run_id = str(run_id or "").strip()
-    if not run_id:
+def _match_run_id(candidate, raw, workflow_hint, fragment):
+    """Whether one stored run id answers a short or event-form lookup."""
+    if candidate == raw:
+        return True
+    if workflow_hint:
+        # ``workflow:prefix``: the event part starts with the fragment.
+        if not candidate.startswith(workflow_hint + ":"):
+            return False
+        event = candidate[len(workflow_hint) + 1:]
+        return event == fragment or event.startswith(fragment)
+    # Bare input: the full run id starts with it, or the event part (after
+    # the workflow prefix) equals it or starts with it.
+    if ":" in candidate:
+        event = candidate.split(":", 1)[1]
+        if event == raw or event.startswith(raw):
+            return True
+    return candidate.startswith(raw)
+
+
+def _resolution_pool(workflow_hint):
+    """Distinct run ids to match a short/event-form lookup against.
+
+    A workflow-qualified lookup reads that workflow's whole indexed
+    partition (the same unclipped source the workflow list uses); anything
+    else searches the bounded scan window the filtered list walks, so an
+    old run outside the window still reads as not found rather than as a
+    wrong run.
+    """
+    if workflow_hint:
+        items = _workflow_items(workflow_hint)
+        if items is not None:
+            return sorted({run_id_of(item) for item in items
+                           if item.get("kind") != "failure-notice" and run_id_of(item)})
+    window, _ = _scan_items(filtered=True, lean=True)
+    return sorted({run_id_of(item) for item in window
+                   if item.get("kind") != "failure-notice" and run_id_of(item)})
+
+
+# Cap the ambiguity error's run list: the count says how many matched, the
+# sample says which shape they are.
+_AMBIGUOUS_MATCHES_SHOWN = 10
+
+
+def _resolve_run(raw):
+    """The stored run behind exact, event-form, or short-prefix input.
+
+    Returns ``(200, {"run_id": canonical, "items": steps})``. An exact
+    ``workflow:event`` hit answers from the GSI; a bare event id, a short
+    event prefix, or a ``workflow:prefix`` form resolves against the
+    workflow partition (or the list's scan window for bare input) when it
+    names exactly one run. Several matches are a 409 naming them instead
+    of a 404 hiding them; no match stays a 404.
+    """
+    raw = str(raw or "").strip()
+    if not raw:
         return 400, {"error": "run_id is required"}
-    items = _run_items(run_id)
-    if not items:
-        return 404, {"error": "Run not found"}
+    items = _run_items(raw)
+    if items:
+        return 200, {"run_id": raw, "items": items}
+    if ":" in raw:
+        workflow_hint, fragment = (part.strip() for part in raw.split(":", 1))
+        if not workflow_hint or not fragment:
+            return 404, {"error": "Run not found"}
+    else:
+        workflow_hint, fragment = None, raw
+    matches = [run_id for run_id in _resolution_pool(workflow_hint)
+               if _match_run_id(run_id, raw, workflow_hint, fragment)]
+    if len(matches) == 1:
+        run_id = matches[0]
+        return 200, {"run_id": run_id, "items": _run_items(run_id)}
+    if len(matches) > 1:
+        shown = matches[:_AMBIGUOUS_MATCHES_SHOWN]
+        extra = (f" (showing {len(shown)} of {len(matches)})"
+                 if len(matches) > len(shown) else "")
+        return 409, {"error": f"Ambiguous run id '{raw}'; matches {len(matches)} runs: "
+                              f"{', '.join(shown)}{extra}",
+                     "matches": shown}
+    return 404, {"error": "Run not found"}
+
+
+def api_get(run_id):
+    """One run's step-by-step flow: status, input, output, duration, error.
+
+    Accepts the full ``workflow:event`` id, a bare event id (the form the
+    inbox links), or a unique short prefix of either (``workflow:prefix``
+    included). An ambiguous prefix names its matches instead of 404ing.
+    """
+    status, payload = _resolve_run(run_id)
+    if status != 200:
+        return status, payload
+    run_id = payload["run_id"]
+    items = payload["items"]
     run = run_summary(run_id, items)
     # Derive recovery for this one run too, so the detail view and the list
     # agree on whether it still needs action. The GSI already gave us this
@@ -1181,9 +1266,11 @@ def api_replay(run_id, *, queue=None, from_step=None):
     from_step = str(from_step or "").strip()
     if not run_id:
         return 400, {"error": "run_id is required"}
-    items = _run_items(run_id)
-    if not items:
-        return 404, {"error": "Run not found"}
+    status, resolved = _resolve_run(run_id)
+    if status != 200:
+        return status, resolved
+    run_id = resolved["run_id"]
+    items = resolved["items"]
     payload = {"run": run_summary(run_id, items),
                "steps": [_step_view(item) for item in items]}
     steps = payload.get("steps") or []
@@ -1233,6 +1320,7 @@ def api_cancel(run_id):
     status, payload = api_get(run_id)
     if status != 200:
         return status, payload
+    run_id = (payload.get("run") or {}).get("run_id") or run_id
     parked = [step for step in payload.get("steps") or []
               if step.get("status") == "delayed"]
     if not parked:
@@ -1296,6 +1384,7 @@ def api_resolve(run_id, *, note=None, by=None):
     if status != 200:
         return status, payload
     run = payload.get("run") or {}
+    run_id = run.get("run_id") or run_id
     if run.get("status") not in RESOLVED_STATUSES:
         return 409, {"error": f"Run '{run_id}' is {run.get('status') or 'unknown'}; "
                               "only a failed run can be marked fixed"}
