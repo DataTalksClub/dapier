@@ -974,9 +974,13 @@ def _bare_matches(raw):
 
     Each workflow's indexed partition is read whole (the same unclipped
     source the workflow list uses), so a bare short prefix finds old runs
-    the bounded scan window no longer reaches. Falls back to the scan
-    window when the workflow store or the index is unavailable.
+    the bounded scan window no longer reaches. Partitions fan out over a
+    thread pool — sequential reads exceed the API's response budget once
+    every workflow's history is walked. Falls back to the scan window when
+    the workflow store or the index is unavailable.
     """
+    from concurrent.futures import ThreadPoolExecutor
+
     try:
         workflow_ids = sorted({str(workflow.get("id") or "")
                                for workflow in _workflows_now()})
@@ -986,21 +990,22 @@ def _bare_matches(raw):
     if not workflow_ids:
         return sorted({run_id for run_id in _resolution_pool(None)
                        if _match_run_id(run_id, raw, None, raw)})
-    matches = set()
-    for workflow_id in workflow_ids:
+
+    def _partition_matches(workflow_id):
         try:
             items = _workflow_items(workflow_id)
         except Exception:
-            continue
+            return []
         if items is None:
-            continue
-        for item in items:
-            if item.get("kind") == "failure-notice":
-                continue
-            run_id = run_id_of(item)
-            if run_id and _match_run_id(run_id, raw, workflow_id, raw):
-                matches.add(run_id)
-    return sorted(matches)
+            return []
+        return [run_id_of(item) for item in items
+                if item.get("kind") != "failure-notice"
+                and run_id_of(item)
+                and _match_run_id(run_id_of(item), raw, workflow_id, raw)]
+
+    with ThreadPoolExecutor(max_workers=min(10, len(workflow_ids))) as pool:
+        partitions = pool.map(_partition_matches, workflow_ids)
+    return sorted({run_id for runs in partitions for run_id in runs})
 
 
 def _resolution_pool(workflow_hint):
@@ -1050,11 +1055,16 @@ def _resolve_run(raw):
         matches = [run_id for run_id in _resolution_pool(workflow_hint)
                    if _match_run_id(run_id, raw, workflow_hint, fragment)]
     else:
-        matches = _bare_matches(raw)
-        for candidate in _inbox_runs(raw):
-            if candidate not in matches and _run_items(candidate):
-                matches.append(candidate)
-        matches.sort()
+        # A full event id answers straight from its inbox row (one read
+        # plus one GSI query per matched workflow), skipping the fan-out;
+        # the row's matched list is the complete set of runs for that
+        # event. Anything else fans out over the workflow partitions.
+        inbox_candidates = _inbox_runs(raw)
+        if inbox_candidates:
+            matches = [candidate for candidate in inbox_candidates
+                       if _run_items(candidate)]
+        else:
+            matches = _bare_matches(raw)
     if len(matches) == 1:
         run_id = matches[0]
         return 200, {"run_id": run_id, "items": _run_items(run_id)}
