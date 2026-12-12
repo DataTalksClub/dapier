@@ -9,7 +9,7 @@ shared request plumbing late-binds through it too (see common._LateBinding).
 import re
 from urllib.parse import unquote
 
-from . import access, common, connections, designer, device, ops, triggers, typefully, slack, gmail, gdrive, calendar, gdocs, gsc, google_ads, zoom_meetings, livestreams
+from . import access, common, connections, designer, device, dropbox, ops, triggers, typefully, slack, gmail, gdrive, calendar, gdocs, gsc, google_ads, zoom_meetings, livestreams
 
 # A workflow ref: the managed file name, or a bare id — hook-backed
 # workflows (webhook/telegram/... triggers) have no file and are addressed
@@ -317,6 +317,9 @@ def _route(event, method, path):
     typed_gdocs = gdocs.route_gdocs(event, method, path)
     if typed_gdocs is not None:
         return typed_gdocs
+    typed_dropbox = dropbox.route_dropbox(event, method, path)
+    if typed_dropbox is not None:
+        return typed_dropbox
     typed_calendar = calendar.route_calendar(event, method, path)
     if typed_calendar is not None:
         return typed_calendar

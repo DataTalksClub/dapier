@@ -6,6 +6,7 @@ import { api } from '../api.js';
 import { escapeHtml, formatTimestamp, statusLine } from '../format.js';
 import { refresh } from './overview.js';
 import { openGoogleTools } from './google-tools.js';
+import { openDropboxTools } from './dropbox-tools.js';
 
 /* Keep ids, labels, providers, connectionId, and default scopes in lockstep
    with src/dapier/connections/services.py — tests/test_connection_services.py
@@ -887,6 +888,7 @@ export function openEditConnection(connectionId, serviceId = '') {
   reconnect.target = usesZoomOAuth(connection) ? '_self' : '_blank';
   $('#edit-connection-access').hidden = zoomWebhook;
   $('#edit-connection-google-tools').hidden = provider !== 'google';
+  $('#edit-connection-dropbox-tools').hidden = provider !== 'dropbox';
   const revocable = ['connected', 'expired'].includes(connection.status)
     || (zoomWebhook && connection.status === 'ready');
   $('#edit-revoke-row').hidden = !revocable;
@@ -1397,6 +1399,14 @@ $('#edit-connection-google-tools').addEventListener('click', () => {
   if (!connection) return;
   $('#edit-connection-dialog').close();
   openGoogleTools(connection, service);
+});
+
+$('#edit-connection-dropbox-tools').addEventListener('click', () => {
+  const connectionId = $('#edit-connection-form').dataset.connectionId;
+  const connection = findConnection(connectionId);
+  if (!connection) return;
+  $('#edit-connection-dialog').close();
+  openDropboxTools(connection);
 });
 
 $('#edit-connection-discover').addEventListener('click', (event) => {

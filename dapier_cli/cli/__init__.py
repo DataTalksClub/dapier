@@ -9,11 +9,11 @@ import argparse
 
 from . import access, audit, auth, calendar, connections, emails, hooks, ops, \
     polls, runs, schedules, storage, typefully, slack, workflows, gdocs, \
-    gmail, gdrive, gsc, google_ads, livestreams
+    gmail, gdrive, gsc, google_ads, livestreams, dropbox
 
 MODULES = (auth, connections, access, ops, runs, audit, storage,
            workflows, hooks, schedules, polls, emails, typefully, slack, gdocs,
-           gmail, gdrive, calendar, gsc, google_ads, livestreams)
+           gmail, gdrive, calendar, gsc, google_ads, livestreams, dropbox)
 
 
 def build_parser():

@@ -16,6 +16,22 @@ plugin code.
 
 ## Unreleased
 
+`dapier dropbox upload` uploads a local file to a Dropbox path through the
+operator API (`POST /api/agent/dropbox/files`, aliased at
+`/api/admin/dropbox/files` for the console's Dropbox tools dialog) — the
+first way to stage a local file into Dropbox without email:
+
+```sh
+dapier dropbox upload --folder /_dtc_paperwork/invoices \
+  --file ./invoice.pdf --filename 2026-11-19-vendor-301-2026.pdf
+dapier dropbox upload --path /_dtc_paperwork/invoices/name.pdf --file ./invoice.pdf
+dapier dropbox download --path /_dtc_paperwork/invoices/name.pdf --out ./verify.pdf
+```
+
+Verify with `dapier connections discover dropbox files
+--path /_dtc_paperwork/invoices` (or `search --query name.pdf`). Bytes ride
+the JSON body as base64; single-call uploads cap at 8 MiB.
+
 `dropbox_upload` accepts `source: content`: the upload is text the workflow
 rendered itself (`content`, templated against the event and earlier steps)
 stored as `filename` — generated documents such as per-workshop edit

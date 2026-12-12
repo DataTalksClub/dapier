@@ -107,6 +107,35 @@ Dropbox connections expose three live listings to the console/CLI pickers and
 `search` (files and folders matching a required `query` param, via Dropbox's
 `files/search_v2` — the same listing `dropbox_find`'s query field browses).
 
+## Uploading a local file
+
+Workflows upload staged attachments through the `dropbox_upload` action, but
+a local file on an operator's machine needs the operator API instead — the
+token stays server-side and the file rides the JSON body as base64:
+
+```sh
+dapier dropbox upload --folder /_dtc_paperwork/invoices \
+  --file ./invoice.pdf --filename 2026-11-19-vendor-301-2026.pdf
+```
+
+`--path /folder/name.pdf` names the full destination instead of
+`--folder` plus `--filename` (the filename defaults to the local basename).
+`--overwrite` replaces the file at the destination; without it a conflict
+auto-renames unless `--no-autorename` turns the clash into an error.
+`--file -` reads stdin, and `--preview` prints the request without sending.
+Single-call uploads cap at 8 MiB.
+
+Verify the upload landed, with its size, without sending email:
+
+```sh
+dapier connections discover dropbox files --path /_dtc_paperwork/invoices
+dapier connections discover dropbox search --query 2026-11-19-vendor-301-2026.pdf
+dapier dropbox download --path /_dtc_paperwork/invoices/2026-11-19-vendor-301-2026.pdf --out ./verify.pdf
+```
+
+The console reaches the same endpoint: open the Dropbox connection's
+**Manage** dialog and use **Dropbox tools**.
+
 ## Actions
 
 All Dropbox actions take `connection_id` and render paths from the event.
