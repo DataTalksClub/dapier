@@ -1,4 +1,4 @@
-"""The `dapier gsc` noun: read-only Google Search Console over /api/agent/gsc/*."""
+"""The `dapier gsc` noun: Google Search Console over /api/agent/gsc/*."""
 
 from .. import commands
 
@@ -10,11 +10,14 @@ EPILOG = """examples:
   dapier gsc query --account alexey.s.grigoriev@gmail.com --site sc-domain:datatalks.club \\
       --start-date 2026-11-01 --end-date 2026-11-28 --dims query,page --limit 100 --json
   dapier gsc sitemaps list --account alexey.s.grigoriev@gmail.com --site sc-domain:datatalks.club --json
+  dapier gsc sitemaps submit --account alexey.s.grigoriev@gmail.com --site sc-domain:datatalks.club \\
+      --sitemap https://datatalks.club/sitemap.xml --json
   dapier gsc inspect https://datatalks.club/ --account alexey.s.grigoriev@gmail.com \\
       --site sc-domain:datatalks.club --json
 
 --account is required on every operation except accounts; use the verified
-email or connection id. Read-only: no site add/delete or sitemap submit/delete."""
+email or connection id. The only write is `sitemaps submit` (needs the
+webmasters scope, not webmasters.readonly); no site add/delete or sitemap delete."""
 
 COMMANDS = ("accounts", "sites", "query", "sitemaps", "inspect")
 
@@ -24,8 +27,8 @@ def register(sub):
 
     p = sub.add_parser(
         "gsc",
-        help="Google Search Console over a stored connection (read-only): "
-        "searchanalytics.query, sitemaps list, URL inspection",
+        help="Google Search Console over a stored connection: "
+        "searchanalytics.query, sitemaps list/submit, URL inspection",
         epilog=EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -58,13 +61,21 @@ def register(sub):
     query.add_argument("--preview", action="store_true",
                        help="Print the exact request body and exit — nothing is sent")
 
-    sitemaps = sp.add_parser("sitemaps", help="Inspect sitemaps (read-only)")
+    sitemaps = sp.add_parser("sitemaps", help="List or submit sitemaps")
     sitemaps_sp = sitemaps.add_subparsers(dest="sitemaps_command", required=True)
     sm_list = sitemaps_sp.add_parser("list", help="List sitemaps for a property")
     sm_list.add_argument("--account", required=True)
     sm_list.add_argument("--site", required=True, help="Property URI, e.g. sc-domain:datatalks.club")
     sm_list.add_argument("--sitemap-index", default=None)
     sm_list.add_argument("--json", action="store_true")
+    sm_submit = sitemaps_sp.add_parser(
+        "submit", help="Submit or resubmit a sitemap (write; needs the webmasters scope)")
+    sm_submit.add_argument("--account", required=True)
+    sm_submit.add_argument("--site", required=True, help="Property URI, e.g. sc-domain:datatalks.club")
+    sm_submit.add_argument("--sitemap", required=True, help="Full sitemap URL")
+    sm_submit.add_argument("--json", action="store_true")
+    sm_submit.add_argument("--preview", action="store_true",
+                           help="Print the exact request body and exit — nothing is sent")
 
     inspect = sp.add_parser("inspect", help="Inspect a URL via URL Inspection API")
     inspect.add_argument("url", help="Full URL to inspect")
@@ -97,6 +108,11 @@ def run(args, api_url, debug, child=None):
             return c.gsc_sitemaps_list(
                 api_url, account=account, site=args.site,
                 sitemap_index=args.sitemap_index, as_json=args.json, debug=debug,
+            )
+        if args.sitemaps_command == "submit":
+            return c.gsc_sitemaps_submit(
+                api_url, account=account, site=args.site, sitemap=args.sitemap,
+                as_json=args.json, preview=args.preview, debug=debug,
             )
         return 2
     if args.command == "inspect":

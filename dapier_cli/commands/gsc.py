@@ -1,5 +1,5 @@
 """Implementation of the `dapier gsc` commands: a thin client over
-``/api/agent/gsc/*`` (read-only Google Search Console).
+``/api/agent/gsc/*`` (Google Search Console reads plus sitemap submit).
 """
 
 from urllib.parse import urlencode
@@ -12,6 +12,7 @@ __all__ = [
     "gsc_sites",
     "gsc_query",
     "gsc_sitemaps_list",
+    "gsc_sitemaps_submit",
     "gsc_inspect",
 ]
 
@@ -92,8 +93,7 @@ def gsc_query(api_url, account=None, site=None, start_date=None, end_date=None,
     if data_state:
         body["data_state"] = data_state
     if preview:
-        preview_body("POST", BASE + "/query", body)
-        return 0
+        return preview_body(body)
     data = api.call(api_url, "POST", BASE + "/query", body=body, debug=debug)
     if as_json:
         print_json(data)
@@ -138,6 +138,23 @@ def gsc_sitemaps_list(api_url, account=None, site=None, sitemap_index=None,
     return 0
 
 
+def gsc_sitemaps_submit(api_url, account=None, site=None, sitemap=None,
+                        as_json=False, preview=False, debug=False):
+    body = {"account": account, "site_url": site, "feedpath": sitemap}
+    if preview:
+        return preview_body(body)
+    data = api.call(api_url, "POST", BASE + "/sitemaps/submit", body=body, debug=debug)
+    if as_json:
+        print_json(data)
+        return 0
+    item = data.get("sitemap") or {}
+    print(f"submitted: {data.get('feedpath')}")
+    print(f"lastSubmitted: {item.get('lastSubmitted') or '-'}")
+    print(f"isPending: {item.get('isPending')}")
+    print(f"lastDownloaded: {item.get('lastDownloaded') or '-'}")
+    return 0
+
+
 def gsc_inspect(api_url, account=None, site=None, url=None, language_code=None,
                 as_json=False, preview=False, debug=False):
     body = {
@@ -148,8 +165,7 @@ def gsc_inspect(api_url, account=None, site=None, url=None, language_code=None,
     if language_code:
         body["language_code"] = language_code
     if preview:
-        preview_body("POST", BASE + "/inspect", body)
-        return 0
+        return preview_body(body)
     data = api.call(api_url, "POST", BASE + "/inspect", body=body, debug=debug)
     if as_json:
         print_json(data)

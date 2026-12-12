@@ -226,3 +226,80 @@ def test_gsc_cli_query_sitemaps_inspect(monkeypatch, capsys):
     assert rc == 0
     out = json.loads(capsys.readouterr().out)
     assert out["inspection_result"]["indexStatusResult"]["verdict"] == "PASS"
+
+
+def test_submit_sitemap_puts_then_reads_back(gsc_world, gsc_provider):
+    feed = "https://datatalks.club/sitemap.xml"
+    encoded = "sitemaps/https%3A%2F%2Fdatatalks.club%2Fsitemap.xml"
+    gsc_provider.on("PUT", encoded, {})
+    gsc_provider.on("GET", encoded, {"path": feed, "isPending": True, "isSitemapsIndex": True})
+    result = gsc_ops.submit_sitemap(ACCOUNT_A, SITE, feed)
+    assert [c["method"] for c in gsc_provider.calls] == ["PUT", "GET"]
+    assert "sc-domain%3Adatatalks.club/" + encoded in gsc_provider.calls[0]["url"]
+    assert gsc_provider.calls[0]["payload"] is None
+    assert result["submitted"] is True and result["feedpath"] == feed
+    assert result["sitemap"]["isSitemapsIndex"] is True
+
+
+@pytest.mark.parametrize("feed", ["", "sitemap.xml", "/sitemap.xml"])
+def test_submit_sitemap_rejects_non_url(gsc_world, gsc_provider, feed):
+    with pytest.raises(gsc_ops.GscOpsError) as exc:
+        gsc_ops.submit_sitemap(ACCOUNT_A, SITE, feed)
+    assert exc.value.status == 400
+    assert gsc_provider.calls == []
+
+
+def test_submit_sitemap_scope_hint_names_write_scope(gsc_world, gsc_provider):
+    gsc_provider.on("PUT", "/sitemaps/", "insufficient authentication scopes", status=403)
+    with pytest.raises(gsc_ops.GscOpsError) as exc:
+        gsc_ops.submit_sitemap(ACCOUNT_A, SITE, "https://datatalks.club/sitemap.xml")
+    assert exc.value.status == 403
+    assert "(webmasters)" in str(exc.value)
+
+
+def test_submit_sitemap_route_is_operator_gated_and_audited(monkeypatch, gsc_world, gsc_provider):
+    gates = []
+    monkeypatch.setattr(gsc_api, "require_operator",
+                        lambda event, action: gates.append(action) or ("op-sub", None))
+    audited = []
+    monkeypatch.setattr(gsc_api, "audit", type("A", (), {
+        "emit": staticmethod(lambda *a, **k: audited.append((a, k))),
+    })())
+    gsc_provider.on("PUT", "/sitemaps/", {})
+    gsc_provider.on("GET", "/sitemaps/", {"path": "https://datatalks.club/sitemap.xml"})
+    resp = gsc_api.route_gsc({"body": json.dumps({
+        "account": ACCOUNT_A, "site_url": SITE, "feedpath": "https://datatalks.club/sitemap.xml",
+    })}, "POST", "/api/agent/gsc/sitemaps/submit")
+    assert resp["statusCode"] == 200
+    assert gates == ["gsc.sitemaps.submit"]
+    assert audited[-1][0][1] == "gsc.sitemaps.submit"
+    # GET on the submit path is not a route.
+    assert gsc_api.route_gsc({}, "GET", "/api/agent/gsc/sitemaps/submit")["statusCode"] == 404
+
+
+def test_gsc_cli_sitemaps_submit(monkeypatch, capsys):
+    from dapier_cli import main as cli_main
+
+    calls = []
+
+    def fake_call(api_url, method, path, body=None, debug=False):
+        calls.append((method, path, body))
+        return {"feedpath": body["feedpath"], "submitted": True,
+                "sitemap": {"isPending": True, "lastSubmitted": "2026-12-12T10:00:00Z"}}
+
+    monkeypatch.setattr("dapier_cli.api.call", fake_call)
+    rc = cli_main.main([
+        "gsc", "sitemaps", "submit", "--account", ACCOUNT_A, "--site", SITE,
+        "--sitemap", "https://datatalks.club/sitemap.xml", "--json",
+    ])
+    assert rc == 0
+    assert calls == [("POST", "/api/agent/gsc/sitemaps/submit", {
+        "account": ACCOUNT_A, "site_url": SITE, "feedpath": "https://datatalks.club/sitemap.xml"})]
+    assert json.loads(capsys.readouterr().out)["submitted"] is True
+
+    rc = cli_main.main([
+        "gsc", "sitemaps", "submit", "--account", ACCOUNT_A, "--site", SITE,
+        "--sitemap", "https://datatalks.club/sitemap.xml", "--preview",
+    ])
+    assert rc == 0
+    assert len(calls) == 1

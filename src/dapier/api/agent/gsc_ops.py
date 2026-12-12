@@ -1,9 +1,10 @@
-"""Google Search Console read-only operations behind ``/api/agent/gsc/*``.
+"""Google Search Console operations behind ``/api/agent/gsc/*``.
 
 Every call resolves an explicit Google connection via
 ``google_accounts.resolve_account("gsc", account)``, keeps the bearer token
-server-side, and exposes only read-only Search Console operations
-(sites list, searchAnalytics.query, sitemaps list, and urlInspection.index.inspect).
+server-side, and exposes read operations (sites list, searchAnalytics.query,
+sitemaps list, urlInspection.index.inspect) plus one write: sitemaps.submit,
+which needs the full ``webmasters`` scope. No site add/delete or sitemap delete.
 """
 
 from datetime import date
@@ -36,10 +37,10 @@ def _status_from(detail):
     return int(match.group(1)) if match else 502
 
 
-def _scope_hint(status, detail):
+def _scope_hint(status, detail, scope="webmasters.readonly"):
     lowered = detail.lower()
     if status == 403 and ("insufficient" in lowered or "the granted scopes" in lowered):
-        return (" — the connection lacks the Search Console scope (webmasters.readonly); "
+        return (f" — the connection lacks the Search Console scope ({scope}); "
                 "update its scopes (dapier connections edit --scopes) and reconnect")
     return ""
 
@@ -64,14 +65,14 @@ def _connection_and_token(account):
     return connection_id, connection, token
 
 
-def _call(token, method, url, payload=None):
+def _call(token, method, url, payload=None, scope="webmasters.readonly"):
     """One Search Console REST call (JSON); DiscoveryError relays provider detail."""
     try:
         return provider._request(method, url, token, payload)
     except provider.DiscoveryError as exc:
         status = _status_from(str(exc))
         raise GscOpsError(
-            f"Search Console {method} failed: {exc}{_scope_hint(status, str(exc))}",
+            f"Search Console {method} failed: {exc}{_scope_hint(status, str(exc), scope)}",
             status=status) from None
 
 
@@ -222,6 +223,31 @@ def list_sitemaps(account, site_url, *, sitemap_index=None):
         "site_url": site,
         "count": len(sitemaps),
         "sitemaps": sitemaps,
+    }
+
+
+def submit_sitemap(account, site_url, feedpath):
+    """Submit (or resubmit) ``feedpath`` for ``site_url``, then read its status back.
+
+    ``sitemaps.submit`` answers with an empty body, so the returned ``sitemap``
+    is the follow-up ``sitemaps.get``. Google fetches the file asynchronously,
+    so ``isPending`` is usually true right after a submit.
+    """
+    site = _require_nonempty(site_url, "site_url")
+    path = _require_nonempty(feedpath, "feedpath")
+    if not re.match(r"^https?://[^/\s]+/\S*$", path):
+        raise GscOpsError(f"feedpath must be a full sitemap URL (got {path!r})", status=400)
+    connection_id, _conn, token = _connection_and_token(account)
+    url = (f"{GSC_WEBMASTERS_URL}/sites/{quote(site, safe='')}"
+           f"/sitemaps/{quote(path, safe='')}")
+    _call(token, "PUT", url, scope="webmasters")
+    sitemap = _call(token, "GET", url)
+    return {
+        "account": connection_id,
+        "site_url": site,
+        "feedpath": path,
+        "submitted": True,
+        "sitemap": sitemap,
     }
 
 

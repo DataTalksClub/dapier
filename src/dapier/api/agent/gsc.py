@@ -1,4 +1,4 @@
-"""Operator Google Search Console read-only proxy: ``/api/agent/gsc/*``."""
+"""Operator Google Search Console proxy: ``/api/agent/gsc/*`` (reads plus sitemap submit)."""
 
 import json
 
@@ -99,6 +99,25 @@ def sitemaps_api(event):
     return _json_response(200, payload)
 
 
+def sitemaps_submit_api(event):
+    subject, error = require_operator(event, "gsc.sitemaps.submit")
+    if error:
+        return error
+    body = _json_body(event)
+    if body is None:
+        return _json_response(400, {"error": "Expected JSON object"})
+    try:
+        payload = gsc_ops.submit_sitemap(
+            _account(event, body),
+            body.get("site_url") or body.get("site"),
+            body.get("feedpath") or body.get("sitemap"),
+        )
+    except (gsc_ops.GscOpsError, GoogleAccountError) as exc:
+        return _error(exc)
+    _audit(payload.get("account") or "gsc", "gsc.sitemaps.submit", subject)
+    return _json_response(200, payload)
+
+
 def inspect_api(event):
     subject, error = require_operator(event, "gsc.inspect")
     if error:
@@ -131,6 +150,8 @@ def route_gsc(event, method, path):
         return query_api(event)
     if method == "GET" and path == "/api/agent/gsc/sitemaps":
         return sitemaps_api(event)
+    if method == "POST" and path == "/api/agent/gsc/sitemaps/submit":
+        return sitemaps_submit_api(event)
     if method == "POST" and path == "/api/agent/gsc/inspect":
         return inspect_api(event)
     return _json_response(404, {"error": "Not found"})

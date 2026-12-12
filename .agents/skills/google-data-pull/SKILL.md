@@ -194,7 +194,7 @@ the Sheets API, dry-runs the pinned DataOps PR; see its header).
 - Report counts and the minimum content needed. Mail, calendar, and Drive
   content is private.
 
-## Google Search Console (read-only)
+## Google Search Console
 
 ```bash
 uv run dapier gsc accounts
@@ -209,7 +209,17 @@ uv run dapier gsc inspect https://datatalks.club/ --account alexey.s.grigoriev@g
   --site sc-domain:datatalks.club --json
 ```
 
-Read-only only: no site add/delete and no sitemap submit/delete.
+Submit or resubmit a sitemap (the one write; needs the `webmasters` scope on
+the connection, not `webmasters.readonly`, and a task that authorizes it).
+`--preview` prints the request without sending it. Google fetches the file
+asynchronously, so `isPending` is usually true right after the submit; re-run
+`sitemaps list` later for `lastDownloaded` and the URL counts.
+
+```bash
+uv run dapier gsc sitemaps submit --account alexey.s.grigoriev@gmail.com   --site sc-domain:datatalks.club --sitemap https://datatalks.club/sitemap.xml --json
+```
+
+No site add/delete and no sitemap delete.
 
 ## Google Ads Keyword Planner
 

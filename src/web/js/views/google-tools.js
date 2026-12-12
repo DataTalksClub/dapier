@@ -54,6 +54,7 @@ const OPERATIONS = {
     ['List sites', 'GET', 'sites', {}],
     ['Query search analytics', 'POST', 'query', {site_url: 'sc-domain:datatalks.club', start_date: '', end_date: '', dimensions: ['query'], row_limit: 100}],
     ['List sitemaps', 'GET', 'sitemaps', {site_url: 'sc-domain:datatalks.club'}],
+    ['Submit sitemap', 'POST', 'sitemaps/submit', {site_url: 'sc-domain:datatalks.club', feedpath: 'https://datatalks.club/sitemap.xml'}],
     ['Inspect URL', 'POST', 'inspect', {site_url: 'sc-domain:datatalks.club', inspection_url: ''}],
   ],
   'google-ads': [
@@ -122,7 +123,7 @@ export function openGoogleTools(connection, serviceId) {
     find('[name=files]').value = '';
     find('[data-files]').hidden = !(service.value === 'gmail' && ['send', 'reply', 'reply/cross-account', 'drafts', 'drafts/{draft_id}'].includes(path) && method !== 'GET')
       && !(service.value === 'gdrive' && ['POST', 'PATCH'].includes(method) && ['files', 'files/{file_id}'].includes(path));
-    run.textContent = method === 'GET' || path === 'freebusy' || ['gsc', 'google-ads'].includes(service.value) ? 'Fetch' : 'Apply';
+    run.textContent = method === 'GET' || path === 'freebusy' || (['gsc', 'google-ads'].includes(service.value) && path !== 'sitemaps/submit') ? 'Fetch' : 'Apply';
     result.textContent = '';
     error.textContent = '';
   }
