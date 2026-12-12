@@ -1,6 +1,6 @@
 """dakit's checkers over the console (dakit docs/adoption.md): the vendored
-copy matches its lock, no accent borders, no raw colours, and spacing/type on
-the scales with a shrink-only baseline. Same commands as `make check-dakit`."""
+copy matches its lock, no accent borders, no raw colours, no UI slop, and
+spacing/type on the scales with a shrink-only baseline. Same commands as `make check-dakit`."""
 import re
 import subprocess
 from pathlib import Path
@@ -34,6 +34,10 @@ def test_console_has_no_raw_colours():
 
 def test_console_spacing_and_type_stay_on_scale():
     _run(f"{VENDOR}/check-scale.mjs", "--baseline", "dakit-scale-baseline.json", *_check_paths())
+
+
+def test_console_has_no_slop():
+    _run(f"{VENDOR}/check-slop.mjs", *_check_paths())
 
 
 def test_app_element_rules_never_override_kit_components():

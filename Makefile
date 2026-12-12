@@ -61,8 +61,8 @@ DAKIT_CHECK_PATHS = src/web/app.css src/web/public.css \
 	src/web/public-home.html src/web/privacy.html src/web/terms.html \
 	src/web/js designer/src
 
-# The vendored copy matches its lock; no accent borders, no raw colours, and
-# spacing/type on the scales (existing off-scale debt lives in
+# The vendored copy matches its lock; no accent borders, no raw colours,
+# spacing/type on the scales, and no UI slop (existing off-scale debt lives in
 # dakit-scale-baseline.json, which may only shrink;
 # its 4 remaining entries are approved exceptions: the designer canvas
 # 13.5px density step, and the 3 fluid clamp() headline/lede sizes on the
@@ -73,6 +73,7 @@ check-dakit:
 	node src/web/vendor/check-borders.mjs src/web designer/src
 	node src/web/vendor/check-colors.mjs $(DAKIT_CHECK_PATHS)
 	node src/web/vendor/check-scale.mjs --baseline dakit-scale-baseline.json $(DAKIT_CHECK_PATHS)
+	node src/web/vendor/check-slop.mjs $(DAKIT_CHECK_PATHS)
 
 # Rebuild the bundle vendored into the console (src/web/designer.js/.css,
 # served at /designer/app). Run after changing designer sources.
