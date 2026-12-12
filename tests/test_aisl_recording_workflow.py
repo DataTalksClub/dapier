@@ -305,7 +305,9 @@ def test_the_occurrence_instructions_land_in_dropbox_and_on_the_exact_task(world
     assert "Transcript: default." in document
     assert "## Owner edit instructions — DataOps Task a1000000-0000-4000-8000-000000000001" in document
     assert f"1. {OWNER_NOTE}" in document
+    assert "Keep original media and incomplete edits protected and private; never deliver early." in document
     assert "Never auto-publish unedited footage." in document
+    assert "After all workshop repository QA and documentation checks pass for the complete workshop, release the workshop and write-up publicly and send the announcement." in document
     assert "Token fixture-only" not in document and "dops_fixture" not in document
 
     assert INSTRUCTIONS.rsplit("/", 1)[0] in world.folders

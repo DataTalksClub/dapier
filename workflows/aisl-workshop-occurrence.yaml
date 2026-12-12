@@ -328,9 +328,10 @@ actions:
               "None on the Task yet. Add owner edit instructions to the Task before editing."]
           lines += [
               "",
-              "## Standing holds",
-              "- Keep the original recording private.",
+              "## Standing holds and public release",
+              "- Keep original media and incomplete edits protected and private; never deliver early.",
               "- Hold publication and participant notification until the edited recording and the approved workshop materials are ready. Never auto-publish unedited footage.",
+              "- After all workshop repository QA and documentation checks pass for the complete workshop, release the workshop and write-up publicly and send the announcement.",
           ]
           document = "\n".join(lines) + "\n"
           # The Task note records the occurrence and its overrides and points

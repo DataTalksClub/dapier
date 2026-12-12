@@ -29,9 +29,11 @@ the operator intake.
   Task version to prevent duplicate appends.
 
 The private Dropbox folder is `/work/aishl-workshops/<UTC date>-<topic slug>/`.
-The compiled Markdown includes the owner instructions, overrides, and
-publication hold. The Task note records the applied override and Dropbox path.
-The workflow uses the connected Dropbox action and leaves sharing untouched.
+The compiled Markdown includes the owner instructions, overrides, protection
+for original media and incomplete edits (never delivering early), and the
+public-release workflow once workshop repository QA checks pass. The Task note
+records the applied override and Dropbox path. The workflow uses the connected
+Dropbox action and leaves sharing untouched.
 
 To set an explicit override before processing, store a JSON object in
 `aisl-workshop-occurrence` under `override/recording/<Zoom recording UUID>`.
