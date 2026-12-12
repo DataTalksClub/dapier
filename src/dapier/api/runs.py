@@ -472,7 +472,7 @@ def _scan_items(filtered=False, lean=False, workflow_id=None, since=None, before
     return items, True
 
 
-def _workflow_items(workflow_id, max_pages=None):
+def _workflow_items(workflow_id, max_pages=None, table=None):
     """Read the indexed workflow partition, newest first, including legacy steps.
 
     Date bounds apply to the run's first step. Applying either bound to the
@@ -480,9 +480,11 @@ def _workflow_items(workflow_id, max_pages=None):
     The index projects the fields needed to group and filter runs. Steps
     recorded before run_id already used workflow_id and started_at.
     ``max_pages`` stops the walk early for bounded callers (a prefix
-    search); None reads the whole partition.
+    search); None reads the whole partition. ``table`` reuses one handle
+    across a fan-out so every partition read shares its connections.
     """
-    table = _table()
+    if table is None:
+        table = _table()
     kwargs = {
         "IndexName": WORKFLOW_INDEX,
         "KeyConditionExpression": Key("workflow_id").eq(workflow_id),
@@ -1000,7 +1002,8 @@ def _bare_matches(raw):
 
     def _partition_matches(workflow_id):
         try:
-            items = _workflow_items(workflow_id, max_pages=_BARE_PREFIX_PAGES)
+            items = _workflow_items(workflow_id, max_pages=_BARE_PREFIX_PAGES,
+                                    table=table)
         except Exception:
             return []
         if items is None:
@@ -1010,6 +1013,9 @@ def _bare_matches(raw):
                 and run_id_of(item)
                 and _match_run_id(run_id_of(item), raw, workflow_id, raw)]
 
+    # One handle for the whole fan-out: every partition read shares its
+    # connections (the HTTP pool behind one handle fits the worker count).
+    table = _table()
     with ThreadPoolExecutor(max_workers=min(10, len(workflow_ids))) as pool:
         partitions = pool.map(_partition_matches, workflow_ids)
     return sorted({run_id for runs in partitions for run_id in runs})
@@ -1040,11 +1046,11 @@ _AMBIGUOUS_MATCHES_SHOWN = 10
 
 # Bare-prefix fan-out reads each workflow partition newest-first but stops
 # after this many index pages per workflow: a bounded prefix search that
-# fits the API response budget. Six 1 MB pages of lean index rows cover
+# fits the API response budget. Three 1 MB pages of lean index rows cover
 # weeks of history for even the busiest workflows; older runs stay
 # reachable through their full id (exact GSI hit) or a workflow:prefix
 # form (one full partition read).
-_BARE_PREFIX_PAGES = 6
+_BARE_PREFIX_PAGES = 3
 
 
 def _resolve_run(raw):
