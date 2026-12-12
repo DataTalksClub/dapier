@@ -951,6 +951,58 @@ def _match_run_id(candidate, raw, workflow_hint, fragment):
     return candidate.startswith(raw)
 
 
+def _inbox_runs(event_id):
+    """Candidate ``workflow:event`` ids from the inbox row's matched list.
+
+    A deleted workflow leaves runs no workflow list names anymore; the
+    inbox row that fanned the event out still links them.
+    """
+    from ..triggers import inbox as inbox_store
+
+    try:
+        row = inbox_store.stored(event_id)
+    except Exception:
+        return []
+    if not row:
+        return []
+    return [f"{workflow}:{event_id}" for workflow in (row.get("matched") or [])
+            if workflow]
+
+
+def _bare_matches(raw):
+    """Distinct run ids whose event part equals or starts with ``raw``.
+
+    Each workflow's indexed partition is read whole (the same unclipped
+    source the workflow list uses), so a bare short prefix finds old runs
+    the bounded scan window no longer reaches. Falls back to the scan
+    window when the workflow store or the index is unavailable.
+    """
+    try:
+        workflow_ids = sorted({str(workflow.get("id") or "")
+                               for workflow in _workflows_now()})
+    except Exception:
+        workflow_ids = []
+    workflow_ids = [workflow_id for workflow_id in workflow_ids if workflow_id]
+    if not workflow_ids:
+        return sorted({run_id for run_id in _resolution_pool(None)
+                       if _match_run_id(run_id, raw, None, raw)})
+    matches = set()
+    for workflow_id in workflow_ids:
+        try:
+            items = _workflow_items(workflow_id)
+        except Exception:
+            continue
+        if items is None:
+            continue
+        for item in items:
+            if item.get("kind") == "failure-notice":
+                continue
+            run_id = run_id_of(item)
+            if run_id and _match_run_id(run_id, raw, workflow_id, raw):
+                matches.add(run_id)
+    return sorted(matches)
+
+
 def _resolution_pool(workflow_hint):
     """Distinct run ids to match a short/event-form lookup against.
 
@@ -981,9 +1033,9 @@ def _resolve_run(raw):
     Returns ``(200, {"run_id": canonical, "items": steps})``. An exact
     ``workflow:event`` hit answers from the GSI; a bare event id, a short
     event prefix, or a ``workflow:prefix`` form resolves against the
-    workflow partition (or the list's scan window for bare input) when it
-    names exactly one run. Several matches are a 409 naming them instead
-    of a 404 hiding them; no match stays a 404.
+    workflow partitions (the same unclipped source the workflow list uses)
+    when it names exactly one run. Several matches are a 409 naming them
+    instead of a 404 hiding them; no match stays a 404.
     """
     raw = str(raw or "").strip()
     if not raw:
@@ -995,10 +1047,14 @@ def _resolve_run(raw):
         workflow_hint, fragment = (part.strip() for part in raw.split(":", 1))
         if not workflow_hint or not fragment:
             return 404, {"error": "Run not found"}
+        matches = [run_id for run_id in _resolution_pool(workflow_hint)
+                   if _match_run_id(run_id, raw, workflow_hint, fragment)]
     else:
-        workflow_hint, fragment = None, raw
-    matches = [run_id for run_id in _resolution_pool(workflow_hint)
-               if _match_run_id(run_id, raw, workflow_hint, fragment)]
+        matches = _bare_matches(raw)
+        for candidate in _inbox_runs(raw):
+            if candidate not in matches and _run_items(candidate):
+                matches.append(candidate)
+        matches.sort()
     if len(matches) == 1:
         run_id = matches[0]
         return 200, {"run_id": run_id, "items": _run_items(run_id)}

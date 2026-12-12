@@ -282,6 +282,51 @@ def test_api_replay_accepts_short_prefix_and_reports_canonical_run(monkeypatch):
     assert payload["replayed_from"] == f"orin-mailbox:{EVENT_ID}"
 
 
+def test_api_get_bare_prefix_reads_past_the_scan_window(monkeypatch):
+    """A bare short prefix fans out over the workflow index partitions, so
+    an old run the bounded scan window no longer reaches still resolves."""
+    step = {"execution_id": f"orin-mailbox:webhook:{EVENT_ID}",
+            "workflow_id": "orin-mailbox", "run_id": f"orin-mailbox:{EVENT_ID}",
+            "action_id": "webhook", "status": "completed",
+            "connector": "email", "event_type": "message.received",
+            "started_at": "2026-11-28T09:04:43+00:00",
+            "finished_at": "2026-11-28T09:04:52+00:00"}
+    _configure(monkeypatch, [step])
+    monkeypatch.setattr(runs, "_workflows_now",
+                        lambda: [{"id": "orin-mailbox"}, {"id": "other-flow"}])
+    monkeypatch.setattr(runs, "_workflow_items",
+                        lambda workflow: [step] if workflow == "orin-mailbox" else [])
+    monkeypatch.setattr(runs, "_scan_items", lambda *args, **kwargs: ([], True))
+
+    status, payload = runs.api_get("62d7ca90")
+
+    assert status == 200
+    assert payload["run"]["run_id"] == f"orin-mailbox:{EVENT_ID}"
+
+
+def test_api_get_bare_event_id_finds_deleted_workflow_via_inbox(monkeypatch):
+    """Runs of a workflow gone from the store resolve through the inbox
+    row that still names the workflow in its matched list."""
+    from src.dapier.triggers import inbox as inbox_store
+
+    _configure(monkeypatch, [
+        _step("gone-flow", "webhook", EVENT_ID,
+              started="2026-11-28T09:04:00+00:00",
+              finished="2026-11-28T09:04:01+00:00", run_id=f"gone-flow:{EVENT_ID}"),
+    ])
+    monkeypatch.setattr(runs, "_workflows_now", lambda: [])
+    monkeypatch.setattr(runs, "_scan_items", lambda *args, **kwargs: ([], False))
+    monkeypatch.setattr(inbox_store, "stored",
+                        lambda event_id: {"inbox_id": event_id,
+                                          "matched": ["gone-flow"]}
+                        if event_id == EVENT_ID else None)
+
+    status, payload = runs.api_get(EVENT_ID)
+
+    assert status == 200
+    assert payload["run"]["run_id"] == f"gone-flow:{EVENT_ID}"
+
+
 def test_decimal_numbers_are_json_safe(monkeypatch):
     from decimal import Decimal
 
