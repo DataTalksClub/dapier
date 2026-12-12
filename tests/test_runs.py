@@ -295,13 +295,33 @@ def test_api_get_bare_prefix_reads_past_the_scan_window(monkeypatch):
     monkeypatch.setattr(runs, "_workflows_now",
                         lambda: [{"id": "orin-mailbox"}, {"id": "other-flow"}])
     monkeypatch.setattr(runs, "_workflow_items",
-                        lambda workflow: [step] if workflow == "orin-mailbox" else [])
+                        lambda workflow, **kwargs: [step] if workflow == "orin-mailbox" else [])
     monkeypatch.setattr(runs, "_scan_items", lambda *args, **kwargs: ([], True))
 
     status, payload = runs.api_get("62d7ca90")
 
     assert status == 200
     assert payload["run"]["run_id"] == f"orin-mailbox:{EVENT_ID}"
+
+
+def test_workflow_items_page_cap_bounds_prefix_search(monkeypatch):
+    """max_pages stops the partition walk: the bare-prefix fan-out reads
+    newest-first but never the whole history of every workflow."""
+    calls = []
+
+    class PagedTable:
+        def query(self, **kwargs):
+            calls.append(kwargs.get("ExclusiveStartKey"))
+            return {"Items": [{"run_id": f"wf:{len(calls)}"}],
+                    "LastEvaluatedKey": {"workflow_id": "wf"}}
+
+    monkeypatch.setattr(runs, "_table", lambda: PagedTable())
+
+    items = runs._workflow_items("wf", max_pages=3)
+
+    assert [item["run_id"] for item in items] == ["wf:1", "wf:2", "wf:3"]
+    assert calls == [None, {"workflow_id": "wf"}, {"workflow_id": "wf"}]
+    assert runs._BARE_PREFIX_PAGES >= 1
 
 
 def test_api_get_bare_event_id_finds_deleted_workflow_via_inbox(monkeypatch):

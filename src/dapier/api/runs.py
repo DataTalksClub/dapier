@@ -472,13 +472,15 @@ def _scan_items(filtered=False, lean=False, workflow_id=None, since=None, before
     return items, True
 
 
-def _workflow_items(workflow_id):
-    """Read the entire indexed workflow partition, including legacy steps.
+def _workflow_items(workflow_id, max_pages=None):
+    """Read the indexed workflow partition, newest first, including legacy steps.
 
     Date bounds apply to the run's first step. Applying either bound to the
     index would split runs whose steps straddle it and misclassify status.
     The index projects the fields needed to group and filter runs. Steps
     recorded before run_id already used workflow_id and started_at.
+    ``max_pages`` stops the walk early for bounded callers (a prefix
+    search); None reads the whole partition.
     """
     table = _table()
     kwargs = {
@@ -487,11 +489,15 @@ def _workflow_items(workflow_id):
         "ScanIndexForward": False,
     }
     items = []
+    pages = 0
     try:
         while True:
             page = table.query(**kwargs)
             items.extend(page.get("Items", []))
+            pages += 1
             if not page.get("LastEvaluatedKey"):
+                return items
+            if max_pages is not None and pages >= max_pages:
                 return items
             kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
     except ClientError as exc:
@@ -972,12 +978,13 @@ def _inbox_runs(event_id):
 def _bare_matches(raw):
     """Distinct run ids whose event part equals or starts with ``raw``.
 
-    Each workflow's indexed partition is read whole (the same unclipped
-    source the workflow list uses), so a bare short prefix finds old runs
-    the bounded scan window no longer reaches. Partitions fan out over a
-    thread pool — sequential reads exceed the API's response budget once
-    every workflow's history is walked. Falls back to the scan window when
-    the workflow store or the index is unavailable.
+    Each workflow's indexed partition is read newest-first but at most
+    ``_BARE_PREFIX_PAGES`` pages (the same source the workflow list uses,
+    bounded to fit the API response budget), so a bare short prefix finds
+    runs weeks old that the scan window no longer reaches. Partitions fan
+    out over a thread pool — sequential reads exceed the budget once every
+    workflow's history is walked. Falls back to the scan window when the
+    workflow store or the index is unavailable.
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -993,7 +1000,7 @@ def _bare_matches(raw):
 
     def _partition_matches(workflow_id):
         try:
-            items = _workflow_items(workflow_id)
+            items = _workflow_items(workflow_id, max_pages=_BARE_PREFIX_PAGES)
         except Exception:
             return []
         if items is None:
@@ -1031,16 +1038,25 @@ def _resolution_pool(workflow_hint):
 # sample says which shape they are.
 _AMBIGUOUS_MATCHES_SHOWN = 10
 
+# Bare-prefix fan-out reads each workflow partition newest-first but stops
+# after this many index pages per workflow: a bounded prefix search that
+# fits the API response budget. Six 1 MB pages of lean index rows cover
+# weeks of history for even the busiest workflows; older runs stay
+# reachable through their full id (exact GSI hit) or a workflow:prefix
+# form (one full partition read).
+_BARE_PREFIX_PAGES = 6
+
 
 def _resolve_run(raw):
     """The stored run behind exact, event-form, or short-prefix input.
 
     Returns ``(200, {"run_id": canonical, "items": steps})``. An exact
-    ``workflow:event`` hit answers from the GSI; a bare event id, a short
-    event prefix, or a ``workflow:prefix`` form resolves against the
-    workflow partitions (the same unclipped source the workflow list uses)
-    when it names exactly one run. Several matches are a 409 naming them
-    instead of a 404 hiding them; no match stays a 404.
+    ``workflow:event`` hit answers from the GSI; a full bare event id
+    answers from its inbox row; a short prefix matches newest-first
+    against the workflow partitions (bounded per workflow, one full
+    partition for a ``workflow:prefix`` form) when it names exactly one
+    run. Several matches are a 409 naming them instead of a 404 hiding
+    them; no match stays a 404.
     """
     raw = str(raw or "").strip()
     if not raw:
