@@ -1135,8 +1135,11 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
 
-  # 900s is a full redrive cycle (5 receives x 180s visibility): past it a
-  # message is wedged without erroring, so EventDeadLetterAlarm stays quiet.
+  # 2x EventQueue VisibilityTimeout (900s): a single transient non-policy
+  # redelivery that recovers on its second receive stays quiet, while a
+  # wedged message or persistent non-policy failure alarms on the third
+  # delivery (matching worker._notification_attempt >= 3) well before
+  # maxReceiveCount (5) redrives to the DLQ.
   EventQueueAgeAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -1150,7 +1153,7 @@ Resources:
       Statistic: Maximum
       Period: 60
       EvaluationPeriods: 1
-      Threshold: 900
+      Threshold: 1800
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
 

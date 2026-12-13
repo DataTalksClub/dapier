@@ -51,9 +51,13 @@ class EventQueueAlarmTests(unittest.TestCase):
         self.assertEqual(
             [{"Name": "QueueName", "Value": {"Fn::GetAtt": ["EventQueue", "QueueName"]}}],
             props["Dimensions"])
-        # 900s = full redrive cycle (5 receives x 180s visibility): past it
-        # the message is wedged without erroring, so the DLQ alarm stays quiet.
-        self.assertEqual(900, props["Threshold"])
+        # 2x EventQueue VisibilityTimeout (900s): a single transient non-policy
+        # redelivery stays quiet; persistent failures alarm on the 3rd receive.
+        self.assertEqual(1800, props["Threshold"])
+        with open("template.yaml", encoding="utf-8") as fh:
+            resources = yaml.load(fh, Loader=yaml.SafeLoader)["Resources"]
+        visibility = resources["EventQueue"]["Properties"]["VisibilityTimeout"]
+        self.assertGreater(props["Threshold"], visibility)
         self.assertEqual("Maximum", props["Statistic"])
         self.assertEqual(60, props["Period"])
         self.assertEqual(1, props["EvaluationPeriods"])
