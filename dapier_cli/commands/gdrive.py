@@ -12,6 +12,7 @@ import urllib.request
 import mimetypes
 import os
 import sys
+import tempfile
 from urllib.parse import urlencode, urlsplit
 
 from .. import api
@@ -110,17 +111,59 @@ def gdrive_meta(api_url, file_id, account=None, as_json=False, debug=False):
     return 0
 
 
+DOWNLOAD_CHUNK_BYTES = 3 * 1024 * 1024
+
+
 def gdrive_download(api_url, file_id, account=None, out=None, export_mime=None,
                     debug=False):
-    data = api.call(api_url, "GET", BASE + f"/files/{file_id}/content"
-                    + _account_params(account, {"export_mime": export_mime} if export_mime else None),
+    base = BASE + f"/files/{file_id}/content"
+    params = {"export_mime": export_mime} if export_mime else {"chunk_size": DOWNLOAD_CHUNK_BYTES}
+    first = api.call(api_url, "GET", base + _account_params(account, params), debug=debug)
+    target = out or os.path.basename(first.get("name") or "") or f"drive-{file_id}"
+    if not first.get("chunked"):
+        # Exports and small files from an older server: one JSON body.
+        data_bytes = base64.b64decode(first.get("data_b64") or "")
+        with open(target, "wb") as handle:
+            handle.write(data_bytes)
+        print(f"saved {len(data_bytes)} bytes to {target} "
+              f"({first.get('mime_type') or 'unknown type'})")
+        return 0
+    size, md5 = first.get("size"), first.get("md5")
+    if not isinstance(size, int) or size < 0:
+        raise api.ApiError("Drive chunk has invalid size metadata")
+    offset, blob = 0, first
+    sha, md5_digest = hashlib.sha256(), hashlib.md5()
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(os.path.abspath(target)),
+                                         delete=False) as handle:
+            temporary = handle.name
+            while True:
+                content = base64.b64decode(blob.get("data_b64") or "")
+                following = blob.get("next_offset")
+                if (blob.get("offset") != offset or blob.get("size") != size
+                        or blob.get("chunk_size") != len(content)
+                        or len(content) != min(DOWNLOAD_CHUNK_BYTES, size - offset)
+                        or (following is not None and following != offset + len(content))):
+                    raise api.ApiError("Drive chunk offset or size mismatch")
+                handle.write(content)
+                sha.update(content)
+                md5_digest.update(content)
+                offset += len(content)
+                if following is None:
+                    break
+                blob = api.call(api_url, "GET", base + _account_params(
+                    account, {"chunk_size": DOWNLOAD_CHUNK_BYTES, "offset": following}),
                     debug=debug)
-    data_bytes = base64.b64decode(data.get("data_b64") or "")
-    target = out or os.path.basename(data.get("name") or "") or f"drive-{file_id}"
-    with open(target, "wb") as handle:
-        handle.write(data_bytes)
-    print(f"saved {len(data_bytes)} bytes to {target} "
-          f"({data.get('mime_type') or 'unknown type'})")
+            if offset != size or (md5 and md5_digest.hexdigest() != md5):
+                raise api.ApiError("Drive size or MD5 verification failed")
+        os.replace(temporary, target)
+        temporary = None
+    finally:
+        if temporary is not None:
+            os.unlink(temporary)
+    print(f"saved {offset} bytes to {target} ({first.get('mime_type') or 'unknown type'}) "
+          f"sha256={sha.hexdigest()} md5={md5_digest.hexdigest()}")
     return 0
 
 

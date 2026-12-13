@@ -420,6 +420,37 @@ def test_gdrive_download_exports_native_docs_and_streams_binary(
     assert payload["exported"] is False
 
 
+def test_gdrive_download_large_binary_uses_range_chunks(
+        google_world, gdrive_provider, monkeypatch):
+    content = bytes(range(256)) * 50000  # 12.8 MB synthetic
+    gdrive_provider.on("GET", "/files/fbig?fields=", {
+        "id": "fbig", "name": "big.csv", "mimeType": "text/csv",
+        "size": str(len(content)), "md5Checksum": "abc"})
+    ranges = []
+
+    def fake_transport(method, url, *, headers, body, timeout=15):
+        spec = headers["range"].split("=")[1]
+        start, end = (int(x) for x in spec.split("-"))
+        ranges.append((start, end))
+        return 206, content[start:end + 1]
+
+    monkeypatch.setattr(gdrive_ops.provider, "_default_transport", fake_transport)
+    with pytest.raises(gdrive_ops.GDriveOpsError) as excinfo:
+        gdrive_ops.download(ACCOUNT_A, "fbig")
+    assert excinfo.value.status == 413 and not ranges
+    size = gdrive_ops.DOWNLOAD_CHUNK_BYTES
+    first = gdrive_ops.download(ACCOUNT_A, "fbig", chunk_size=size)
+    assert first["chunked"] and first["offset"] == 0 and first["next_offset"] == size
+    assert first["size"] == len(content) and first["md5"] == "abc"
+    assert base64.b64decode(first["data_b64"]) == content[:size]
+    last = gdrive_ops.download(ACCOUNT_A, "fbig", offset=4 * size, chunk_size=size)
+    assert last["next_offset"] is None
+    assert base64.b64decode(last["data_b64"]) == content[4 * size:]
+    assert ranges == [(0, size - 1), (4 * size, len(content) - 1)]
+    with pytest.raises(gdrive_ops.GDriveOpsError):
+        gdrive_ops.download(ACCOUNT_A, "fbig", offset=size)  # offset needs chunk_size
+
+
 def test_gdrive_upload_multipart_and_update(google_world, gdrive_provider, monkeypatch):
     captured = {}
 

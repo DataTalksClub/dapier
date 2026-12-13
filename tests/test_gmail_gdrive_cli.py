@@ -112,7 +112,7 @@ def test_gdrive_cli_calls_agent_api_without_google(monkeypatch, tmp_path):
     cmd.gdrive_download("http://api", "F1", account=ACCOUNT_A,
                         out=str(tmp_path / "dl.bin"))
     assert calls[1]["path"] == ("/api/agent/gdrive/files/F1/content?"
-                                + urlencode({"account": ACCOUNT_A}))
+                                + urlencode({"chunk_size": 3 * 1024 * 1024, "account": ACCOUNT_A}))
     assert (tmp_path / "dl.bin").read_bytes() == b"BYTES"
 
     cmd.gdrive_share("http://api", "F1", account=ACCOUNT_A, role="writer",
@@ -319,3 +319,38 @@ def test_drive_upload_failure_redacts_capability(monkeypatch, status, body, head
     with pytest.raises(cmd.api.ApiError) as error:
         cmd._upload_session("https://www.googleapis.com/upload/drive/v3/files?upload_id=private", b"bytes", "application/zip")
     assert "upload_id" not in str(error.value) and "private" not in str(error.value)
+
+
+def test_gdrive_download_large_file_streams_verified_chunks(monkeypatch, tmp_path):
+    import hashlib
+    from urllib.parse import parse_qs, urlsplit
+    from dapier_cli.commands import gdrive as cmd
+    chunk = cmd.DOWNLOAD_CHUNK_BYTES
+    content = (b"synthetic-row\n" * 700000)[:2 * chunk + 12345]
+    md5 = hashlib.md5(content).hexdigest()
+    seen = []
+
+    def call(api_url, method, path, body=None, timeout=20, debug=False):
+        query = parse_qs(urlsplit(path).query)
+        offset = int(query.get("offset", ["0"])[0])
+        seen.append(offset)
+        part = content[offset:offset + chunk]
+        end = offset + len(part)
+        return {"chunked": True, "name": "big.csv", "mime_type": "text/csv",
+                "size": len(content), "md5": md5, "offset": offset,
+                "chunk_size": len(part), "data_b64": base64.b64encode(part).decode(),
+                "next_offset": end if end < len(content) else None}
+
+    monkeypatch.setattr(cmd.api, "call", call)
+    target = tmp_path / "big.csv"
+    cmd.gdrive_download("http://api", "F1", account=ACCOUNT_A, out=str(target))
+    assert seen == [0, chunk, 2 * chunk]
+    assert target.read_bytes() == content
+
+    # A corrupted chunk must not replace an existing destination.
+    target.write_bytes(b"keep")
+    monkeypatch.setattr(cmd.api, "call", lambda *a, **k: {**call(*a, **k), "md5": "0" * 32})
+    with pytest.raises(cmd.api.ApiError):
+        cmd.gdrive_download("http://api", "F1", account=ACCOUNT_A, out=str(target))
+    assert target.read_bytes() == b"keep"
+    assert list(tmp_path.iterdir()) == [target]

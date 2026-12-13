@@ -12,7 +12,9 @@ Downloads and uploads move bytes as base64 inside the route's JSON body:
 the agent API is JSON end to end (the CLI's thin client has no binary
 channel), so ``download``/``export`` return ``data_b64`` the CLI decodes to
 a file, and ``upload``/``update`` accept ``content_b64`` and re-multipart it
-to Drive. Shared drives ride ``supportsAllDrives`` everywhere.
+to Drive. Binary downloads over 3 MB are served as ranged chunks
+(``chunk_size``/``offset``) so no response exceeds Lambda's payload cap.
+Shared drives ride ``supportsAllDrives`` everywhere.
 """
 
 import base64
@@ -226,9 +228,24 @@ def get_file(account, file_id):
     return _file_view(data)
 
 
-def download(account, file_id, export_mime=None):
+DOWNLOAD_CHUNK_BYTES = 3 * 1024 * 1024  # base64 stays well under Lambda's 6 MB response cap
+DIRECT_DOWNLOAD_LIMIT = 3 * 1024 * 1024
+
+
+def download(account, file_id, export_mime=None, *, offset=0, chunk_size=None):
     """The file's bytes: Google-native files export (default mime per type),
-    everything else downloads raw — as base64 for the JSON route."""
+    everything else downloads raw — as base64 for the JSON route. Binary files
+    larger than one Lambda response are fetched in ranged chunks
+    (``chunk_size``/``offset``); each chunk is a Drive ``Range`` request."""
+    try:
+        offset = int(offset or 0)
+        chunk_size = int(chunk_size) if chunk_size is not None else None
+    except (TypeError, ValueError):
+        raise GDriveOpsError("offset and chunk_size must be integers") from None
+    if offset < 0 or (chunk_size is not None and not 1 <= chunk_size <= DOWNLOAD_CHUNK_BYTES):
+        raise GDriveOpsError(f"offset must be nonnegative; chunk_size must be 1..{DOWNLOAD_CHUNK_BYTES}")
+    if offset and chunk_size is None:
+        raise GDriveOpsError("offset requires chunk_size")
     _connection_id, _connection, token = _connection_and_token(account)
     quoted = quote(str(file_id), safe="")
     meta = get_file(account, file_id)
@@ -241,6 +258,33 @@ def download(account, file_id, export_mime=None):
         url = f"{DRIVE_FILES_URL}/{quoted}/export?" + urlencode({"mimeType": target})
     else:
         url = f"{DRIVE_FILES_URL}/{quoted}?alt=media&supportsAllDrives=true"
+    exported = bool(export_mime or mime in EXPORT_DEFAULTS)
+    total = meta.get("size")
+    if not exported and chunk_size is None and total is not None and total > DIRECT_DOWNLOAD_LIMIT:
+        raise GDriveOpsError("Large file requires chunked download; update the Dapier CLI",
+                             status=413)
+    if not exported and chunk_size is not None and total is not None:
+        if offset > total or (offset == total and total):
+            raise GDriveOpsError("offset exceeds file size")
+        end = min(offset + chunk_size, total)
+        part = b""
+        if total:
+            status, part = _transport("GET", url, token, timeout=60, headers={
+                "range": f"bytes={offset}-{end - 1}"})
+            if status >= 300:
+                detail = provider._error_detail(status, part)
+                raise GDriveOpsError(
+                    f"Drive download failed: HTTP {status}{': ' + detail if detail else ''}",
+                    status=status)
+            if len(part) != end - offset:
+                raise GDriveOpsError("Drive returned an unexpected range", status=502)
+        return {
+            "chunked": True, "file_id": meta.get("id"), "name": meta.get("name"),
+            "mime_type": mime, "exported": False, "size": total,
+            "md5": meta.get("md5_checksum"), "offset": offset,
+            "chunk_size": len(part), "next_offset": end if end < total else None,
+            "data_b64": _b64_encode(part),
+        }
     status, raw = _transport("GET", url, token, timeout=60)
     if status >= 300:
         detail = provider._error_detail(status, raw)

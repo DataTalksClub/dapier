@@ -85,7 +85,8 @@ def download_api(event, file_id):
     query = event.get("queryStringParameters") or {}
     try:
         payload = gdrive_ops.download(
-            _account(event), file_id, export_mime=query.get("export_mime"))
+            _account(event), file_id, export_mime=query.get("export_mime"),
+            offset=query.get("offset", 0), chunk_size=query.get("chunk_size"))
     except (gdrive_ops.GDriveOpsError, GoogleAccountError) as exc:
         return _error(exc)
     _audit(payload.get("file_id") or "gdrive", "gdrive.download", subject)
