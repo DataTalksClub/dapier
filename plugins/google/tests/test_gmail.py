@@ -342,7 +342,7 @@ def test_html_only_mail_yields_no_text_but_its_links_in_order(google_transport):
     items, _next = gmail._gmail_poll_fetch(
         stored(poll_body(query=query, include_links=True)), "1790584442000")
     params = urllib.parse.parse_qs(urllib.parse.urlsplit(transport.calls[0]["url"]).query)
-    assert params["q"] == [query]
+    assert params["q"] == [f"({query}) after:1790584441"]
     assert params["includeSpamTrash"] == ["true"]
 
     assert items[0]["text"] is None
@@ -408,7 +408,8 @@ def test_the_query_rides_the_listing_and_pages_follow(google_transport):
 
     items, next_cursor = gmail._gmail_poll_fetch(item, "1790584442000")
 
-    assert "q=label%3ANewsletters" in transport.calls[0]["url"]
+    params = urllib.parse.parse_qs(urllib.parse.urlsplit(transport.calls[0]["url"]).query)
+    assert params["q"] == ["(label:Newsletters) after:1790584441"]
     assert "pageToken=page-2" in transport.calls[1]["url"]
     assert [entry["id"] for entry in items] == ["m-2"]
     assert next_cursor == "1790584443000"
@@ -420,6 +421,128 @@ def test_failed_fetch_raises_runtimeerror(google_transport):
 
     with pytest.raises(RuntimeError, match="mailbox exploded"):
         gmail._gmail_poll_fetch(item, "1790584442000")
+
+
+def test_watermark_scopes_whole_mailbox_listing_with_after(google_transport):
+    transport = google_transport(MailboxTransport(pages=[{"messages": []}]))
+    item = stored(poll_body())
+
+    items, next_cursor = gmail._gmail_poll_fetch(item, "1790584442500")
+
+    assert items == []
+    assert next_cursor == "1790584442500"
+    assert len(transport.calls) == 1
+    params = urllib.parse.parse_qs(urllib.parse.urlsplit(transport.calls[0]["url"]).query)
+    assert params["q"] == ["after:1790584441"]
+
+
+def test_first_fetch_seed_uses_single_stub_page_and_stops_at_one_page(google_transport):
+    transport = google_transport(MailboxTransport(
+        pages=[{"messages": [gmail_stub("m-1")], "nextPageToken": "page-2"},
+               {"messages": [gmail_stub("m-2")]}]))
+    item = stored(poll_body())
+
+    items, next_cursor = gmail._gmail_poll_fetch(item, None)
+
+    assert items == []
+    assert next_cursor == "1790500000000"
+    assert len(transport.calls) == 1
+    params = urllib.parse.parse_qs(urllib.parse.urlsplit(transport.calls[0]["url"]).query)
+    assert params["maxResults"] == ["1"]
+    assert "q" not in params
+
+
+def test_transient_quota_403_retries_with_backoff_and_succeeds(monkeypatch, google_transport):
+    sleeps = []
+    monkeypatch.setattr(gmail, "_sleep", sleeps.append)
+    monkeypatch.setattr(gmail, "_jitter", lambda: 0.2)
+
+    quota_msg = (
+        "Quota exceeded for quota metric 'Total Query Cost' and limit "
+        "'Units per minute per user' of service 'gmail.googleapis.com' "
+        "for consumer 'project_number:685623962041'."
+    )
+    attempts = {"list": 0, "get": 0}
+
+    def flaky_transport(method, url, *, headers=None, body=None, timeout=15):
+        if "/users/me/messages?" in url:
+            attempts["list"] += 1
+            if attempts["list"] == 1:
+                return 403, json.dumps({"error": {"message": quota_msg}}).encode()
+            return 200, json.dumps({"messages": [gmail_stub("m-1")]}).encode()
+        attempts["get"] += 1
+        if attempts["get"] == 1:
+            return 429, json.dumps({"error": {"message": "Too Many Requests"}}).encode()
+        return 200, json.dumps(gmail_message("m-1", "1790584443000")).encode()
+
+    google_transport(flaky_transport)
+    items, next_cursor = gmail._gmail_poll_fetch(stored(poll_body()), "1790584442000")
+
+    assert [entry["id"] for entry in items] == ["m-1"]
+    assert next_cursor == "1790584443000"
+    assert attempts == {"list": 2, "get": 2}
+    assert sleeps == [1.1, 1.1]
+
+
+def test_exhausted_quota_403_on_seeded_poll_defers_without_advancing_cursor(
+    monkeypatch, google_transport
+):
+    sleeps = []
+    monkeypatch.setattr(gmail, "_sleep", sleeps.append)
+    monkeypatch.setattr(gmail, "_jitter", lambda: 0.0)
+
+    quota_msg = (
+        "Quota exceeded for quota metric 'Total Query Cost' and limit "
+        "'Units per minute per user' of service 'gmail.googleapis.com'."
+    )
+    calls = []
+
+    def always_quota(method, url, *, headers=None, body=None, timeout=15):
+        calls.append(url)
+        return 403, json.dumps({"error": {"message": quota_msg}}).encode()
+
+    google_transport(always_quota)
+    items, next_cursor = gmail._gmail_poll_fetch(stored(poll_body()), "1790584442000")
+
+    assert items == []
+    assert next_cursor == "1790584442000"
+    assert len(calls) == gmail.GMAIL_RATE_LIMIT_RETRIES + 1
+    assert sleeps == [1.0, 2.0, 4.0]
+
+
+def test_permanent_403_does_not_retry_and_raises_runtimeerror(monkeypatch, google_transport):
+    sleeps = []
+    monkeypatch.setattr(gmail, "_sleep", sleeps.append)
+    calls = []
+
+    def forbidden(method, url, *, headers=None, body=None, timeout=15):
+        calls.append(url)
+        return 403, json.dumps(
+            {"error": {"message": "Request had insufficient authentication scopes."}}
+        ).encode()
+
+    google_transport(forbidden)
+
+    with pytest.raises(RuntimeError, match="insufficient authentication scopes"):
+        gmail._gmail_poll_fetch(stored(poll_body()), "1790584442000")
+
+    assert len(calls) == 1
+    assert sleeps == []
+
+
+def test_exhausted_quota_403_on_seed_still_raises(monkeypatch, google_transport):
+    monkeypatch.setattr(gmail, "_sleep", lambda _delay: None)
+    monkeypatch.setattr(gmail, "_jitter", lambda: 0.0)
+
+    def always_quota(method, url, *, headers=None, body=None, timeout=15):
+        return 403, json.dumps(
+            {"error": {"message": "Quota exceeded for quota metric 'Total Query Cost'"}}
+        ).encode()
+
+    google_transport(always_quota)
+
+    with pytest.raises(RuntimeError, match="Total Query Cost"):
+        gmail._gmail_poll_fetch(stored(poll_body()), None)
 
 
 # --- end-to-end fires on fake tables ------------------------------------------------
@@ -681,6 +804,28 @@ def test_sample_pulls_the_polls_newest_message_live(monkeypatch, google_transpor
     assert payload["sample"]["data"]["id"] == "m-2"  # the newest message
     assert payload["sample"]["data"]["poll"] == "gmail-news"
     assert payload["connection_id"] == "google"
+
+
+def test_sample_pull_bounds_listing_to_one_small_page_without_after(
+    monkeypatch, google_transport, no_history
+):
+    transport = google_transport(MailboxTransport(
+        pages=[{"messages": [gmail_stub("m-1")], "nextPageToken": "page-2"},
+               {"messages": [gmail_stub("m-2")]}],
+        messages=[gmail_message("m-1", "1790584441000")]))
+    item = stored(poll_body(query="from:zoom.us"))
+    monkeypatch.setattr(poll_triggers, "get_item",
+                        lambda name, table_ref=None: item)
+
+    status, payload = discover(connector="gmail", event="gmail-news")
+
+    assert status == 200, payload
+    assert payload["source"] == "live"
+    list_calls = [c for c in transport.calls if "/users/me/messages?" in c["url"]]
+    assert len(list_calls) == 1
+    params = urllib.parse.parse_qs(urllib.parse.urlsplit(list_calls[0]["url"]).query)
+    assert params["maxResults"] == [str(gmail.GMAIL_SAMPLE_PAGE_SIZE)]
+    assert params["q"] == ["from:zoom.us"]
 
 
 def test_sample_falls_through_to_history(monkeypatch, no_history):

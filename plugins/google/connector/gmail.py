@@ -34,9 +34,14 @@ filter trashed adds ``in:anywhere`` to its query.
 """
 import base64
 import html
+import logging
+import random
 import re
+import time
 import urllib.parse
 from datetime import datetime, timezone
+
+logger = logging.getLogger(__name__)
 
 from src.dapier.connections import discovery as provider
 from plugins.google.runners.gmail import run_gmail_send
@@ -136,6 +141,27 @@ register_trigger_discovery(TriggerDiscovery(
 
 GMAIL_POLL_PAGE_SIZE = 50
 GMAIL_POLL_PAGES = 2  # ~100 message stubs per fire
+GMAIL_SAMPLE_PAGE_SIZE = 5  # sample pull only needs the newest message
+
+# Subtract 1 second from the millisecond watermark when building Gmail's
+# second-granularity ``after:<epoch>`` filter so messages arriving in the same
+# second with a higher internalDate are never missed.
+GMAIL_WATERMARK_OVERLAP_SECONDS = 1
+
+# Transient per-user quota / rate-limit retries (exponential backoff + jitter).
+GMAIL_RATE_LIMIT_RETRIES = 3
+GMAIL_RATE_LIMIT_BASE_DELAY = 1.0
+_RATE_LIMIT_MARKERS = (
+    "quota exceeded",
+    "rate limit",
+    "ratelimitexceeded",
+    "userratelimitexceeded",
+    "too many concurrent requests",
+    "units per minute",
+    "total query cost",
+)
+_sleep = time.sleep
+_jitter = random.random
 
 # Older than any internalDate (epoch milliseconds): the discovery sample's
 # "show the mailbox's newest mail" fetch runs against this watermark.
@@ -182,25 +208,64 @@ def _gmail_poll_validate(body):
     }
 
 
-def _list_message_stubs(token, query, *, transport=None):
-    """The mailbox's newest message stubs (id + threadId), up to ~100 across
-    two pages of 50, with an optional ``q`` narrowing. messages.list returns
-    ids only — the cursor filters on each message's internalDate, which only
-    the per-message resource carries — so the stubs are expanded one GET
-    each in :func:`_gmail_poll_fetch`."""
-    page_params = {"maxResults": GMAIL_POLL_PAGE_SIZE}
-    if query:
-        page_params["q"] = query
-        if re.search(r"(?:^|\s)(?:in:anywhere|in:trash|in:spam)(?=\s|$)", query, re.IGNORECASE):
-            page_params["includeSpamTrash"] = "true"
+def _is_rate_limit_error(exc):
+    """True when a provider DiscoveryError is a transient Gmail quota or
+    rate-limit response (HTTP 429, or HTTP 403 carrying a quota/rate-limit
+    reason) rather than a permanent permission or scope failure."""
+    msg = str(exc).lower()
+    if "http 429" in msg:
+        return True
+    return "http 403" in msg and any(marker in msg for marker in _RATE_LIMIT_MARKERS)
+
+
+def _gmail_request(url, token, *, transport=None):
+    """GET one Gmail endpoint, retrying transient quota/rate-limit responses
+    with exponential backoff and jitter."""
+    for attempt in range(GMAIL_RATE_LIMIT_RETRIES + 1):
+        try:
+            return provider._request("GET", url, token, None, transport=transport)
+        except provider.DiscoveryError as exc:
+            if not _is_rate_limit_error(exc) or attempt >= GMAIL_RATE_LIMIT_RETRIES:
+                raise
+            delay = GMAIL_RATE_LIMIT_BASE_DELAY * (2 ** attempt) + _jitter() * 0.5
+            _sleep(delay)
+
+
+def _scoped_query(query, watermark):
+    """Narrow ``messages.list`` to messages on or after ``watermark`` (epoch ms)
+    so quiet polls do not re-list and re-fetch up to 100 historical messages
+    every minute. Wraps non-empty user queries in parentheses so top-level
+    ``OR`` expressions keep their precedence."""
+    if watermark <= 0:
+        return query
+    after_sec = max(0, watermark // 1000 - GMAIL_WATERMARK_OVERLAP_SECONDS)
+    if not query:
+        return f"after:{after_sec}"
+    return f"({query}) after:{after_sec}"
+
+
+def _list_message_stubs(token, query, *, watermark=0,
+                        page_size=GMAIL_POLL_PAGE_SIZE,
+                        max_pages=GMAIL_POLL_PAGES, transport=None):
+    """The mailbox's newest message stubs (id + threadId), scoped by
+    ``watermark`` when set so only messages near/after the cursor are listed.
+    messages.list returns ids only — the cursor filters on each message's
+    internalDate, which only the per-message resource carries — so the stubs
+    are expanded one GET each in :func:`_gmail_poll_fetch`."""
+    page_params = {"maxResults": page_size}
+    effective_query = _scoped_query(query, watermark)
+    if effective_query:
+        page_params["q"] = effective_query
+    if query and re.search(r"(?:^|\s)(?:in:anywhere|in:trash|in:spam)(?=\s|$)", query, re.IGNORECASE):
+        page_params["includeSpamTrash"] = "true"
     stubs = []
-    for _page in range(GMAIL_POLL_PAGES):
+    for _page in range(max_pages):
         url = GMAIL_MESSAGES_URL + "?" + urllib.parse.urlencode(page_params)
-        data = provider._request("GET", url, token, None, transport=transport)
+        data = _gmail_request(url, token, transport=transport)
         page = [entry for entry in data.get("messages") or []
                 if isinstance(entry, dict) and entry.get("id")]
         stubs.extend(page)
-        if not page or len(stubs) >= GMAIL_POLL_PAGE_SIZE * GMAIL_POLL_PAGES \
+        if not page or len(stubs) >= page_size * max_pages \
                 or not data.get("nextPageToken"):
             return stubs
         page_params = {**page_params, "pageToken": data["nextPageToken"]}
@@ -273,7 +338,7 @@ def _message_item(token, stub, *, include_links=False, transport=None):
     plain-text body excerpt, the links of any HTML body, and the labels."""
     quoted = urllib.parse.quote(str(stub["id"]), safe="")
     url = f"{GMAIL_MESSAGES_URL}/{quoted}?format=full"
-    data = provider._request("GET", url, token, None, transport=transport)
+    data = _gmail_request(url, token, transport=transport)
     payload = data.get("payload") if isinstance(data.get("payload"), dict) else {}
     headers = {str(header.get("name") or "").lower(): str(header.get("value") or "")
                for header in payload.get("headers") or []
@@ -305,7 +370,9 @@ def _internal_date(message):
         return 0
 
 
-def _gmail_poll_fetch(item, cursor=None, *, transport=None):
+def _gmail_poll_fetch(item, cursor=None, *, transport=None,
+                      page_size=GMAIL_POLL_PAGE_SIZE,
+                      max_pages=GMAIL_POLL_PAGES):
     """One poll page as ``(items, next_cursor)`` for ``triggers.poll_sources``.
 
     Lists the mailbox through Gmail's messages.list (the provider's shared
@@ -319,13 +386,15 @@ def _gmail_poll_fetch(item, cursor=None, *, transport=None):
     stored cursor — the first fire after enabling — the fetch only seeds the
     watermark at now and emits nothing: the mailbox's existing mail is
     history, not news (the page's stubs are not even expanded). With a
-    cursor, only messages delivered strictly after it fire, oldest first,
-    and the parked cursor is the newest fired internalDate (the incoming
-    one when nothing qualifies; ``fire`` parks it only once the page
-    drains). The ~100-stub page budget bounds one fire: mail beyond it
-    waits for a quieter mailbox, the same polling caveat the sheets rows
-    source carries. Raises ``RuntimeError`` on a failed fetch, like every
-    poll source.
+    cursor, ``messages.list`` is scoped with ``after:<epoch_sec>`` so quiet
+    polls stay well within Gmail's per-user query-cost quota, only messages
+    delivered strictly after the watermark fire (oldest first), and the
+    parked cursor is the newest fired internalDate (the incoming one when
+    nothing qualifies; ``fire`` parks it only once the page drains).
+    Transient 403/429 quota responses are retried with backoff and jitter;
+    if the per-minute window is still saturated on a seeded poll, the fire
+    defers cleanly without advancing the cursor or triggering a Lambda retry
+    storm. Other failures raise ``RuntimeError``, like every poll source.
     """
     from src.dapier.triggers import poll_triggers
 
@@ -333,19 +402,29 @@ def _gmail_poll_fetch(item, cursor=None, *, transport=None):
         raise RuntimeError("poll source 'gmail.messages' needs connection_id: "
                            "the Google connection to poll as")
     token = poll_triggers._bearer_token(item["connection_id"])
+    query = str(item.get("query") or "").strip()
+    watermark = 0 if cursor is None else _parse_cursor(cursor)
     try:
-        stubs = _list_message_stubs(token, str(item.get("query") or "").strip(),
-                                    transport=transport)
         if cursor is None:
-            # First fire: seed the watermark at now (the mailbox's existing
-            # mail predates it) without emitting anything — and without
+            # First fire: validate access/query with a minimal 1-stub list and
+            # seed the watermark at now without emitting anything — and without
             # paying a messages.get per existing stub.
+            _list_message_stubs(token, query, watermark=0, page_size=1,
+                                max_pages=1, transport=transport)
             return [], _gmail_now()
+        stubs = _list_message_stubs(token, query, watermark=watermark,
+                                    page_size=page_size, max_pages=max_pages,
+                                    transport=transport)
         messages = [_message_item(token, stub, include_links=item.get("include_links") is True,
                                   transport=transport) for stub in stubs]
     except provider.DiscoveryError as exc:
+        if cursor is not None and _is_rate_limit_error(exc):
+            logger.warning(
+                "gmail poll rate-limited; deferring to next schedule",
+                extra={"poll_id": item.get("poll_id"), "error": str(exc)},
+            )
+            return [], str(cursor)
         raise RuntimeError(f"gmail poll failed: {exc}") from None
-    watermark = _parse_cursor(cursor)
     fresh = sorted(
         (message for message in messages if _internal_date(message) > watermark),
         key=lambda message: (_internal_date(message), str(message.get("id") or "")))
@@ -441,7 +520,9 @@ def _fetch_gmail_sample(event=None, connection_id=None, limit=DEFAULT_LIMIT):
     item = _stored_gmail_poll(name)
     if item is not None:
         try:
-            items, _next_cursor = _gmail_poll_fetch(item, GMAIL_EPOCH_CURSOR)
+            items, _next_cursor = _gmail_poll_fetch(
+                item, GMAIL_EPOCH_CURSOR,
+                page_size=GMAIL_SAMPLE_PAGE_SIZE, max_pages=1)
             envelope = (poll_triggers.event_for(item, items[-1])
                         if items else None)
         except Exception:
