@@ -232,9 +232,42 @@ def test_handler_notifies_once_the_attempts_are_exhausted(monkeypatch):
 
         result = worker.handler({"Records": [record]}, None)
 
-    assert result == {"batchItemFailures": [{"itemIdentifier": "m1"}]}
+    # Once a workflow's retry policy is exhausted, finalize and acknowledge the
+    # SQS record so it does not re-enter the 5 x 900s visibility-timeout loop.
+    assert result == {"batchItemFailures": []}
     assert notified == [EVENT]
     assert queue.messages == []
+
+
+def test_handler_exhausted_two_attempt_policy_notifies_and_acknowledges(monkeypatch):
+    notified = []
+    monkeypatch.setattr(worker, "inbox", FakeInbox())
+    monkeypatch.setattr(worker, "execute",
+                        lambda payload, **hooks: (_ for _ in ()).throw(_action_error()))
+    monkeypatch.setattr(worker, "notify_failure", lambda exc, event: notified.append(event))
+    with patch("src.dapier.engine.worker.all_workflows",
+               return_value=[{"id": "wf-1", "retry": {"attempts": 2, "backoff_seconds": 60}}]):
+        queue = FakeQueue()
+        monkeypatch.setattr(worker, "_sqs", lambda: queue)
+        record = {"messageId": "m1", "attributes": {"SenderId": "AROAINTAKE:test"}, "body": json.dumps(EVENT),
+                  "messageAttributes": {"retry_attempt": {"stringValue": "1"}}}
+
+        result = worker.handler({"Records": [record]}, None)
+
+    assert result == {"batchItemFailures": []}
+    assert notified == [EVENT]
+    assert queue.messages == []
+
+
+def test_step_output_limit_preserves_duplicated_large_email_body():
+    """A 45 KB email duplicated across text and text_body (~90 KB) must not
+    truncate in EXECUTIONS_TABLE, or retries recover an empty payload."""
+    body = "x" * 45_000
+    payload = {"result": {"subject": "digest", "text": body, "text_body": body}}
+    stored = worker._stored(payload, limit=worker.STEP_OUTPUT_LIMIT)
+    assert stored.get("truncated") is not True
+    assert stored["result"]["text"] == body
+    assert stored["result"]["text_body"] == body
 
 
 def test_handler_mid_retry_success_records_the_attempt_and_stays_quiet(monkeypatch):

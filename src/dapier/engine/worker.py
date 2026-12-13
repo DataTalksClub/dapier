@@ -168,9 +168,10 @@ def _run_id(workflow_id, event):
 TRIGGER_INPUT_LIMIT = 65_000
 # Step outputs in EXECUTIONS_TABLE are recovered by downstream steps on retry
 # or replay (_quota_pending), so structured extractions (e.g. 20 sponsors with
-# blurbs) must not be clipped at the 6 KB SQS-resume cap; 65 KB + 65 KB input
-# stays well under DynamoDB's 400 KB item limit.
-STEP_OUTPUT_LIMIT = 65_000
+# blurbs) and mailbox formatters that duplicate a 60 KB email body across
+# ``text`` and ``text_body`` (~120 KB) must not be clipped on retry; 150 KB
+# output + 65 KB input stays well under DynamoDB's 400 KB item limit.
+STEP_OUTPUT_LIMIT = 150_000
 
 
 def _trim(value, limit=6000):
@@ -790,6 +791,32 @@ def _attempt_hooks(attempt):
     }
 
 
+def _retry_policy_for_error(exc):
+    """The workflow's retry policy for an action failure, or None."""
+    workflow_id = getattr(exc, "dapier_workflow", None)
+    if not workflow_id or getattr(exc, "dapier_step_type", "") in LOGIC_STEP_TYPES:
+        return None, None
+    workflow = next(
+        (item for item in all_workflows() if item.get("id") == workflow_id), None)
+    return workflow_id, retry_policy(workflow)
+
+
+def _retry_policy_exhausted(exc, event, attempt):
+    """True when the failing workflow has an explicit retry policy whose
+    attempts are now spent.
+
+    Once a workflow's own retry policy is exhausted, the worker has already
+    run every configured attempt and notified the operator; returning the
+    record in ``batchItemFailures`` would force it through five more native
+    SQS visibility-timeout cycles (5 x 900s = 75 minutes) and trip
+    EventQueueAgeAlarm on an already-finalized failure.
+    """
+    if not isinstance(event, dict) or not event.get("id"):
+        return False
+    _, policy = _retry_policy_for_error(exc)
+    return bool(policy and attempt + 1 >= policy["attempts"])
+
+
 def _schedule_retry(exc, event, attempt, *, queue=None):
     """Re-enqueue a failed action run when the workflow's retry policy has
     attempts left; True when the retry was scheduled.
@@ -798,19 +825,14 @@ def _schedule_retry(exc, event, attempt, *, queue=None):
     attempt number as a message attribute, so the rerun enters through the
     normal dispatch path (completed steps stay leased out for a while). The
     record is then handled: no batch failure, no failure notification — the
-    worker's failure path (notify, redrive) applies only once the attempts
+    worker's failure path (notify, auto-pause) applies only once the attempts
     are exhausted. Only action failures retry: a logic-step failure is a
     configuration problem a repeat cannot fix, and a step that handles its
     own failure (on_fail/on_error) never reaches the worker at all.
     """
     if not isinstance(event, dict) or not event.get("id"):
         return False
-    workflow_id = getattr(exc, "dapier_workflow", None)
-    if not workflow_id or getattr(exc, "dapier_step_type", "") in LOGIC_STEP_TYPES:
-        return False
-    workflow = next(
-        (item for item in all_workflows() if item.get("id") == workflow_id), None)
-    policy = retry_policy(workflow)
+    workflow_id, policy = _retry_policy_for_error(exc)
     if not policy or attempt + 1 >= policy["attempts"]:
         return False
     next_attempt = attempt + 1
@@ -1099,12 +1121,17 @@ def handler(event, _context):
                 continue
             inbox.complete(inbox_id, None, error=exc)
             _note_schedule_fire(payload, "failed", _failed_workflow(exc), exc)
+            exhausted = _retry_policy_exhausted(exc, payload, attempt)
             # Workflow retry counters count scheduled attempts; native queue
             # receives count redeliveries when no workflow retry took over.
-            if _notification_attempt(record) >= 3:
+            # When an explicit retry policy is exhausted, finalize and notify
+            # now rather than returning batchItemFailures into the 900s SQS
+            # visibility-timeout redrive loop.
+            if exhausted or _notification_attempt(record) >= 3:
                 _emit_failure_notice(exc, payload,
                                      paused=_auto_pause_on_failure(exc, payload))
-            failures.append({"itemIdentifier": record.get("messageId")})
+            if not exhausted:
+                failures.append({"itemIdentifier": record.get("messageId")})
         else:
             inbox.complete(inbox_id, matched)
             _note_schedule_fire(payload, matched=matched)
