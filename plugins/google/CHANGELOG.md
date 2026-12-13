@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+Outgoing Gmail and SES sends automatically convert plain-text-only bodies to
+HTML (`<p>` per blank-line paragraph, `<br>` per single newline, clickable
+`<a>` links, HTML-escaped, no hard wraps) and send `multipart/alternative`
+with both text and HTML parts so Gmail never inserts ~70-character hard line
+breaks; explicit HTML bodies pass through unchanged, and `dapier gmail send`
+gains `--html-file` to match `reply` and `draft create|update` (intake
+5c2aed07).
+
 `youtube_upload_video` streams sources larger than 100 MB through a
 resumable `videos.insert` session in 8 MiB chunks, so a multi-hundred-megabyte
 recording uploads without staging the whole file in memory (intake

@@ -700,6 +700,14 @@ def test_send_renders_templates_from_the_event(monkeypatch):
 
     assert output["to"] == ["ann@example.test"]
     assert output["subject"] == "Re: Invoice"
+    import email as email_parser
+
+    message = email_parser.message_from_bytes(
+        base64.urlsafe_b64decode(json.loads(transport.calls[1]["body"])["raw"]),
+        policy=email_parser.policy.default)
+    assert message.get_content_type() == "multipart/alternative"
+    assert [part.get_content().strip() for part in message.iter_parts()] == [
+        "Got it.", "<p>Got it.</p>"]
 
 
 def test_send_needs_a_to_and_a_body(monkeypatch):

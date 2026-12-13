@@ -19,8 +19,10 @@ one part per attachment with its guessed content type. The raw message
     the deployment's ``/hooks/ses-notifications`` SNS hook
     (triggers.intake.ses_notifications).
     """
+import html as html_lib
 import mimetypes
 import os
+import re
 import uuid
 
 from . import base
@@ -158,14 +160,85 @@ def run_email_send(action, event, *, ses=None, steps=None, transport=None):
     return output
 
 
-def _body_parts(text, html):
-    """The simple-format Body dict: Text, Html, or both."""
+_URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+_TRAILING_PUNCT = ".,;:!?"
+_BRACKET_PAIRS = {")": "(", "]": "[", "}": "{"}
+
+
+def _split_url_trailing(raw_url):
+    """Peel trailing prose punctuation and unmatched closing brackets off a URL."""
+    url = raw_url
+    trailing = []
+    while url:
+        last = url[-1]
+        if last in _TRAILING_PUNCT:
+            trailing.append(last)
+            url = url[:-1]
+            continue
+        opener = _BRACKET_PAIRS.get(last)
+        if opener and url.count(last) > url.count(opener):
+            trailing.append(last)
+            url = url[:-1]
+            continue
+        break
+    return url, "".join(reversed(trailing))
+
+
+def _linkify_and_escape_line(line):
+    """HTML-escape one plain-text line and wrap http(s) URLs in <a href="...">."""
+    parts = []
+    cursor = 0
+    for match in _URL_RE.finditer(line):
+        start, end = match.span()
+        if start > cursor:
+            parts.append(html_lib.escape(line[cursor:start], quote=True))
+        url, trailing = _split_url_trailing(match.group(0))
+        if url:
+            escaped_url = html_lib.escape(url, quote=True)
+            parts.append(f'<a href="{escaped_url}">{escaped_url}</a>')
+        if trailing:
+            parts.append(html_lib.escape(trailing, quote=True))
+        cursor = end
+    if cursor < len(line):
+        parts.append(html_lib.escape(line[cursor:], quote=True))
+    return "".join(parts)
+
+
+def plain_text_to_html(text):
+    """Convert a plain-text email body to HTML without hard wraps.
+
+    Blank-line-separated paragraphs become ``<p>...</p>``, single newlines
+    inside a paragraph become ``<br>``, http(s) URLs become clickable ``<a>``
+    links, and all text/attributes are HTML-escaped.
+    """
+    if not text:
+        return ""
+    normalized = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    trimmed = normalized.strip("\n")
+    if not trimmed:
+        return "<p></p>"
+    paragraphs = re.split(r"\n(?:[ \t]*\n)+", trimmed)
+    rendered = []
+    for paragraph in paragraphs:
+        lines = [_linkify_and_escape_line(line) for line in paragraph.split("\n")]
+        rendered.append(f"<p>{'<br>'.join(lines)}</p>")
+    return "\n".join(rendered)
+
+
+def _body_parts(text, html=""):
+    """The simple-format SES Body dict: Text and Html (auto-converted when
+    only plain text is given; an explicit html body passes through unchanged)."""
+    if text and not html:
+        html = plain_text_to_html(text)
     body = {}
     if text:
         body["Text"] = {"Data": text, "Charset": "utf-8"}
     if html:
         body["Html"] = {"Data": html, "Charset": "utf-8"}
     return body
+
+
+ses_body = _body_parts
 
 
 def _configuration_set_kwargs():
@@ -254,6 +327,8 @@ def _raw_message(sender, to, cc, bcc, reply_to, subject, text, html, attachments
         message["In-Reply-To"] = in_reply_to
     if references:
         message["References"] = references
+    if text and not html:
+        html = plain_text_to_html(text)
     if text and html:
         message.set_content(text)
         message.add_alternative(html, subtype="html")

@@ -203,13 +203,14 @@ def _release_email(day):
 
 
 def _send_email(payload):
+    from .engine.actions.email import ses_body
     from .engine.notify import operator_sender, ses_client
 
     return ses_client().send_email(
         Source=operator_sender(),
         Destination={"ToAddresses": [payload["email"]]},
         Message={"Subject": {"Data": payload["context"]["subject"], "Charset": "utf-8"},
-                 "Body": {"Text": {"Data": payload["context"]["body"], "Charset": "utf-8"}}},
+                 "Body": ses_body(payload["context"]["body"])},
     )
 
 

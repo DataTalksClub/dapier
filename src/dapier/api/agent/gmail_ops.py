@@ -204,6 +204,12 @@ def _message_view(data, *, include_text=True, include_html=False):
         view["text"] = text
         if include_html:
             view["html"] = html
+            view["mime_type"] = payload.get("mimeType")
+            view["received"] = [
+                str(header.get("value") or "")
+                for header in (payload.get("headers") or [])
+                if str(header.get("name") or "").lower() == "received"
+            ]
         view["attachments"] = _attachments_of(payload)
     return view
 
@@ -525,7 +531,7 @@ def reply(account, message_id, *, reply_all=False, text=None, html=None,
         return {**result, "preview": True, "draft": draft, "from": sender,
                 "cc": _parse_addresses(cc), "bcc": _parse_addresses(bcc),
                 "in_reply_to": message_id_header, "references": references,
-                "text": bool(text), "html": bool(html)}
+                "text": bool(text), "html": bool(html or text)}
 
     payload = {"raw": raw}
     if source_id == connection_id:
@@ -601,14 +607,30 @@ def delete_draft(account, draft_id):
 
 
 def send_draft(account, draft_id):
-    """Send an existing draft (drafts.send) — the amendment's third path."""
+    """Send an existing draft (drafts.send), upgrading a plain-text-only draft
+    to multipart/alternative (text + HTML) before sending."""
     _connection_id, _connection, token = _connection_and_token(account)
 
-    stored = _call(token, "GET", f"/users/me/drafts/{quote(str(draft_id), safe='')}")
-    headers = _headers_of((stored.get("message") or {}).get("payload") or {})
-    refuse_agent_mail(_sender(token), [headers.get("to"), headers.get("cc"), headers.get("bcc")],
+    quoted = quote(str(draft_id), safe="")
+    stored = _call(token, "GET", f"/users/me/drafts/{quoted}")
+    message = stored.get("message") or {}
+    payload = message.get("payload") or {}
+    headers = _headers_of(payload)
+    sender = _sender(token)
+    refuse_agent_mail(sender, [headers.get("to"), headers.get("cc"), headers.get("bcc")],
                       headers.get("subject"))
-    data = _call(token, "POST", "/users/me/drafts/send", {"id": stored.get("id")})
+    text, html = _part_texts(payload)
+    if text and not html and not _attachments_of(payload) and headers.get("to"):
+        raw = _compose(token, to=headers.get("to"), cc=headers.get("cc"),
+                       bcc=headers.get("bcc"),
+                       subject=headers.get("subject") or "(no subject)",
+                       text=text, in_reply_to=headers.get("in-reply-to"),
+                       references=headers.get("references"), sender=sender)
+        replacement = {"raw": raw}
+        if message.get("threadId"):
+            replacement["threadId"] = message["threadId"]
+        stored = _call(token, "PUT", f"/users/me/drafts/{quoted}", {"message": replacement}) or stored
+    data = _call(token, "POST", "/users/me/drafts/send", {"id": stored.get("id") or draft_id})
     sent = data if data.get("id") else (data.get("message") or {})
     return {"message_id": sent.get("id"), "thread_id": sent.get("threadId"),
             "account": _connection_id, "draft_id": draft_id}

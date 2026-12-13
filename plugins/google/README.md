@@ -278,10 +278,15 @@ stays server-side, and every route is operator-gated and audited).
 `gmail` covers: `accounts` (the Google accounts serving Gmail, with
 verified email + connection id), `search`/`list`/`read`/`attachment`
 (messages, threads, headers, bodies, attachments), `labels`, `mark`
-(read/unread/archive/trash/label), `send` (direct, with attachments),
-`reply` (direct send **or** `--draft` reply draft, with attachments,
-correct `In-Reply-To`/`References`/subject/thread), and `draft`
-(create/update with attachments, list/get/delete, `draft send`).
+(read/unread/archive/trash/label), `send` (direct, with attachments and
+`--html-file`), `reply` (direct send **or** `--draft` reply draft, with
+attachments, `--html-file`, and correct `In-Reply-To`/`References`/subject/thread),
+and `draft` (create/update with attachments and `--html-file`, list/get/delete,
+`draft send`). Plain-text-only sends, replies, and drafts (`gmail_send` and
+`dapier gmail`) automatically convert plain text to HTML (`<p>` paragraphs,
+`<br>` single newlines, clickable links, HTML-escaped, no hard wraps) and
+deliver `multipart/alternative` with both text and HTML parts; an explicit
+HTML body passes through unchanged.
 `gdrive` covers: `accounts`, `list`/`search`/`meta`, `download`
 (export: Google-native docs → PDF/CSV/PNG, override with `--export-mime`),
 `upload` (file or stdin), `update` (rename and/or replace content),

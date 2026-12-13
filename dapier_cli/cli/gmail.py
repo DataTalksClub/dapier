@@ -103,6 +103,7 @@ def register(sub):
     send = sub_p.add_parser("send", help="Send a new email (attachments supported)")
     _recipient_args(send)
     _common_message(send)
+    send.add_argument("--html-file", help="Read HTML body from a UTF-8 file (or stdin with -); may accompany --file/--text")
 
     reply = sub_p.add_parser("reply", help="Reply to an existing message (send or --draft)")
     reply.add_argument("message_id")
@@ -208,6 +209,7 @@ def run(args, api_url, debug, child=None):
     if args.command == "send":
         return c.gmail_send(api_url, account=account, to=args.to, cc=args.cc, bcc=args.bcc,
                             subject=args.subject, text=args.text, file=args.file,
+                            html_file=getattr(args, "html_file", None),
                             attach=args.attach, as_json=args.json,
                             preview=getattr(args, "preview", False), debug=debug)
     if args.command == "reply":

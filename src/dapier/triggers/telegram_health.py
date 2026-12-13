@@ -457,12 +457,14 @@ def _alert(rows, *, now=None, ses=None):
         "check the API Lambda logs for /hooks/telegram/<name>.\n"
         "Repeats hourly while failing; the CloudWatch alarm TelegramWebhookUnhealthy sends OK on recovery.\n"
     )
+    from ..engine.actions.email import ses_body
+
     (ses or ses_client()).send_email(
         Source=operator_sender(),
         Destination={"ToAddresses": operator_recipients()},
         Message={
             "Subject": {"Data": f"CRITICAL: Telegram webhook failing ({names})", "Charset": "utf-8"},
-            "Body": {"Text": {"Data": body, "Charset": "utf-8"}},
+            "Body": ses_body(body),
         },
     )
     return True

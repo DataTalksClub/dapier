@@ -1,4 +1,5 @@
 """Completion notification configuration and SES delivery."""
+from src.dapier.engine.actions.email import ses_body
 from src.dapier.engine.actions.templating import render
 from src.dapier.triggers.email_from import bare_address, sender_addresses
 
@@ -29,5 +30,5 @@ def send_notification(metadata, result):
         connect_timeout=2, read_timeout=3, retries={"total_max_attempts": 1})).send_email(
         Source=metadata["notify_from"], Destination={"ToAddresses": [metadata["notify_to"]]},
         Message={"Subject": {"Data": f"Hub session {result['state']}: {title}", "Charset": "UTF-8"},
-                 "Body": {"Text": {"Data": text, "Charset": "UTF-8"}}})
+                 "Body": ses_body(text)})
     return response.get("MessageId")

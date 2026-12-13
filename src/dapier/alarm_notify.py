@@ -17,6 +17,7 @@ import json
 
 
 def handler(event, context=None):
+    from .engine.actions.email import ses_body
     from .engine.notify import operator_recipients, operator_sender, ses_client
 
     sender = operator_sender()
@@ -27,7 +28,7 @@ def handler(event, context=None):
         Destination={"ToAddresses": recipients},
         Message={
             "Subject": {"Data": subject, "Charset": "utf-8"},
-            "Body": {"Text": {"Data": body, "Charset": "utf-8"}},
+            "Body": ses_body(body),
         },
     )
     return {"notified": recipients}

@@ -78,7 +78,7 @@ uv run dapier runs events list --limit 10
 uv run dapier gmail accounts                       # Google accounts: email + connection id
 uv run dapier gmail search "from:boss is:unread" --account me@gmail.com
 uv run dapier gmail read MSG_ID --save-attachments ./att --account me@gmail.com
-uv run dapier gmail send --to a@b.c --subject Hi --file body.txt --attach r.pdf --account me@gmail.com
+uv run dapier gmail send --to a@b.c --subject Hi --file body.txt --attach r.pdf --account me@gmail.com  # auto-adds HTML multipart/alternative (or pass --html-file)
 uv run dapier gmail reply MSG_ID --draft --text "On it" --account me@gmail.com  # reply draft, thread preserved
 uv run dapier gmail reply MSG_ID --all --text "Thanks all" --account me@gmail.com  # direct reply-all send
 uv run dapier gmail draft create --to a@b.c --subject S --text ... --attach inv.pdf --account me@gmail.com

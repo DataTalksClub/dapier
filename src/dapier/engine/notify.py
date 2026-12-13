@@ -186,15 +186,17 @@ def _release_notice(subject, event, kind="failure-notice"):
 
 def _send(subject, run_id, addresses, lines, *, ses=None):
     """One SES send with the notice house style; returns the send summary."""
+    from .actions.email import ses_body
+
     if ses is None:
         ses = ses_client()
+    text = "\n".join(lines["body"]) + "\n"
     response = ses.send_email(
         Source=operator_sender(),
         Destination={"ToAddresses": addresses},
         Message={
             "Subject": {"Data": lines["subject"], "Charset": "utf-8"},
-            "Body": {"Text": {"Data": "\n".join(lines["body"]) + "\n",
-                              "Charset": "utf-8"}},
+            "Body": ses_body(text),
         },
     )
     return {"to": addresses, "run_id": run_id, "message_id": response.get("MessageId")}

@@ -67,6 +67,7 @@ def send(days=None, *, ses=None):
     call, no noise email.
     """
     from .api.errors import api_summary
+    from .engine.actions.email import ses_body
     from .engine.notify import operator_recipients, operator_sender, ses_client
 
     _, summary = api_summary(days if days is not None else _window_days())
@@ -86,7 +87,7 @@ def send(days=None, *, ses=None):
         Destination={"ToAddresses": recipients},
         Message={
             "Subject": {"Data": subject, "Charset": "utf-8"},
-            "Body": {"Text": {"Data": body, "Charset": "utf-8"}},
+            "Body": ses_body(body),
         },
     )
     return {

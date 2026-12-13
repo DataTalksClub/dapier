@@ -529,7 +529,7 @@ class EmailSendTests(unittest.TestCase):
         self.assertEqual(call["Destination"], {"ToAddresses": ["ops@example.com"]})
         self.assertEqual(call["Message"]["Subject"]["Data"], "New mail: invoice")
         self.assertEqual(call["Message"]["Body"]["Text"]["Data"], "route todo")
-        self.assertNotIn("Html", call["Message"]["Body"])
+        self.assertEqual(call["Message"]["Body"]["Html"]["Data"], "<p>route todo</p>")
 
     def test_to_address_comes_from_the_event_for_replies(self):
         call = self.run_action(

@@ -172,6 +172,7 @@ def send(window_hours=None, *, ses=None, now=None):
     ids) or ``{"skipped": True, ...}`` when nothing expires in the window —
     no SES call, no noise email.
     """
+    from .engine.actions.email import ses_body
     from .engine.notify import operator_recipients, operator_sender, ses_client
 
     hours = window_hours if window_hours is not None else _window_hours()
@@ -187,7 +188,7 @@ def send(window_hours=None, *, ses=None, now=None):
         Destination={"ToAddresses": recipients},
         Message={
             "Subject": {"Data": subject, "Charset": "utf-8"},
-            "Body": {"Text": {"Data": body, "Charset": "utf-8"}},
+            "Body": ses_body(body),
         },
     )
     return {

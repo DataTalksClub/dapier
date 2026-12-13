@@ -238,7 +238,9 @@ def test_gmail_send_builds_mime_with_unicode_and_binary_attachment(
     assert str(message["Subject"]) == "Ünïcode réport"
     assert message.get_content_type() == "multipart/mixed"
     body_part, attachment_part = list(message.iter_parts())
-    assert body_part.get_content().strip() == "höllo"
+    assert body_part.get_content_type() == "multipart/alternative"
+    assert [part.get_content().strip() for part in body_part.iter_parts()] == [
+        "höllo", "<p>höllo</p>"]
     assert attachment_part.get_filename() == "data.bin"
     assert attachment_part.get_content() == binary
 

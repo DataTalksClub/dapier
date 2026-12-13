@@ -364,7 +364,9 @@ def _print_sent(data, as_json):
 
 def gmail_send(api_url, account=None, to=None, cc=None, bcc=None, subject=None,
                text=None, file=None, attach=None, as_json=False, preview=False,
-               debug=False):
+               debug=False, html_file=None):
+    if file == "-" and html_file == "-":
+        raise api.ApiError("--file and --html-file cannot both read stdin")
     refuse_agent_mail(account, [to, cc, bcc], subject)
     body = {
         "to": to,
@@ -380,6 +382,8 @@ def gmail_send(api_url, account=None, to=None, cc=None, bcc=None, subject=None,
     text = _body_text(text, file)
     if text:
         body["text"] = text
+    if html_file:
+        body["html"] = _body_text(None, html_file)
     if preview:
         return preview_body(body)
     data = api.call(api_url, "POST", BASE + "/send", body=body, debug=debug)
