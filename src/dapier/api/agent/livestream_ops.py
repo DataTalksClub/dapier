@@ -25,6 +25,10 @@ from datetime import datetime, timezone
 from urllib.parse import quote, urlencode
 
 YOUTUBE_API_URL = "https://www.googleapis.com/youtube/v3"
+YOUTUBE_UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3"
+# YouTube accepts a custom thumbnail of at most 2 MB, PNG or JPEG.
+THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024
+THUMBNAIL_TYPES = {"image/png": b"\x89PNG\r\n\x1a\n", "image/jpeg": b"\xff\xd8\xff"}
 ZOOM_API_URL = "https://api.zoom.us/v2"
 
 MARKER_PREFIX = "dtc-event-ref"
@@ -57,7 +61,7 @@ class ProviderFailure(Exception):
         self.action = action
 
 
-def _send(provider, method, url, token, payload=None, action=None):
+def _send(provider, method, url, token, payload=None, action=None, media=None):
     send = transport
     if send is None:
         from ...engine.actions import base
@@ -67,6 +71,8 @@ def _send(provider, method, url, token, payload=None, action=None):
     if payload is not None:
         headers["content-type"] = "application/json"
         body = json.dumps(payload, separators=(",", ":")).encode()
+    if media is not None:
+        headers["content-type"], body = media
     try:
         status, raw = send(method, url, headers=headers, body=body, timeout=15)
     except Exception as exc:
@@ -95,6 +101,12 @@ def _yt_action(method, path):
 def _yt(method, path, token, query, payload=None):
     return _send("YouTube", method, f"{YOUTUBE_API_URL}/{path}?{urlencode(query)}", token, payload,
                  _yt_action(method, path))
+
+
+def _thumbnails_set(token, video_id, content_type, image):
+    query = urlencode({"videoId": video_id, "uploadType": "media"})
+    return _send("YouTube", "POST", f"{YOUTUBE_UPLOAD_URL}/thumbnails/set?{query}", token,
+                 action="thumbnails.set", media=(content_type, image))
 
 
 def _zoom(method, path, token, payload=None):
@@ -371,6 +383,27 @@ class Conflict(Exception):
     def __init__(self, code, message):
         super().__init__(message)
         self.code = code
+
+
+def thumbnail(yt_token, request):
+    """Upload the event's own image as the thumbnail of its marked broadcast.
+
+    Only a broadcast carrying the event marker is touched. The image bytes are
+    checked here (type, magic bytes, size) so YouTube never silently keeps the
+    channel default because of a malformed upload."""
+    image, content_type = request["image"], request["content_type"]
+    if len(image) > THUMBNAIL_MAX_BYTES or not image.startswith(THUMBNAIL_TYPES[content_type]):
+        raise ValueError("image must be a PNG or JPEG of at most 2 MB.")
+    broadcast = find_broadcast(yt_token, request["event_ref"], request["broadcast_id"], include_finished=True)
+    if broadcast is None or str(broadcast.get("id")) != request["broadcast_id"]:
+        raise NotFound("broadcast")
+    result = _thumbnails_set(yt_token, broadcast["id"], content_type, image)
+    items = result.get("items") or [{}]
+    urls = items[0] if isinstance(items[0], dict) else {}
+    best = next((urls[key].get("url") for key in ("maxres", "standard", "high", "medium", "default")
+                 if isinstance(urls.get(key), dict) and urls[key].get("url")), None)
+    return {"thumbnail_set": True, "broadcast_id": str(broadcast["id"]), "bytes": len(image),
+            "thumbnail_url": best}
 
 
 def start(yt_token, zoom_token, request):

@@ -9,6 +9,8 @@ as ``provider_error`` with the provider HTTP status only. Like the Zoom
 meetings broker, nothing here writes a workflow run record.
 """
 
+import base64
+import binascii
 import json
 import re
 from zoneinfo import ZoneInfo
@@ -18,7 +20,7 @@ from ...connections import records, tokens
 from . import common
 from . import livestream_ops as ops
 
-OPERATIONS = ("status", "prepare", "start", "check", "delete")
+OPERATIONS = ("status", "prepare", "start", "check", "delete", "thumbnail")
 YOUTUBE_SCOPES = ("https://www.googleapis.com/auth/youtube",
                   "https://www.googleapis.com/auth/youtube.force-ssl")
 ZOOM_SCOPES = ("meeting:read:meeting", "meeting:update:livestream",
@@ -125,6 +127,25 @@ def _request(operation, body):
             "broadcast_id": _pattern(body, "broadcast_id", RESOURCE_ID, required=False),
             "stream_id": _pattern(body, "stream_id", RESOURCE_ID, required=False),
         }
+    if operation == "thumbnail":
+        content_type = body.get("content_type")
+        if content_type not in ops.THUMBNAIL_TYPES:
+            raise ValueError("content_type must be image/png or image/jpeg.")
+        encoded = body.get("image_b64")
+        if not isinstance(encoded, str) or len(encoded) > ops.THUMBNAIL_MAX_BYTES * 4 // 3 + 16:
+            raise ValueError("image_b64 must be a base64 string of an image of at most 2 MB.")
+        try:
+            image = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("image_b64 must be valid base64.") from None
+        if not image or len(image) > ops.THUMBNAIL_MAX_BYTES or not image.startswith(ops.THUMBNAIL_TYPES[content_type]):
+            raise ValueError("image must be a PNG or JPEG of at most 2 MB.")
+        return {
+            "event_ref": _pattern(body, "event_ref", EVENT_REF),
+            "broadcast_id": _pattern(body, "broadcast_id", RESOURCE_ID),
+            "content_type": content_type,
+            "image": image,
+        }
     if operation == "start":
         return {
             "zoom_meeting_id": _pattern(body, "zoom_meeting_id", MEETING_ID),
@@ -222,6 +243,8 @@ def route(event, operation):
             result = ops.start(yt_token, zoom_token, request)
         elif operation == "check":
             result = ops.check(yt_token, request)
+        elif operation == "thumbnail":
+            result = ops.thumbnail(yt_token, request)
         else:
             result = ops.delete(yt_token, request, zoom_token)
     except ops.Conflict as exc:

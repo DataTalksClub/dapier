@@ -43,6 +43,7 @@ class FakeProviders:
         self.meetings = {}
         self.fail = None
         self.counter = 0
+        self.thumbnail = None
 
     def _id(self, prefix):
         self.counter += 1
@@ -114,6 +115,15 @@ class FakeProviders:
         }
 
     def __call__(self, method, url, *, headers, body, timeout):
+        if "/upload/youtube/v3/thumbnails/set" in url:
+            assert headers["authorization"] == "Bearer yt-access-private"
+            self.calls.append((method, url, {"content_type": headers["content-type"], "bytes": len(body)}))
+            if self.fail and self.fail[0] in url:
+                return self.fail[1], b"{}"
+            self.thumbnail = body
+            video = parse_qs(urlparse(url).query)["videoId"][0]
+            return 200, json.dumps({"items": [{"default": {"url": f"https://i.ytimg.com/vi/{video}/default.jpg"},
+                                               "maxres": {"url": f"https://i.ytimg.com/vi/{video}/maxres.jpg"}}]}).encode()
         payload = json.loads(body) if body else None
         self.calls.append((method, url, payload))
         if self.fail and self.fail[0] in url:
@@ -597,3 +607,50 @@ def test_provider_failure_names_the_api_action_only():
     assert str(ops.ProviderFailure("YouTube", 500, "liveStreams.list")) == (
         "YouTube liveStreams.list returned HTTP 500"
     )
+
+
+# --- thumbnail -------------------------------------------------------------
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 64
+
+
+def _thumbnail(env, image=PNG, content_type="image/png", **overrides):
+    import base64
+    fields = {"event_ref": REF, "broadcast_id": "b1", "content_type": content_type,
+              "image_b64": base64.b64encode(image).decode(), **overrides}
+    return env.invoke("thumbnail", **fields)
+
+
+def test_thumbnail_uploads_the_event_image_to_the_marked_broadcast(env):
+    _prepare(env)
+    status, body = _thumbnail(env)
+    assert status == 200, body
+    assert body == {"thumbnail_set": True, "broadcast_id": "b1", "bytes": len(PNG),
+                    "thumbnail_url": "https://i.ytimg.com/vi/b1/maxres.jpg"}
+    assert env.fake.thumbnail == PNG
+    call = next(c for c in env.fake.calls if "thumbnails/set" in c[1])
+    assert call[2]["content_type"] == "image/png" and "videoId=b1" in call[1]
+    assert env.audits[-1][0][1] == "livestream.thumbnail" and env.audits[-1][1]["outcome"] == "ok"
+
+
+def test_thumbnail_never_touches_an_unmarked_broadcast(env):
+    env.fake.add_broadcast("b9", "someone else's stream")
+    status, body = _thumbnail(env, broadcast_id="b9")
+    assert status == 404, body
+    assert env.fake.thumbnail is None
+
+
+def test_thumbnail_rejects_bad_images(env):
+    _prepare(env)
+    assert _thumbnail(env, image=b"not an image")[0] == 400
+    assert _thumbnail(env, image=PNG + b"0" * (2 * 1024 * 1024))[0] == 400
+    assert _thumbnail(env, content_type="image/gif")[0] == 400
+    assert _thumbnail(env, image_b64="!!!")[0] == 400
+    assert env.fake.thumbnail is None
+
+
+def test_thumbnail_provider_failure_is_loud_with_status_only(env):
+    _prepare(env)
+    env.fake.fail = ("thumbnails/set", 403)
+    status, body = _thumbnail(env)
+    assert status == 502 and "thumbnails.set" in body["message"] and "403" in body["message"]
