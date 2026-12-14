@@ -472,7 +472,7 @@ def _fire_enabled(item, name, *, cursor_table_ref=None, transport=None):
     """The body of :func:`fire` for a stored, enabled poll."""
     from ..engine import execute
     from ..engine.notify import notify_failure
-    from ..engine.worker import _is_pending, _mark_completed, _release_action
+    from ..engine.worker import _pending_or_completed, _mark_completed, _release_action
     from . import inbox, seen
 
     watermark = item.get("cursor_mode") == "watermark"
@@ -521,7 +521,7 @@ def _fire_enabled(item, name, *, cursor_table_ref=None, transport=None):
         try:
             matched = execute(
                 event,
-                before_action=_is_pending,
+                before_action=_pending_or_completed,
                 after_action=_mark_completed,
                 on_action_error=_release_action,
             )

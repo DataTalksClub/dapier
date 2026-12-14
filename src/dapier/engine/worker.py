@@ -759,6 +759,13 @@ def _quota_pending(workflow_id, action_id, event, action_type=None,
     hooks, so editor tests neither burn tasks nor hit the limit.
     """
     usage.enforce(workflow_id)
+    return _pending_or_completed(workflow_id, action_id, event, action_type,
+                                 retry_attempt=retry_attempt)
+
+
+def _pending_or_completed(workflow_id, action_id, event, action_type=None,
+                          retry_attempt=None):
+    """Claim the step or restore its output and control flow on redelivery."""
     pending = _is_pending(workflow_id, action_id, event, action_type,
                           retry_attempt=retry_attempt)
     if pending:

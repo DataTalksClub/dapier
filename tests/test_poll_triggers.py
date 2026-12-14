@@ -101,6 +101,30 @@ class FireWatermarkTests(unittest.TestCase):
         # fire re-lists nothing.
         self.assertEqual(stored[-1], "2026-09-26T22:00:00.000Z")
 
+    def test_retry_restores_completed_outputs_and_filtered_stop(self):
+        from src.dapier.engine import worker
+
+        saved = {"status": "completed", "output": {"result": {"uuid": "fixture"}}}
+
+        def retry(event, before_action, **kwargs):
+            completed = before_action("flow", "parse", event, "code")
+            self.assertFalse(completed)
+            self.assertEqual(completed.output, saved["output"])
+            saved.update(status="filtered", output={"filter": "stopped"})
+            self.assertEqual(before_action("flow", "gate", event, "filter").status, "filtered")
+
+        with patch.object(poll_triggers, "get_cursor", return_value=None), \
+             patch.object(poll_triggers, "fetch_page_response", return_value=(page("1"), None)), \
+             patch.object(poll_triggers, "put_cursor") as advance, \
+             patch("src.dapier.engine.execute", side_effect=retry), \
+             patch.object(worker, "_is_pending", return_value=False), \
+             patch.dict("os.environ", EXECUTIONS_TABLE="executions"), \
+             patch("boto3.resource") as resource:
+            resource.return_value.Table.return_value.get_item.return_value = {"Item": saved}
+            result = poll_triggers._fire_enabled(poll_item(), "drive-mailchimp-s3")
+        self.assertEqual(result["fired"], 1)
+        advance.assert_called_once()
+
     def test_seeded_cursor_emits_only_strictly_newer_items(self):
         result, fired, stored = self.run_fire(
             "2026-09-26T21:00:00.000Z",
