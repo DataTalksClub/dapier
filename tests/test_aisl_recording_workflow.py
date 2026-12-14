@@ -712,8 +712,23 @@ def test_ready_mail_without_one_exact_recording_fails_closed(world, change, reas
     assert world.intake == [] and world.zoom_lookups == []
 
 
-def test_ready_mail_retries_when_zoom_has_not_listed_the_recording(world):
+def test_ready_mail_without_cloud_recording_filters_before_occurrence(world):
     world.zoom = {}
+    event = ready_mail(subject="Meeting assets for Host's Personal Meeting Room are ready!",
+                       links=["https://zoom.us/launch/hub?type=summary&mid=fixtureOccurrence66%3D%3D"])
+
+    stopped, outputs = fire(world, "aisl-ready-mail", event)
+
+    assert stopped == "filtered"
+    assert outputs["verify-recording"]["output"]["result"] == {
+        "verified": False, "reason": "no_cloud_recording"}
+    assert outputs["require-cloud-recording"]["status"] == "filtered"
+    assert "occurrence" not in outputs
+    assert world.matches == [] and world.intake == []
+
+
+def test_ready_mail_rejects_a_different_occurrence(world):
+    world.zoom[UUID]["uuid"] = "another-occurrence"
 
     with pytest.raises(RuntimeError, match="Zoom did not return the recording occurrence"):
         fire(world, "aisl-ready-mail", ready_mail())

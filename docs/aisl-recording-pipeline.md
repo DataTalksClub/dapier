@@ -19,7 +19,11 @@ the operator intake.
   extracts one recording UUID from Zoom HTTPS links, then verifies that the
   Zoom API returns that exact UUID and a completed MP4. The email Date header
   supplies readiness for this path. Poll timing determines observation
-  latency. The email path skips the generic classifier.
+  latency. The email path skips the generic classifier. Zoom also sends
+  assets-ready notices for AI notes alone. An explicit recording lookup
+  404 ends the run as filtered (`no_cloud_recording`) so the poll can
+  advance. A different UUID or a returned recording without a completed
+  MP4 remains an error. The Zoom webhook remains independent.
 - Both call `aisl-workshop-occurrence`. It matches the website occurrence
   without starting work, then finds the DataOps Card by its event link and
   the Task by its upload-video template reference. Missing or ambiguous

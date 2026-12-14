@@ -10,7 +10,7 @@ enabled: true
 notify:
 - dev@dtcdev.click
 actions:
-- id: occurrence-from-mail
+- id: parse-ready-mail
   type: code
   code: |
     import re
@@ -51,33 +51,43 @@ actions:
     moment = moment - shift if sign == "+" else moment + shift
     output = {"recording_uuid": ids.pop(), "topic": named.group(1).strip(),
               "available_at": moment.strftime("%Y-%m-%dT%H:%M:%SZ")}
-- id: zoom-recording
+- id: find-cloud-recording
   type: zoom_find_recording
   connection_id: zoom-api
-  meeting_id: '{steps.occurrence-from-mail.output.result.recording_uuid}'
+  meeting_id: '{steps.parse-ready-mail.output.result.recording_uuid}'
 - id: verify-recording
   type: code
   code: |
-    lookup = ((steps.get("zoom-recording") or {}).get("output") or {})
+    lookup = ((steps.get("find-cloud-recording") or {}).get("output") or {})
+    # Zoom also sends assets-ready mail for AI notes without cloud video.
+    # Only an explicit not-found verdict is safe to filter.
     recording = lookup.get("recording") or {}
-    mail = ((steps.get("occurrence-from-mail") or {}).get("output") or {}).get("result") or {}
-    if recording.get("uuid") != mail["recording_uuid"]:
+    mail = ((steps.get("parse-ready-mail") or {}).get("output") or {}).get("result") or {}
+    if lookup.get("found") is False and not recording:
+        output = {"verified": False, "reason": "no_cloud_recording"}
+    elif not mail.get("recording_uuid") or recording.get("uuid") != mail["recording_uuid"]:
         raise ValueError("Zoom did not return the recording occurrence named in the mail")
-    if not any(item.get("file_type") == "MP4" and item.get("status") == "completed"
-               for item in recording.get("files") or []):
+    elif not any(item.get("file_type") == "MP4" and item.get("status") == "completed"
+                 for item in recording.get("files") or []):
         raise ValueError("Zoom has not returned a completed MP4 for this occurrence")
-    output = {"verified": True}
+    else:
+        output = {"verified": True}
+- id: require-cloud-recording
+  type: filter
+  when:
+    steps.verify-recording.output.result.verified:
+      equals: true
 - id: occurrence
   type: run_workflow
   workflow_id: aisl-workshop-occurrence
   payload:
     phase: recording.completed
-    meeting_id: '{steps.zoom-recording.output.recording.id}'
-    recording_uuid: '{steps.occurrence-from-mail.output.result.recording_uuid}'
-    start_time: '{steps.zoom-recording.output.recording.start_time}'
-    available_at: '{steps.occurrence-from-mail.output.result.available_at}'
+    meeting_id: '{steps.find-cloud-recording.output.recording.id}'
+    recording_uuid: '{steps.parse-ready-mail.output.result.recording_uuid}'
+    start_time: '{steps.find-cloud-recording.output.recording.start_time}'
+    available_at: '{steps.parse-ready-mail.output.result.available_at}'
     source: zoom_ready_email
-    topic: '{steps.zoom-recording.output.recording.topic}'
+    topic: '{steps.find-cloud-recording.output.recording.topic}'
 triggers:
 - connector: gmail
   event: message.received
