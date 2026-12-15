@@ -3,6 +3,7 @@ scope gates, reconcile-before-create, reschedule, Zoom start gating,
 marker-safe delete, and no stream secret in any response or audit record."""
 
 import json
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
 
@@ -126,7 +127,7 @@ class FakeProviders:
             return 200, json.dumps({"items": [{"default": {"url": f"https://i.ytimg.com/vi/{video}/default.jpg"},
                                                "maxres": {"url": f"https://i.ytimg.com/vi/{video}/maxres.jpg"}}]}).encode()
         payload = json.loads(body) if body else None
-        self.calls.append((method, url, payload))
+        self.calls.append((method, url, deepcopy(payload)))
         if self.fail and self.fail[0] in url:
             return self.fail[1], json.dumps({"error": {"message": f"echo {STREAM_KEY}"}}).encode()
         parsed = urlparse(url)
@@ -139,7 +140,12 @@ class FakeProviders:
         store = self.broadcasts if "liveBroadcasts" in path else self.streams
         if path.endswith("/bind"):
             broadcast = self.broadcasts[query["id"]]
-            broadcast["contentDetails"] = {"boundStreamId": query["streamId"]}
+            broadcast["contentDetails"]["boundStreamId"] = query["streamId"]
+            return 200, json.dumps(broadcast).encode()
+        if path.endswith("/transition"):
+            broadcast = self.broadcasts[query["id"]]
+            assert query["broadcastStatus"] == "complete"
+            broadcast["status"]["lifeCycleStatus"] = "complete"
             return 200, json.dumps(broadcast).encode()
         if method == "GET":
             if "id" in query:
@@ -160,8 +166,9 @@ class FakeProviders:
             return 200, json.dumps(item).encode()
         if method == "PUT":
             broadcast = store[payload["id"]]
-            broadcast["snippet"].update(payload["snippet"])
-            broadcast["status"].update(payload["status"])
+            for part in ("snippet", "status", "contentDetails"):
+                if part in payload:
+                    broadcast[part].update(payload[part])
             return 200, json.dumps(broadcast).encode()
         if method == "DELETE":
             if store.pop(query["id"], None) is None:
@@ -371,6 +378,7 @@ def test_check_reports_lifecycle_and_stream_health(env):
     assert env.invoke("check", broadcast_id=body["broadcast_id"]) == (200, {
         "life_cycle_status": "live", "stream_status": "active", "health_status": "good",
         "actual_start_time": "2026-12-20T17:01:00Z",
+        "bound_stream_id": "s2", "enable_auto_start": True, "enable_auto_stop": True,
         "watch_url": "https://www.youtube.com/watch?v=b1", "privacy": "public"})
     status, missing = env.invoke("check", broadcast_id="nope")
     assert status == 404 and missing["error"] == "not_found"
@@ -751,3 +759,84 @@ def test_retry_does_not_send_start_if_deadline_passes_during_zoom_configuration(
     assert [(method, url) for method, url, _ in env.fake.calls if method != "GET"] == [
         ("PATCH", "https://api.zoom.us/v2/meetings/123456789/livestream")
     ]
+
+
+def _managed_unlisted(env):
+    status, body = _prepare(env, managed_recovery=True, privacy="unlisted")
+    assert status == 200 and body["managed_recovery"] is True, body
+    broadcast, stream = body["broadcast_id"], body["stream_id"]
+    fields = {"event_ref": REF, "broadcast_id": broadcast, "stream_id": stream,
+              "zoom_meeting_id": "999", "privacy": "unlisted"}
+    return fields, env.fake.broadcasts[broadcast], env.fake.streams[stream]
+
+
+def test_managed_unlisted_lifecycle_uses_same_binding_and_preserves_recording(env):
+    fields, broadcast, stream = _managed_unlisted(env)
+    read = env.invoke("check", **fields)[1]
+    assert read["privacy"] == "unlisted"
+    assert read["enable_auto_start"] is True and read["enable_auto_stop"] is False
+    assert read["bound_stream_id"] == fields["stream_id"]
+    broadcast["status"]["lifeCycleStatus"] = "live"
+    env.fake.meeting_status = "started"
+    stream["status"] = {"streamStatus": "inactive", "healthStatus": {"status": "noData"}}
+    start_index = len(env.fake.calls)
+    assert env.invoke("recovery-check", **fields)[1]["stream_status"] == "inactive"
+    assert env.invoke("recover", **fields)[1]["restart_requested"] is True
+    assert [data for method, url, data in env.fake.calls[start_index:]
+            if method == "PATCH" and "/meetings/999/livestream/status" in url] == [
+        {"action": "start", "settings": {"active_speaker_name": False}},
+    ]
+    assert env.fake.zoom_livestream["page_url"] == read["watch_url"]
+    assert env.invoke("recovery-check", **fields)[1]["stream_status"] == "inactive"
+    stream["status"] = {"streamStatus": "active", "healthStatus": {"status": "good"}}
+    assert env.invoke("recovery-check", **fields)[1]["stream_status"] == "active"
+    assert "restart_requested" not in env.invoke("recover", **fields)[1]
+
+    assert env.invoke("finish", **fields) == (200, {"life_cycle_status": "complete", "finished": True})
+    assert env.invoke("finish", **fields)[1]["finished"] is True
+    assert "restart_requested" not in env.invoke("recover", **fields)[1]
+    assert not any(method == "DELETE" for method, _, _ in env.fake.calls)
+    assert len(env.fake.broadcasts) == len(env.fake.streams) == 1
+    assert env.invoke("check", **fields)[1]["watch_url"] == read["watch_url"]
+    assert sum("/transition?" in url for _, url, _ in env.fake.calls) == 1
+
+
+@pytest.mark.parametrize(("meeting", "stream_id", "error"), [
+    ("waiting", "s2", "recovery_ineligible"),
+    ("started", "other", "recovery_ineligible"),
+    ("started", "s2", "restart_rejected"),
+])
+def test_managed_restart_refuses_inactive_wrong_binding_or_provider_rejection(
+        env, meeting, stream_id, error):
+    fields, broadcast, stream = _managed_unlisted(env)
+    broadcast["status"]["lifeCycleStatus"] = "live"
+    stream["status"] = {"streamStatus": "inactive"}
+    env.fake.meeting_status = meeting
+    fields["stream_id"] = stream_id
+    if error == "restart_rejected":
+        env.fake.fail = ("/livestream/status", 400)
+    status, body = env.invoke("recover", **fields)
+    assert status == 409 and body["error"] == error
+    assert len(env.fake.broadcasts) == len(env.fake.streams) == 1
+
+
+def test_adopt_upcoming_without_touching_binding_snippet_or_thumbnail(env):
+    body = _prepare(env, privacy="unlisted")[1]
+    fields = {"event_ref": REF, "privacy": "unlisted", "zoom_meeting_id": "999",
+              "broadcast_id": body["broadcast_id"], "stream_id": body["stream_id"]}
+    broadcast = env.fake.broadcasts[body["broadcast_id"]]
+    broadcast["contentDetails"].update(enableEmbed=True, latencyPreference="low")
+    env.fake.streams[body["stream_id"]]["status"]["streamStatus"] = "inactive"
+    before = len(env.fake.calls)
+    status, result = env.invoke("enable-recovery", **fields)
+    assert status == 200 and result["managed_recovery"] is True
+    writes = [(method, payload) for method, _, payload in env.fake.calls[before:]
+              if method != "GET"]
+    assert writes == [("PUT", {"id": body["broadcast_id"], "contentDetails": {
+        "enableAutoStart": True, "enableAutoStop": False, "enableDvr": True,
+        "enableEmbed": True, "latencyPreference": "low"}})]
+    assert broadcast["contentDetails"]["boundStreamId"] == body["stream_id"]
+    assert env.invoke("enable-recovery", **fields)[1]["managed_recovery"] is True
+    assert sum(method == "PUT" for method, _, _ in env.fake.calls[before:]) == 1
+    broadcast["status"]["lifeCycleStatus"] = "live"
+    assert env.invoke("enable-recovery", **fields)[0] == 409

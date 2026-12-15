@@ -331,17 +331,29 @@ def ensure_meeting(zoom_token, event_ref, meeting_id, create):
 
 def prepare(yt_token, zoom_token, request):
     ref = request["event_ref"]
+    if REHEARSAL_REF.fullmatch(ref) and request.get("managed_recovery"):
+        if request.get("privacy") != "unlisted":
+            raise Conflict("privacy_mismatch", "A managed rehearsal must be Unlisted.")
+        supplied = request.get("zoom_meeting_id")
+        if supplied and not has_meeting_marker(get_meeting(zoom_token, supplied), ref):
+            raise Conflict("recovery_ineligible", "The Zoom meeting is not marked for this rehearsal.")
     meeting_id, meeting_ours = ensure_meeting(zoom_token, ref, request.get("zoom_meeting_id"),
                                               request.get("zoom_create"))
     description = described(request["description"], ref)
     snippet = {"title": request["title"], "description": description,
                "scheduledStartTime": request["scheduled_start"]}
-    broadcast = find_broadcast(yt_token, ref, request.get("broadcast_id"))
+    managed = request.get("managed_recovery", False)
+    given_id = request.get("broadcast_id")
+    broadcast = find_broadcast(yt_token, ref, given_id, include_finished=managed)
+    if managed and given_id and (not broadcast or broadcast.get("id") != given_id):
+        raise Conflict("recovery_ineligible", "The original managed broadcast was not found.")
+    if managed and broadcast and (life_cycle(broadcast) not in PREPARABLE or not _managed(broadcast)):
+        raise Conflict("recovery_ineligible", "The existing broadcast cannot be prepared for recovery.")
     if broadcast is None:
         broadcast = _yt("POST", "liveBroadcasts", yt_token, {"part": BROADCAST_PARTS}, {
             "snippet": snippet,
             "status": {"privacyStatus": request["privacy"], "selfDeclaredMadeForKids": False},
-            "contentDetails": {"enableAutoStart": True, "enableAutoStop": True, "enableDvr": True},
+            "contentDetails": {"enableAutoStart": True, "enableAutoStop": not managed, "enableDvr": True},
         })
     elif life_cycle(broadcast) in PREPARABLE:
         current = broadcast.get("snippet") or {}
@@ -369,6 +381,11 @@ def prepare(yt_token, zoom_token, request):
     if bound != stream_id and life_cycle(broadcast) in PREPARABLE:
         broadcast = _yt("POST", "liveBroadcasts/bind", yt_token, {
             "id": broadcast_id, "streamId": stream_id, "part": BROADCAST_PARTS}) or broadcast
+    if managed:
+        broadcast = get_broadcast(yt_token, broadcast_id)
+        if not broadcast or not _managed(broadcast) or (
+                (broadcast.get("contentDetails") or {}).get("boundStreamId") != stream_id):
+            raise Conflict("recovery_ineligible", "YouTube did not confirm the managed stream settings.")
     configure_zoom(zoom_token, meeting_id, stream, broadcast_id)
     status = broadcast.get("status") or {}
     return {
@@ -376,12 +393,15 @@ def prepare(yt_token, zoom_token, request):
         "stream_id": stream_id,
         "watch_url": watch_url(broadcast_id),
         "studio_url": studio_url(broadcast_id),
+        **({"managed_recovery": True} if managed else {}),
         "life_cycle_status": life_cycle(broadcast) or None,
         "privacy": status.get("privacyStatus") or request["privacy"],
         "scheduled_start": utc((broadcast.get("snippet") or {}).get("scheduledStartTime"))
         or request["scheduled_start"],
         "zoom_meeting_id": meeting_id,
         "zoom_meeting_created": meeting_ours,
+        **({"zoom_meeting_isolated": True} if managed and REHEARSAL_REF.fullmatch(ref)
+           else {}),
         "zoom_livestream_configured": True,
     }
 
@@ -519,7 +539,8 @@ def check(yt_token, request):
     broadcast = get_broadcast(yt_token, request["broadcast_id"])
     if broadcast is None:
         raise NotFound("broadcast")
-    stream_id = request.get("stream_id") or (broadcast.get("contentDetails") or {}).get("boundStreamId")
+    details = broadcast.get("contentDetails") or {}
+    stream_id = details.get("boundStreamId")
     stream = get_stream(yt_token, stream_id, "id,status") if stream_id else None
     stream_status = (stream or {}).get("status") or {}
     return {
@@ -527,9 +548,121 @@ def check(yt_token, request):
         "stream_status": stream_status.get("streamStatus"),
         "health_status": (stream_status.get("healthStatus") or {}).get("status"),
         "actual_start_time": (broadcast.get("snippet") or {}).get("actualStartTime"),
+        "bound_stream_id": stream_id,
+        "enable_auto_start": details.get("enableAutoStart"),
+        "enable_auto_stop": details.get("enableAutoStop"),
         "watch_url": watch_url(broadcast["id"]),
         "privacy": (broadcast.get("status") or {}).get("privacyStatus"),
     }
+
+
+def _managed(broadcast):
+    details = broadcast.get("contentDetails") or {}
+    return details.get("enableAutoStart") is True and details.get("enableAutoStop") is False
+
+
+def _exact_broadcast(yt_token, request):
+    broadcast = get_broadcast(yt_token, request["broadcast_id"])
+    if not broadcast:
+        raise NotFound("broadcast")
+    details = broadcast.get("contentDetails") or {}
+    if (not has_broadcast_marker(broadcast, request["event_ref"])
+            or details.get("boundStreamId") != request["stream_id"]):
+        raise Conflict("recovery_ineligible", "The original broadcast and stream binding do not match.")
+    if (broadcast.get("status") or {}).get("privacyStatus") != request["privacy"]:
+        raise Conflict("privacy_mismatch", "The managed broadcast privacy has changed.")
+    return broadcast
+
+
+def _observation(broadcast, stream):
+    status = (stream or {}).get("status") or {}
+    return {
+        "life_cycle_status": life_cycle(broadcast),
+        "stream_status": status.get("streamStatus"),
+        "health_status": (status.get("healthStatus") or {}).get("status"),
+        "managed_recovery": _managed(broadcast),
+    }
+
+
+def _enable_recovery(yt_token, zoom_token, request, broadcast):
+    """Update only a marked, untouched upcoming broadcast's contentDetails."""
+    if life_cycle(broadcast) not in PREPARABLE:
+        raise Conflict("recovery_ineligible", "The broadcast is no longer upcoming.")
+    stream = get_stream(yt_token, request["stream_id"], "id,snippet,status")
+    if (not has_stream_marker(stream, request["event_ref"])
+            or _observation(broadcast, stream)["stream_status"] not in {"ready", "inactive"}
+            or meeting_status(zoom_token, request["zoom_meeting_id"]) != "waiting"):
+        raise Conflict("recovery_ineligible", "The original stream and meeting must both be idle.")
+    if not _managed(broadcast):
+        # A part update resets omitted writable fields. Copy all documented
+        # writable contentDetails from the read, leaving read-only fields out.
+        writable = {
+            "monitorStream", "enableDvr", "enableEmbed", "recordFromStart",
+            "startWithSlate", "closedCaptionsType", "projection", "latencyPreference",
+            "enableLowLatency", "enableClosedCaptions",
+        }
+        details = {key: value for key, value in broadcast["contentDetails"].items()
+                   if key in writable}
+        monitor = details.get("monitorStream")
+        if isinstance(monitor, dict):
+            details["monitorStream"] = {key: value for key, value in monitor.items()
+                                        if key in {"enableMonitorStream", "broadcastStreamDelayMs"}}
+        # Prefer current fields if the API supplies deprecated aliases too.
+        if "latencyPreference" in details:
+            details.pop("enableLowLatency", None)
+        if "closedCaptionsType" in details:
+            details.pop("enableClosedCaptions", None)
+        details.update(enableAutoStart=True, enableAutoStop=False)
+        _yt("PUT", "liveBroadcasts", yt_token, {"part": "id,contentDetails"},
+            {"id": request["broadcast_id"], "contentDetails": details})
+        broadcast = _exact_broadcast(yt_token, request)
+        if not _managed(broadcast):
+            raise Conflict("recovery_ineligible", "YouTube did not confirm the managed stream settings.")
+    return _observation(broadcast, stream)
+
+
+def managed_broadcast(operation, yt_token, zoom_token, request):
+    broadcast = _exact_broadcast(yt_token, request)
+    state = life_cycle(broadcast)
+    if operation == "enable-recovery":
+        return _enable_recovery(yt_token, zoom_token, request, broadcast)
+    if not _managed(broadcast):
+        raise Conflict("recovery_ineligible", "The original broadcast is not managed for recovery.")
+    if operation == "finish":
+        if state == "live":
+            broadcast = _yt("POST", "liveBroadcasts/transition", yt_token, {
+                "id": request["broadcast_id"], "broadcastStatus": "complete", "part": "id,status",
+            })
+            state = life_cycle(broadcast)
+        return {"life_cycle_status": state, "finished": state == "complete"}
+    if state in FINISHED:
+        return _observation(broadcast, None)
+    stream = get_stream(yt_token, request["stream_id"],
+                        STREAM_PARTS if operation == "recover" else "id,snippet,status")
+    if not has_stream_marker(stream, request["event_ref"]):
+        raise Conflict("recovery_ineligible", "The original ingest stream does not match.")
+    observation = _observation(broadcast, stream)
+    try:
+        observation["meeting_status"] = meeting_status(zoom_token, request["zoom_meeting_id"])
+    except ProviderFailure as exc:
+        if exc.status != 404:
+            raise
+        observation["meeting_status"] = "missing"
+    if operation == "recovery-check":
+        return observation
+    if state != "live" or observation["meeting_status"] != "started":
+        raise Conflict("recovery_ineligible", "The original broadcast or meeting cannot restart.")
+    if observation["stream_status"] == "active" and observation["health_status"] != "noData":
+        return observation
+    if observation["stream_status"] not in {"ready", "inactive", "active"}:
+        raise Conflict("recovery_ineligible", "YouTube did not confirm a recoverable ingest state.")
+    try:
+        _start_zoom_livestream(zoom_token, request["zoom_meeting_id"], stream, request["broadcast_id"])
+    except ProviderFailure as exc:
+        if exc.provider == "Zoom" and exc.status in {400, 401, 403, 404, 409, 422}:
+            raise Conflict("restart_rejected", f"Zoom rejected the restart (HTTP {exc.status}).") from None
+        raise
+    return dict(observation, restart_requested=True)
 
 
 def delete(yt_token, request, zoom_token=None):

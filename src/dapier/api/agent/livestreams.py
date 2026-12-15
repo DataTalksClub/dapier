@@ -20,7 +20,8 @@ from ...connections import records, tokens
 from . import common
 from . import livestream_ops as ops
 
-OPERATIONS = ("status", "prepare", "start", "check", "delete", "thumbnail", "retry-check", "retry-start")
+OPERATIONS = ("status", "prepare", "start", "check", "delete", "thumbnail", "retry-check", "retry-start",
+              "recovery-check", "recover", "finish", "enable-recovery")
 YOUTUBE_SCOPES = ("https://www.googleapis.com/auth/youtube",
                   "https://www.googleapis.com/auth/youtube.force-ssl")
 ZOOM_SCOPES = ("meeting:read:meeting", "meeting:update:livestream",
@@ -112,6 +113,9 @@ def _request(operation, body):
             raise ValueError("scheduled_start must be ISO-8601 with a UTC offset.")
         if body.get("privacy") not in PRIVACY:
             raise ValueError(f"privacy must be one of {', '.join(PRIVACY)}.")
+        managed = body.get("managed_recovery", False)
+        if not isinstance(managed, bool):
+            raise ValueError("managed_recovery must be a boolean.")
         meeting_id = _pattern(body, "zoom_meeting_id", MEETING_ID, required=False)
         create = _zoom_create(body)
         if meeting_id is None and create is None:
@@ -122,6 +126,7 @@ def _request(operation, body):
             "description": _text(body, "description", 4500, required=False),
             "scheduled_start": scheduled,
             "privacy": body["privacy"],
+            "managed_recovery": managed,
             "zoom_meeting_id": meeting_id,
             "zoom_create": create,
             "broadcast_id": _pattern(body, "broadcast_id", RESOURCE_ID, required=False),
@@ -159,6 +164,16 @@ def _request(operation, body):
                 raise ValueError("start_before must be ISO-8601 with a UTC offset.")
             request["start_before"] = deadline
         return request
+    if operation in ("recovery-check", "recover", "finish", "enable-recovery"):
+        if body.get("privacy") not in PRIVACY:
+            raise ValueError("privacy is required for the managed broadcast.")
+        return {
+            "event_ref": _pattern(body, "event_ref", EVENT_REF),
+            "zoom_meeting_id": _pattern(body, "zoom_meeting_id", MEETING_ID),
+            "broadcast_id": _pattern(body, "broadcast_id", RESOURCE_ID),
+            "stream_id": _pattern(body, "stream_id", RESOURCE_ID),
+            "privacy": body["privacy"],
+        }
     if operation == "start":
         return {
             "zoom_meeting_id": _pattern(body, "zoom_meeting_id", MEETING_ID),
@@ -258,6 +273,8 @@ def route(event, operation):
             result = ops.check(yt_token, request)
         elif operation in ("retry-check", "retry-start"):
             result = ops.retry_rehearsal(yt_token, zoom_token, request)
+        elif operation in ("recovery-check", "recover", "finish", "enable-recovery"):
+            result = ops.managed_broadcast(operation, yt_token, zoom_token, request)
         elif operation == "thumbnail":
             result = ops.thumbnail(yt_token, request)
         else:
