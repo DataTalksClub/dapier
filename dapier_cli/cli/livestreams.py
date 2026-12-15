@@ -1,11 +1,16 @@
 """The `dapier livestreams` noun: the typed event-livestream broker."""
 
+import base64
+from pathlib import Path
 from urllib.parse import urlencode
 
 from .. import commands
 
 GROUPS = ("livestreams",)
-OPERATIONS = ("status", "prepare", "start", "check", "delete")
+OPERATIONS = ("status", "prepare", "start", "check", "delete", "thumbnail")
+# The broker accepts a PNG or JPEG cover of at most 2 MB.
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+IMAGE_MAX_BYTES = 2 * 1024 * 1024
 
 
 def register(sub):
@@ -17,7 +22,7 @@ def register(sub):
         op.add_argument("--agent", required=True, help="Agent holding the livestream grant")
         op.add_argument("--youtube-connection", required=True, help="YouTube connection ID")
         op.add_argument("--zoom-connection", required=True, help="Zoom API connection ID")
-        if name in ("prepare", "delete"):
+        if name in ("prepare", "delete", "thumbnail"):
             op.add_argument("--event-ref", required=True, help="Event marker, e.g. dtc-event-<uuid>")
         if name == "start":
             op.add_argument("--zoom-meeting-id", required=True)
@@ -38,7 +43,13 @@ def register(sub):
             op.add_argument("--description", default="")
             op.add_argument("--scheduled-start", required=True, help="ISO-8601 with a UTC offset")
             op.add_argument("--privacy", choices=("public", "unlisted", "private"), default="public")
-        if name in ("start", "check"):
+            op.add_argument("--image", default=None,
+                            help="Event poster (PNG/JPEG, at most 2 MB): the broadcast is created "
+                                 "with it as its cover")
+        elif name == "thumbnail":
+            op.add_argument("--image", required=True,
+                            help="PNG/JPEG cover (at most 2 MB) for the event's broadcast")
+        if name in ("start", "check", "thumbnail"):
             op.add_argument("--broadcast-id", required=True)
         else:
             op.add_argument("--broadcast-id", default=None)
@@ -83,4 +94,22 @@ def run(args, api_url, debug, child=None):
               "timezone": getattr(args, "zoom_timezone", None)}
     if any(value is not None for value in create.values()):
         body["zoom_create"] = create
+    image = getattr(args, "image", None)
+    if image:
+        content_type, encoded = _poster(image)
+        body["content_type"], body["image_b64"] = content_type, encoded
     return commands.livestreams_call(api_url, args.command, body, debug=debug)
+
+
+def _poster(path):
+    """``(content_type, image_b64)`` of a PNG or JPEG file; exits with a message otherwise."""
+    content_type = IMAGE_TYPES.get(Path(path).suffix.lower())
+    if not content_type:
+        raise SystemExit(f"--image must be a .png or .jpg file: {path}")
+    try:
+        data = Path(path).read_bytes()
+    except OSError as exc:
+        raise SystemExit(f"Cannot read {path}: {exc}") from None
+    if len(data) > IMAGE_MAX_BYTES:
+        raise SystemExit(f"--image must be at most 2 MB: {path}")
+    return content_type, base64.b64encode(data).decode("ascii")

@@ -658,6 +658,93 @@ def test_thumbnail_never_touches_an_unmarked_broadcast(env):
     assert env.fake.thumbnail is None
 
 
+def _poster_fields(image=PNG, content_type="image/png"):
+    import base64
+    return {"content_type": content_type, "image_b64": base64.b64encode(image).decode()}
+
+
+def test_prepare_creates_the_broadcast_with_its_cover(env):
+    status, body = _prepare(env, **_poster_fields())
+    assert status == 200, body
+    assert body["thumbnail"] == {"set": True, "bytes": len(PNG),
+                                 "thumbnail_url": "https://i.ytimg.com/vi/b1/maxres.jpg"}
+    assert (body["broadcast_id"], body["stream_id"], body["zoom_livestream_configured"]) == (
+        "b1", "s2", True)
+    assert env.fake.thumbnail == PNG
+    # Right after the new broadcast is bound, before the stream is handed to Zoom.
+    order = [call[1] for call in env.fake.calls]
+    cover = next(i for i, url in enumerate(order) if "thumbnails/set" in url)
+    assert "videoId=b1" in order[cover]
+    assert any("/liveBroadcasts/bind?" in url for url in order[:cover])
+    assert not any("/livestream" in url for url in order[:cover])
+    assert env.audits[-1][0][1] == "livestream.prepare" and env.audits[-1][1]["outcome"] == "ok"
+
+
+def test_prepare_reports_a_refused_cover_without_failing_the_stream(env):
+    env.fake.fail = ("thumbnails/set", 403, youtube_error("forbidden"))
+    status, body = _prepare(env, **_poster_fields())
+    assert status == 200, body
+    assert body["thumbnail"] == {"set": False, "status": 403, "reason": "forbidden"}
+    assert (body["broadcast_id"], body["stream_id"], body["zoom_livestream_configured"]) == (
+        "b1", "s2", True)
+    assert env.fake.zoom_livestream["stream_key"] == STREAM_KEY
+    recorded = [(entry[0][1], entry[1]["outcome"], entry[1].get("error")) for entry in env.audits]
+    # prepare is recorded on both connections; the refused cover on the YouTube one.
+    assert recorded == [("livestream.prepare", "ok", None)] * 2 + [
+        ("livestream.thumbnail", "error", "YouTube thumbnails.set HTTP 403 (forbidden)")]
+
+
+def test_prepare_rejects_a_bad_poster_before_any_provider_call(env):
+    for fields in (_poster_fields(image=b"not an image"),
+                   _poster_fields(content_type="image/gif"),
+                   _poster_fields(image=PNG + b"0" * (2 * 1024 * 1024)),
+                   {"content_type": "image/png"}, {"image_b64": "AAAA"}):
+        status, body = _prepare(env, **fields)
+        assert status == 400 and body["error"] == "invalid_request", fields
+    assert env.fake.calls == [] and env.fake.thumbnail is None
+
+
+def test_cli_livestreams_sends_the_cover(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(commands.livestreams.api, "call",
+                        lambda api_url, method, path, body=None, **kw: calls.append(
+                            (method, path, body)) or {"thumbnail_set": True})
+    poster = tmp_path / "poster.png"
+    poster.write_bytes(PNG)
+    common = ["--agent", AGENT, "--youtube-connection", "youtube-dtc-livestream",
+              "--zoom-connection", "zoom-api", "--event-ref", REF]
+    prepare = ["--title", "T", "--scheduled-start", "2026-12-20T17:00:00Z", "--zoom-meeting-id", "999"]
+    assert main.main(["--api-url", "https://dapier.example.test", "livestreams", "prepare",
+                      *common, *prepare, "--image", str(poster)]) == 0
+    method, path, body = calls[-1]
+    assert (method, path) == ("POST", "/api/agent/livestreams/prepare")
+    assert body["content_type"] == "image/png"
+    import base64
+    assert base64.b64decode(body["image_b64"]) == PNG
+
+    assert main.main(["livestreams", "thumbnail", *common, "--broadcast-id", "b1",
+                      "--image", str(poster)]) == 0
+    method, path, body = calls[-1]
+    assert (method, path) == ("POST", "/api/agent/livestreams/thumbnail")
+    assert base64.b64decode(body["image_b64"]) == PNG and body["broadcast_id"] == "b1"
+    assert "zoom_create" not in body and "title" not in body
+
+    # An unusable poster stops the command before anything is sent.
+    before = len(calls)
+    for name, text in (("cover.gif", b"GIF89a"), ("big.png", b"\x89PNG" + b"0" * (2 * 1024 * 1024))):
+        (tmp_path / name).write_bytes(text)
+    with pytest.raises(SystemExit, match="must be a .png or .jpg"):
+        main.main(["livestreams", "thumbnail", *common, "--broadcast-id", "b1",
+                   "--image", str(tmp_path / "cover.gif")])
+    with pytest.raises(SystemExit, match="at most 2 MB"):
+        main.main(["livestreams", "thumbnail", *common, "--broadcast-id", "b1",
+                   "--image", str(tmp_path / "big.png")])
+    with pytest.raises(SystemExit, match="Cannot read"):
+        main.main(["livestreams", "thumbnail", *common, "--broadcast-id", "b1",
+                   "--image", str(tmp_path / "missing.png")])
+    assert len(calls) == before
+
+
 def test_thumbnail_rejects_bad_images(env):
     _prepare(env)
     assert _thumbnail(env, image=b"not an image")[0] == 400

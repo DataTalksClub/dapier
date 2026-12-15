@@ -417,6 +417,7 @@ def prepare(yt_token, zoom_token, request):
     if bound != stream_id and life_cycle(broadcast) in PREPARABLE:
         broadcast = _yt("POST", "liveBroadcasts/bind", yt_token, {
             "id": broadcast_id, "streamId": stream_id, "part": BROADCAST_PARTS}) or broadcast
+    cover = _cover(yt_token, broadcast_id, request) if request.get("image") is not None else None
     if managed:
         broadcast = get_broadcast(yt_token, broadcast_id)
         if not broadcast or not _managed(broadcast) or (
@@ -439,6 +440,7 @@ def prepare(yt_token, zoom_token, request):
         **({"zoom_meeting_isolated": True} if managed and REHEARSAL_REF.fullmatch(ref)
            else {}),
         "zoom_livestream_configured": True,
+        **({"thumbnail": cover} if cover is not None else {}),
     }
 
 
@@ -450,6 +452,29 @@ class Conflict(Exception):
     def __init__(self, code, message):
         super().__init__(message)
         self.code = code
+
+
+def _best_thumbnail(data):
+    items = data.get("items") or [{}]
+    urls = items[0] if isinstance(items[0], dict) else {}
+    return next((urls[key].get("url") for key in ("maxres", "standard", "high", "medium", "default")
+                 if isinstance(urls.get(key), dict) and urls[key].get("url")), None)
+
+
+def _cover(yt_token, broadcast_id, request):
+    """The outcome of putting the event's image on the broadcast just prepared.
+
+    YouTube offers no way to hand a cover to ``liveBroadcasts.insert``; the
+    image goes on right after the broadcast is bound, so the video exists
+    with its cover from the caller's point of view. A refusal never fails
+    the preparation — the stream is ready either way — it is reported for
+    the caller to act on and audited by the handler."""
+    image, content_type = request["image"], request["content_type"]
+    try:
+        data = _thumbnails_set(yt_token, broadcast_id, content_type, image)
+    except ProviderFailure as exc:
+        return {"set": False, "status": exc.status, "reason": exc.reason}
+    return {"set": True, "bytes": len(image), "thumbnail_url": _best_thumbnail(data)}
 
 
 def thumbnail(yt_token, request):
@@ -465,12 +490,8 @@ def thumbnail(yt_token, request):
     if broadcast is None or str(broadcast.get("id")) != request["broadcast_id"]:
         raise NotFound("broadcast")
     result = _thumbnails_set(yt_token, broadcast["id"], content_type, image)
-    items = result.get("items") or [{}]
-    urls = items[0] if isinstance(items[0], dict) else {}
-    best = next((urls[key].get("url") for key in ("maxres", "standard", "high", "medium", "default")
-                 if isinstance(urls.get(key), dict) and urls[key].get("url")), None)
     return {"thumbnail_set": True, "broadcast_id": str(broadcast["id"]), "bytes": len(image),
-            "thumbnail_url": best}
+            "thumbnail_url": _best_thumbnail(result)}
 
 
 def start(yt_token, zoom_token, request):

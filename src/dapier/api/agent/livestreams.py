@@ -6,7 +6,9 @@ from each stored connection's ``granted_scopes`` before any provider call.
 Responses, audit records and errors never carry the stream key, the
 ingestion address, or Zoom host/join links, passcodes or H.323 details; provider failures surface
 as ``provider_error`` with the provider HTTP status and its bare reason token
-(``forbidden``, ``quotaExceeded``, ...) plus a ``retryable`` flag. Like the Zoom
+(``forbidden``, ``quotaExceeded``, ...) plus a ``retryable`` flag. A ``prepare``
+that carries the event poster (``image_b64``, ``content_type``) creates the
+broadcast with it as its cover and reports ``thumbnail`` in its result; like the Zoom
 meetings broker, nothing here writes a workflow run record.
 """
 
@@ -106,6 +108,23 @@ def _extra_zoom_scopes(operation, request):
     return ()
 
 
+def _image(body):
+    """The validated poster of a request that carries one (``content_type``, ``image``)."""
+    content_type = body.get("content_type")
+    if content_type not in ops.THUMBNAIL_TYPES:
+        raise ValueError("content_type must be image/png or image/jpeg.")
+    encoded = body.get("image_b64")
+    if not isinstance(encoded, str) or len(encoded) > ops.THUMBNAIL_MAX_BYTES * 4 // 3 + 16:
+        raise ValueError("image_b64 must be a base64 string of an image of at most 2 MB.")
+    try:
+        image = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("image_b64 must be valid base64.") from None
+    if not image or len(image) > ops.THUMBNAIL_MAX_BYTES or not image.startswith(ops.THUMBNAIL_TYPES[content_type]):
+        raise ValueError("image must be a PNG or JPEG of at most 2 MB.")
+    return {"content_type": content_type, "image": image}
+
+
 def _request(operation, body):
     """The validated op fields; raises ValueError with a safe message."""
     if operation == "prepare":
@@ -121,7 +140,7 @@ def _request(operation, body):
         create = _zoom_create(body)
         if meeting_id is None and create is None:
             raise ValueError("zoom_create is required when zoom_meeting_id is null.")
-        return {
+        request = {
             "event_ref": _pattern(body, "event_ref", EVENT_REF),
             "title": _text(body, "title", 100),
             "description": _text(body, "description", 4500, required=False),
@@ -133,24 +152,15 @@ def _request(operation, body):
             "broadcast_id": _pattern(body, "broadcast_id", RESOURCE_ID, required=False),
             "stream_id": _pattern(body, "stream_id", RESOURCE_ID, required=False),
         }
+        # The event poster: the broadcast is created with it as its cover.
+        if body.get("image_b64") is not None or body.get("content_type") is not None:
+            request.update(_image(body))
+        return request
     if operation == "thumbnail":
-        content_type = body.get("content_type")
-        if content_type not in ops.THUMBNAIL_TYPES:
-            raise ValueError("content_type must be image/png or image/jpeg.")
-        encoded = body.get("image_b64")
-        if not isinstance(encoded, str) or len(encoded) > ops.THUMBNAIL_MAX_BYTES * 4 // 3 + 16:
-            raise ValueError("image_b64 must be a base64 string of an image of at most 2 MB.")
-        try:
-            image = base64.b64decode(encoded, validate=True)
-        except (binascii.Error, ValueError):
-            raise ValueError("image_b64 must be valid base64.") from None
-        if not image or len(image) > ops.THUMBNAIL_MAX_BYTES or not image.startswith(ops.THUMBNAIL_TYPES[content_type]):
-            raise ValueError("image must be a PNG or JPEG of at most 2 MB.")
         return {
             "event_ref": _pattern(body, "event_ref", EVENT_REF),
             "broadcast_id": _pattern(body, "broadcast_id", RESOURCE_ID),
-            "content_type": content_type,
-            "image": image,
+            **_image(body),
         }
     if operation in ("retry-check", "retry-start"):
         request = {
@@ -210,6 +220,18 @@ def _audit(connection_ids, operation, subject, agent, outcome, error=None):
     for connection_id in connection_ids:
         common.audit.emit(connection_id, f"livestream.{operation}", subject,
                           agent=agent, outcome=outcome, error=error)
+
+
+def _provider_text(who, status, reason):
+    """``(audit detail, message)`` for a failed provider call: the API action
+    (for example ``YouTube liveStreams.insert``), the HTTP status and the
+    provider's bare reason token — never any other body content."""
+    detail = f"{who} HTTP {status}" if status else f"{who} unavailable"
+    message = f"{who} returned HTTP {status}." if status else f"{who} is unavailable."
+    if reason:
+        detail = f"{detail} ({reason})"
+        message = f"{message[:-1]} ({reason})."
+    return detail, message
 
 
 def route(event, operation):
@@ -287,16 +309,10 @@ def route(event, operation):
         _audit(used, operation, subject, agent, "error", "not_found")
         return _error(404, "not_found", f"The YouTube {exc} was not found.")
     except ops.ProviderFailure as exc:
-        # The API action name (e.g. "YouTube liveStreams.insert"), the status and
-        # the provider's bare reason token; never any other body content.
         # ``retryable`` says whether sending the same request again can succeed:
         # only an unreachable provider, a 5xx or a 429 leave that open.
         who = f"{exc.provider} {exc.action}" if getattr(exc, "action", None) else exc.provider
-        detail = f"{who} HTTP {exc.status}" if exc.status else f"{who} unavailable"
-        message = f"{who} returned HTTP {exc.status}." if exc.status else f"{who} is unavailable."
-        if exc.reason:
-            detail = f"{detail} ({exc.reason})"
-            message = f"{message[:-1]} ({exc.reason})."
+        detail, message = _provider_text(who, exc.status, exc.reason)
         _audit(used, operation, subject, agent, "error", detail)
         return _error(502, "provider_error", message, reason=exc.reason,
                       retryable=not exc.status or exc.status >= 500 or exc.status == 429)
@@ -307,4 +323,10 @@ def route(event, operation):
         _audit(used, operation, subject, agent, "error", type(exc).__name__)
         return _error(502, "provider_error", "The livestream operation failed.")
     _audit(used, operation, subject, agent, "ok")
+    if operation == "prepare" and (result.get("thumbnail") or {}).get("set") is False:
+        # The broadcast is ready; only its cover was refused. Reported in the
+        # result, and recorded like a failed thumbnail op.
+        cover = result["thumbnail"]
+        detail, _ = _provider_text("YouTube thumbnails.set", cover.get("status"), cover.get("reason"))
+        _audit((youtube_id,), "thumbnail", subject, agent, "error", detail)
     return common._no_store(common._json_response(200, result))
