@@ -427,10 +427,64 @@ def start(yt_token, zoom_token, request):
     stream = get_stream(yt_token, request["stream_id"], "id,cdn")
     if stream is None:
         raise NotFound("stream")
-    configure_zoom(zoom_token, meeting_id, stream, request["broadcast_id"])
+    _start_zoom_livestream(zoom_token, meeting_id, stream, request["broadcast_id"])
+    return {"started": True, "meeting_status": status}
+
+
+def _start_zoom_livestream(zoom_token, meeting_id, stream, broadcast_id):
+    configure_zoom(zoom_token, meeting_id, stream, broadcast_id)
     _zoom("PATCH", f"/meetings/{meeting_id}/livestream/status", zoom_token,
           {"action": "start", "settings": {"active_speaker_name": False}})
-    return {"started": True, "meeting_status": status}
+
+
+def retry_rehearsal(yt_token, zoom_token, request):
+    """Read the exact marked provider objects; optionally start after the host joins."""
+    ref = request["event_ref"]
+    meeting_id = request["zoom_meeting_id"]
+    broadcast_id = request["broadcast_id"]
+    stream_id = request["stream_id"]
+    start_before = request.get("start_before")
+
+    meeting = get_meeting(zoom_token, meeting_id)
+    if meeting["id"] != meeting_id or not has_meeting_marker(meeting, ref):
+        raise Conflict("retry_ineligible", "Zoom did not confirm this rehearsal's meeting.")
+    status = meeting["status"]
+    if start_before and status == "waiting":
+        raise Conflict("meeting_not_started", "The Zoom meeting has not started yet.")
+    if status != ("started" if start_before else "waiting"):
+        raise Conflict("retry_ineligible", "Zoom meeting is not in the required state.")
+
+    broadcast = get_broadcast(yt_token, broadcast_id)
+    if not broadcast or broadcast.get("id") != broadcast_id or not has_broadcast_marker(broadcast, ref):
+        raise Conflict("retry_ineligible", "YouTube did not confirm this rehearsal's broadcast.")
+    if (broadcast.get("status") or {}).get("privacyStatus") != "unlisted":
+        raise Conflict("privacy_mismatch", "YouTube did not confirm Unlisted privacy.")
+    snippet = broadcast.get("snippet") or {}
+    if life_cycle(broadcast) != "ready" or snippet.get("actualStartTime") or snippet.get("actualEndTime"):
+        raise Conflict("retry_ineligible", "The YouTube broadcast is no longer ready to start.")
+    details = broadcast.get("contentDetails") or {}
+    if details.get("boundStreamId") != stream_id or details.get("enableAutoStart") is not True:
+        raise Conflict("retry_ineligible", "The original YouTube stream binding or Auto Start has changed.")
+    stream = get_stream(yt_token, stream_id)
+    if not stream or stream.get("id") != stream_id or not has_stream_marker(stream, ref):
+        raise Conflict("retry_ineligible", "YouTube did not confirm this rehearsal's stream.")
+    if (stream.get("status") or {}).get("streamStatus") not in {"ready", "inactive"}:
+        raise Conflict("retry_ineligible", "The original YouTube stream is not idle.")
+
+    if start_before:
+        if datetime.now(timezone.utc) >= datetime.fromisoformat(start_before):
+            raise Conflict("retry_expired", "The livestream retry window has expired.")
+        _start_zoom_livestream(zoom_token, meeting_id, stream, broadcast_id)
+    return {
+        "zoom_meeting_id": meeting_id,
+        "meeting_status": status,
+        "broadcast_id": broadcast_id,
+        "stream_id": stream_id,
+        "watch_url": watch_url(broadcast_id),
+        "life_cycle_status": "ready",
+        "privacy": "unlisted",
+        "started": bool(start_before),
+    }
 
 
 def host_launch(zoom_token, request):

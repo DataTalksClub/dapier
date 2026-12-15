@@ -3,6 +3,7 @@ scope gates, reconcile-before-create, reschedule, Zoom start gating,
 marker-safe delete, and no stream secret in any response or audit record."""
 
 import json
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -654,3 +655,77 @@ def test_thumbnail_provider_failure_is_loud_with_status_only(env):
     env.fake.fail = ("thumbnails/set", 403)
     status, body = _thumbnail(env)
     assert status == 502 and "thumbnails.set" in body["message"] and "403" in body["message"]
+
+
+@pytest.fixture
+def retry_request(env):
+    ref = "dtc-rehearsal-3e9f4501-0ee5-45e3-9b45-61ace8143862"
+    marker = livestream_ops.broadcast_marker(ref)
+    env.fake.add_meeting("123456789", marker)
+    env.fake.add_broadcast("original", marker, life="ready", bound="original_stream")
+    env.fake.add_stream("original_stream", livestream_ops.stream_title(ref))
+    env.fake.broadcasts["original"]["status"]["privacyStatus"] = "unlisted"
+    env.fake.broadcasts["original"]["contentDetails"]["enableAutoStart"] = True
+    env.fake.streams["original_stream"]["status"]["streamStatus"] = "ready"
+    return {"event_ref": ref, "zoom_meeting_id": "123456789", "broadcast_id": "original",
+            "stream_id": "original_stream"}
+
+
+def test_retry_reads_exact_resources_and_only_starts_after_zoom_host(env, retry_request):
+    status, result = env.invoke("retry-check", **retry_request)
+    assert status == 200 and result["started"] is False
+    assert {key: result[key] for key in ("zoom_meeting_id", "broadcast_id", "stream_id")} == {
+        key: retry_request[key] for key in ("zoom_meeting_id", "broadcast_id", "stream_id")
+    }
+    assert result["privacy"] == "unlisted" and result["life_cycle_status"] == "ready"
+    start_before = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+    status, result = env.invoke("retry-start", start_before=start_before, **retry_request)
+    assert status == 409 and result["error"] == "meeting_not_started"
+    assert all(method == "GET" for method, *_ in env.fake.calls)
+
+    env.fake.meetings["123456789"]["status"] = "started"
+    status, result = env.invoke("retry-start", start_before=start_before, **retry_request)
+    assert status == 200 and result["started"] is True
+    writes = [(method, url) for method, url, _ in env.fake.calls if method != "GET"]
+    assert writes == [
+        ("PATCH", "https://api.zoom.us/v2/meetings/123456789/livestream"),
+        ("PATCH", "https://api.zoom.us/v2/meetings/123456789/livestream/status"),
+    ]
+    assert env.fake.zoom_livestream["page_url"] == "https://www.youtube.com/watch?v=original"
+    assert env.fake.broadcasts["original"]["contentDetails"]["boundStreamId"] == "original_stream"
+    assert env.fake.broadcasts["original"]["status"]["privacyStatus"] == "unlisted"
+
+
+@pytest.mark.parametrize("drift", ["public", "complete", "started", "binding", "meeting", "stream", "real-event"])
+def test_retry_check_refuses_provider_drift_and_real_events(env, retry_request, drift):
+    broadcast = env.fake.broadcasts["original"]
+    if drift == "public":
+        broadcast["status"]["privacyStatus"] = "public"
+    elif drift == "complete":
+        broadcast["status"]["lifeCycleStatus"] = "complete"
+    elif drift == "started":
+        broadcast["snippet"]["actualStartTime"] = "2026-12-15T03:00:00Z"
+    elif drift == "binding":
+        broadcast["contentDetails"]["boundStreamId"] = "other"
+    elif drift == "meeting":
+        env.fake.meetings["123456789"]["agenda"] = "A real meeting"
+    elif drift == "stream":
+        env.fake.streams.pop("original_stream")
+    elif drift == "real-event":
+        retry_request["event_ref"] = REF
+    status, _ = env.invoke("retry-check", **retry_request)
+    assert status == (400 if drift == "real-event" else 409)
+    assert all(method == "GET" for method, *_ in env.fake.calls)
+
+
+@pytest.mark.parametrize("refusal", ["expired", "public"])
+def test_retry_start_rechecks_deadline_and_privacy_before_writes(env, retry_request, refusal):
+    env.fake.meetings["123456789"]["status"] = "started"
+    start_before = datetime.now(timezone.utc)
+    if refusal == "public":
+        start_before += timedelta(minutes=5)
+        env.fake.broadcasts["original"]["status"]["privacyStatus"] = "public"
+    status, result = env.invoke("retry-start", start_before=start_before.isoformat(), **retry_request)
+    assert status == 409
+    assert result["error"] == ("retry_expired" if refusal == "expired" else "privacy_mismatch")
+    assert all(method == "GET" for method, *_ in env.fake.calls)

@@ -20,7 +20,7 @@ from ...connections import records, tokens
 from . import common
 from . import livestream_ops as ops
 
-OPERATIONS = ("status", "prepare", "start", "check", "delete", "thumbnail")
+OPERATIONS = ("status", "prepare", "start", "check", "delete", "thumbnail", "retry-check", "retry-start")
 YOUTUBE_SCOPES = ("https://www.googleapis.com/auth/youtube",
                   "https://www.googleapis.com/auth/youtube.force-ssl")
 ZOOM_SCOPES = ("meeting:read:meeting", "meeting:update:livestream",
@@ -146,6 +146,19 @@ def _request(operation, body):
             "content_type": content_type,
             "image": image,
         }
+    if operation in ("retry-check", "retry-start"):
+        request = {
+            "event_ref": _pattern(body, "event_ref", ops.REHEARSAL_REF),
+            "zoom_meeting_id": _pattern(body, "zoom_meeting_id", MEETING_ID),
+            "broadcast_id": _pattern(body, "broadcast_id", RESOURCE_ID),
+            "stream_id": _pattern(body, "stream_id", RESOURCE_ID),
+        }
+        if operation == "retry-start":
+            deadline = ops.utc(body.get("start_before"))
+            if not deadline:
+                raise ValueError("start_before must be ISO-8601 with a UTC offset.")
+            request["start_before"] = deadline
+        return request
     if operation == "start":
         return {
             "zoom_meeting_id": _pattern(body, "zoom_meeting_id", MEETING_ID),
@@ -243,6 +256,8 @@ def route(event, operation):
             result = ops.start(yt_token, zoom_token, request)
         elif operation == "check":
             result = ops.check(yt_token, request)
+        elif operation in ("retry-check", "retry-start"):
+            result = ops.retry_rehearsal(yt_token, zoom_token, request)
         elif operation == "thumbnail":
             result = ops.thumbnail(yt_token, request)
         else:

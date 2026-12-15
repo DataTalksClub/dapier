@@ -108,7 +108,7 @@ def _route(event, method, path):
         r"/api/agent/connections/([a-z0-9_-]+)/zoom-meetings/(status|create|update|delete)", path)
     if zoom_match and method == "POST":
         return zoom_meetings.route(event, *zoom_match.groups())
-    livestream_match = re.fullmatch(r"/api/agent/livestreams/(status|prepare|start|check|delete|thumbnail)", path)
+    livestream_match = re.fullmatch(r"/api/agent/livestreams/(status|prepare|start|check|delete|thumbnail|retry-check|retry-start)", path)
     if livestream_match and method == "POST":
         return livestreams.route(event, livestream_match.group(1))
     discover_match = re.fullmatch(r"/api/agent/connections/([a-z0-9_-]+)/discover", path)
