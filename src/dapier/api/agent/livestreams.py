@@ -5,7 +5,8 @@ agent needs the ``livestream`` grant on both. Required scopes are checked
 from each stored connection's ``granted_scopes`` before any provider call.
 Responses, audit records and errors never carry the stream key, the
 ingestion address, or Zoom host/join links, passcodes or H.323 details; provider failures surface
-as ``provider_error`` with the provider HTTP status only. Like the Zoom
+as ``provider_error`` with the provider HTTP status and its bare reason token
+(``forbidden``, ``quotaExceeded``, ...) plus a ``retryable`` flag. Like the Zoom
 meetings broker, nothing here writes a workflow run record.
 """
 
@@ -286,13 +287,19 @@ def route(event, operation):
         _audit(used, operation, subject, agent, "error", "not_found")
         return _error(404, "not_found", f"The YouTube {exc} was not found.")
     except ops.ProviderFailure as exc:
-        # The API action name (e.g. "YouTube liveStreams.insert") and status only.
+        # The API action name (e.g. "YouTube liveStreams.insert"), the status and
+        # the provider's bare reason token; never any other body content.
+        # ``retryable`` says whether sending the same request again can succeed:
+        # only an unreachable provider, a 5xx or a 429 leave that open.
         who = f"{exc.provider} {exc.action}" if getattr(exc, "action", None) else exc.provider
         detail = f"{who} HTTP {exc.status}" if exc.status else f"{who} unavailable"
+        message = f"{who} returned HTTP {exc.status}." if exc.status else f"{who} is unavailable."
+        if exc.reason:
+            detail = f"{detail} ({exc.reason})"
+            message = f"{message[:-1]} ({exc.reason})."
         _audit(used, operation, subject, agent, "error", detail)
-        return _error(502, "provider_error",
-                      f"{who} returned HTTP {exc.status}." if exc.status
-                      else f"{who} is unavailable.")
+        return _error(502, "provider_error", message, reason=exc.reason,
+                      retryable=not exc.status or exc.status >= 500 or exc.status == 429)
     except (tokens.TokenError, records.BindingError) as exc:
         _audit(used, operation, subject, agent, "error", type(exc).__name__)
         return _error(502, "provider_error", "A provider token is unavailable.")

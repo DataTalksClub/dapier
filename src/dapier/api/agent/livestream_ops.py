@@ -16,7 +16,9 @@ response into the Zoom request body, and Zoom's meeting ``start_url`` and
 passcode, ``join_url``, H.323 details and every other meeting field are
 dropped on read — only id, status, topic, start time, duration and agenda
 are looked at. ``ProviderFailure`` carries the provider name
-and HTTP status only — never a provider body.
+and HTTP status, plus — as a bare token such as ``forbidden`` — the
+machine-readable ``reason`` of a provider error; never any other part of a
+provider body.
 
 The one exception is ``host_launch``, used only by the console operator
 redirect in ``api/admin/livestream_host.py``: for an isolated website
@@ -60,16 +62,50 @@ ZOOM_PAGE_SIZE = 300
 transport = None
 
 
+# The machine-readable reason of a provider error: a bare camel-case token
+# from ``error.errors[].reason`` (``forbidden``, ``quotaExceeded``, ...). It is
+# the only part of an error body this module keeps; the message text next to
+# it is dropped, because a provider may echo request details there.
+REASON = re.compile(r"[a-z][A-Za-z]{1,47}")
+ERROR_BODY_MAX_BYTES = 64 * 1024
+
+
 class ProviderFailure(Exception):
     """A provider call failed; carries only the provider, the API action name
-    (for example ``liveStreams.insert``) and the HTTP status, never a body."""
+    (for example ``liveStreams.insert``), the HTTP status and the provider's
+    bare ``reason`` token when it sent one — never any other body content."""
 
-    def __init__(self, provider, status, action=None):
+    def __init__(self, provider, status, action=None, reason=None):
         who = f"{provider} {action}" if action else provider
-        super().__init__(f"{who} returned HTTP {status}" if status else f"{who} unreachable")
+        detail = f"{who} returned HTTP {status}" if status else f"{who} unreachable"
+        super().__init__(f"{detail} ({reason})" if reason else detail)
         self.provider = provider
         self.status = status
         self.action = action
+        self.reason = reason
+
+
+def _reason(raw):
+    """The distinct reason tokens of a JSON error body, comma-joined, or None."""
+    try:
+        errors = json.loads(bytes(raw[:ERROR_BODY_MAX_BYTES]).decode()).get("error").get("errors")
+    except (AttributeError, TypeError, ValueError, UnicodeDecodeError):
+        return None
+    found = []
+    for error in errors if isinstance(errors, list) else []:
+        reason = error.get("reason") if isinstance(error, dict) else None
+        if isinstance(reason, str) and REASON.fullmatch(reason) and reason not in found:
+            found.append(reason)
+    return ",".join(found[:3]) or None
+
+
+def _error_body(exc):
+    """The body the transport's HTTP error carries, bounded; b"" when none."""
+    read = getattr(exc, "read", None)
+    try:
+        return bytes(read(ERROR_BODY_MAX_BYTES))
+    except Exception:  # noqa: BLE001 — a body is diagnostic only, never required
+        return b""
 
 
 def _send(provider, method, url, token, payload=None, action=None, media=None):
@@ -90,9 +126,9 @@ def _send(provider, method, url, token, payload=None, action=None, media=None):
         status = getattr(exc, "code", None)
         if not isinstance(status, int):
             raise ProviderFailure(provider, None, action) from None
-        raw = b""
+        raw = _error_body(exc)
     if status >= 300:
-        raise ProviderFailure(provider, status, action)
+        raise ProviderFailure(provider, status, action, _reason(raw))
     try:
         data = json.loads((raw or b"").decode() or "{}")
     except (ValueError, UnicodeDecodeError):

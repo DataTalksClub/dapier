@@ -51,6 +51,12 @@ class FakeProviders:
         self.counter += 1
         return f"{prefix}{self.counter}"
 
+    def _fail_body(self, default):
+        """``fail`` is ``(url fragment, status[, body])``; the body, when given, is
+        bytes or a JSON-serialisable object."""
+        body = self.fail[2] if len(self.fail) > 2 else default
+        return body if isinstance(body, bytes) else json.dumps(body).encode()
+
     def add_broadcast(self, broadcast_id, description, life="created", bound=None, published="2026-01-01"):
         self.broadcasts[broadcast_id] = {
             "id": broadcast_id,
@@ -121,7 +127,7 @@ class FakeProviders:
             assert headers["authorization"] == "Bearer yt-access-private"
             self.calls.append((method, url, {"content_type": headers["content-type"], "bytes": len(body)}))
             if self.fail and self.fail[0] in url:
-                return self.fail[1], b"{}"
+                return self.fail[1], self._fail_body(b"{}")
             self.thumbnail = body
             video = parse_qs(urlparse(url).query)["videoId"][0]
             return 200, json.dumps({"items": [{"default": {"url": f"https://i.ytimg.com/vi/{video}/default.jpg"},
@@ -129,7 +135,7 @@ class FakeProviders:
         payload = json.loads(body) if body else None
         self.calls.append((method, url, deepcopy(payload)))
         if self.fail and self.fail[0] in url:
-            return self.fail[1], json.dumps({"error": {"message": f"echo {STREAM_KEY}"}}).encode()
+            return self.fail[1], self._fail_body({"error": {"message": f"echo {STREAM_KEY}"}})
         parsed = urlparse(url)
         query = {key: values[0] for key, values in parse_qs(parsed.query).items()}
         path = parsed.path
@@ -403,10 +409,13 @@ def test_delete_only_marked_resources_and_refuses_live(env):
 
 
 def test_provider_errors_carry_status_only(env):
+    """A body without a reason token yields the status alone — none of its message text."""
     env.fake.fail = ("youtube", 403)
     status, body = _prepare(env)
     assert status == 502
-    assert body == {"error": "provider_error", "message": "YouTube liveBroadcasts.list returned HTTP 403."}
+    assert body == {"error": "provider_error",
+                    "message": "YouTube liveBroadcasts.list returned HTTP 403.",
+                    "reason": None, "retryable": False}
     assert env.audits[-1][1]["error"] == "YouTube liveBroadcasts.list HTTP 403"
 
 
@@ -663,6 +672,84 @@ def test_thumbnail_provider_failure_is_loud_with_status_only(env):
     env.fake.fail = ("thumbnails/set", 403)
     status, body = _thumbnail(env)
     assert status == 502 and "thumbnails.set" in body["message"] and "403" in body["message"]
+
+
+def youtube_error(reason, message=None):
+    return {"error": {"code": 403, "message": message or f"echo {STREAM_KEY}",
+                      "errors": [{"domain": "youtube", "reason": reason, "message": f"echo {STREAM_KEY}"}]}}
+
+
+def test_provider_failure_reports_the_bare_reason_and_whether_to_retry(env):
+    _prepare(env)
+    refused = ("thumbnails/set", 403, youtube_error("forbidden", "The user doesn't have permission"))
+    env.fake.fail = refused
+    status, body = _thumbnail(env)
+    assert status == 502 and body["error"] == "provider_error"
+    assert body["message"] == "YouTube thumbnails.set returned HTTP 403 (forbidden)."
+    assert body["reason"] == "forbidden" and body["retryable"] is False
+    action, kwargs = env.audits[-1][0][1], env.audits[-1][1]
+    assert action == "livestream.thumbnail" and kwargs["outcome"] == "error"
+    assert kwargs["error"] == "YouTube thumbnails.set HTTP 403 (forbidden)"
+
+    # Only an unreachable provider, a 5xx or a 429 leave a retry open.
+    for fail, retryable in ((("thumbnails/set", 503, youtube_error("backendError")), True),
+                            (("thumbnails/set", 429, youtube_error("uploadRateLimitExceeded")), True)):
+        env.fake.fail = fail
+        assert _thumbnail(env)[1]["retryable"] is retryable
+    env.fake.fail = None
+    status, body = _thumbnail(env)
+    assert status == 200
+
+    # The same report for every YouTube call: the action that failed is named.
+    env.fake.fail = ("liveBroadcasts?", 403, youtube_error("quotaExceeded"))
+    status, body = env.invoke("check", broadcast_id="b1")
+    assert status == 502 and body["reason"] == "quotaExceeded" and body["retryable"] is False
+    assert body["message"] == "YouTube liveBroadcasts.list returned HTTP 403 (quotaExceeded)."
+
+
+def test_provider_failure_keeps_nothing_but_a_bare_reason_token(env):
+    _prepare(env)
+    for body in (youtube_error(f"forbidden {STREAM_KEY}"),   # not a bare token
+                 youtube_error(""),                           # empty
+                 youtube_error("x" * 64),                     # too long
+                 {"error": {"message": f"echo {STREAM_KEY}"}},  # no reason at all
+                 {"error": "echo " + STREAM_KEY},             # not the documented shape
+                 b"<html>echo " + STREAM_KEY.encode() + b"</html>",  # not JSON
+                 b"\xff\xfe\x00binary"):
+        env.fake.fail = ("thumbnails/set", 403, body)
+        status, result = _thumbnail(env)
+        assert status == 502 and result["message"] == "YouTube thumbnails.set returned HTTP 403."
+        assert not result.get("reason") and result["retryable"] is False
+    # Several reasons are reported once each, in order, as a short list.
+    env.fake.fail = ("thumbnails/set", 400, {"error": {"errors": [
+        {"reason": "invalidImage"}, {"reason": "invalidImage"}, {"reason": "mediaBodyRequired"},
+        {"reason": "fourth"}, {"reason": "fifth"}]}})
+    assert _thumbnail(env)[1]["reason"] == "invalidImage,mediaBodyRequired,fourth"
+
+
+def test_default_transport_error_body_yields_the_reason(monkeypatch):
+    import io
+    import urllib.error
+    from src.dapier.engine.actions import base
+
+    def refuse(method, url, *, headers, body, timeout):
+        raise urllib.error.HTTPError(url, 403, "Forbidden", {},
+                                     io.BytesIO(json.dumps(youtube_error("forbidden")).encode()))
+
+    monkeypatch.setattr(livestream_ops, "transport", None)
+    monkeypatch.setattr(base, "_default_transport", refuse)
+    with pytest.raises(livestream_ops.ProviderFailure) as caught:
+        livestream_ops._yt("GET", "liveBroadcasts", "t", {"part": "id"})
+    assert (caught.value.status, caught.value.reason) == (403, "forbidden")
+    assert str(caught.value) == "YouTube liveBroadcasts.list returned HTTP 403 (forbidden)"
+
+    def lose(method, url, *, headers, body, timeout):
+        raise TimeoutError("no answer")
+
+    monkeypatch.setattr(base, "_default_transport", lose)
+    with pytest.raises(livestream_ops.ProviderFailure) as caught:
+        livestream_ops._yt("GET", "liveBroadcasts", "t", {"part": "id"})
+    assert (caught.value.status, caught.value.reason) == (None, None)
 
 
 @pytest.fixture
