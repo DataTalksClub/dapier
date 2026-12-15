@@ -15,7 +15,7 @@ from ...auth import actors, authz, session, visibility
 from ...connections import oauth_flow
 from ...connections.oauth_flow import oauth_start
 from .. import agent, overview
-from . import login, routes  # noqa: F401 (resolved via the module ref)
+from . import livestream_host, login, routes  # noqa: F401 (resolved via the module ref)
 
 
 OAUTH_START_ROUTE = re.compile(r"/api/admin/oauth/([a-z0-9_-]+)/start")
@@ -50,6 +50,8 @@ def _pre_routes(event, method, path):
     if path.startswith("/api/agent/"):
         return agent.route(event, method, path)
     if not session.authenticated(event):
+        if method == "GET" and path == livestream_host.PATH:
+            return livestream_host.login_redirect(event)
         if method == "GET" and OAUTH_START_ROUTE.fullmatch(path) and oauth_flow.console_start_requested(event):
             start = f"{path}?return=connections"
             return http._redirect(f"/auth/login?{urlencode({'next': start})}")
@@ -337,8 +339,15 @@ def _route_google(event, method, path, operator_payload, operator_subject):
     return None
 
 
+def _route_livestream_host(event, method, path, operator_payload, operator_subject):
+    """The rehearsal-only Zoom host launch redirect."""
+    if method == "GET" and path == livestream_host.PATH:
+        return livestream_host.host_launch(event, operator_subject)
+    return None
+
+
 def _route_domains(event, method, path, operator_payload, operator_subject):
-    for router in (_route_google, _route_overview_runs, _route_usage_errors, _route_inbox,
+    for router in (_route_livestream_host, _route_google, _route_overview_runs, _route_usage_errors, _route_inbox,
                    _route_connections, _route_grants_tokens, _route_ops_email,
                    _route_storage, _route_triggers, _route_connection_tokens):
         response = router(event, method, path, operator_payload, operator_subject)

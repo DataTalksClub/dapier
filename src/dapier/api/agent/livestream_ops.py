@@ -17,6 +17,12 @@ passcode, ``join_url``, H.323 details and every other meeting field are
 dropped on read — only id, status, topic, start time, duration and agenda
 are looked at. ``ProviderFailure`` carries the provider name
 and HTTP status only — never a provider body.
+
+The one exception is ``host_launch``, used only by the console operator
+redirect in ``api/admin/livestream_host.py``: for an isolated website
+rehearsal (event ref ``dtc-rehearsal-<uuid>``) whose Zoom meeting carries
+that exact agenda marker, it returns the meeting's fresh official
+``start_url`` for a ``Location`` header; any other meeting fails closed.
 """
 
 import json
@@ -32,6 +38,11 @@ THUMBNAIL_TYPES = {"image/png": b"\x89PNG\r\n\x1a\n", "image/jpeg": b"\xff\xd8\x
 ZOOM_API_URL = "https://api.zoom.us/v2"
 
 MARKER_PREFIX = "dtc-event-ref"
+# Host launch is only ever brokered for isolated website rehearsals.
+REHEARSAL_REF = re.compile(
+    r"dtc-rehearsal-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# Official Zoom host launch links: https on zoom.us or a zoom.us subdomain.
+ZOOM_HOST_LINK = re.compile(r"https://([a-z0-9-]+\.)*zoom\.us/s/[0-9]{9,12}(\?[^\s#]*)?")
 # Lifecycle states a broadcast can still be prepared from.
 PREPARABLE = ("created", "ready")
 # States reconcile never reuses.
@@ -420,6 +431,28 @@ def start(yt_token, zoom_token, request):
     _zoom("PATCH", f"/meetings/{meeting_id}/livestream/status", zoom_token,
           {"action": "start", "settings": {"active_speaker_name": False}})
     return {"started": True, "meeting_status": status}
+
+
+def host_launch(zoom_token, request):
+    """The fresh official Zoom host link for a marked rehearsal meeting.
+
+    Refuses (``not_rehearsal_meeting``) unless the event ref is a rehearsal
+    ref and Zoom reports the exact requested meeting carrying that ref's
+    agenda marker, so an arbitrary or real event meeting never yields a host
+    link. Nothing here starts the meeting or touches the livestream."""
+    ref, meeting_id = request["event_ref"], request["zoom_meeting_id"]
+    if not REHEARSAL_REF.fullmatch(ref):
+        raise Conflict("not_rehearsal_meeting", "Host launch is only available for rehearsals.")
+    meeting = _zoom("GET", f"/meetings/{meeting_id}", zoom_token)
+    view = _meeting_view(meeting)
+    if view["id"] != meeting_id or not has_meeting_marker(view, ref):
+        raise Conflict("not_rehearsal_meeting",
+                       "The Zoom meeting is not this rehearsal's meeting.")
+    link = meeting.get("start_url") if isinstance(meeting, dict) else None
+    if not isinstance(link, str) or not ZOOM_HOST_LINK.fullmatch(link):
+        raise ProviderFailure("Zoom", None, "GET /meetings/{id}")
+    return {"host_launch_url": link, "zoom_meeting_id": meeting_id,
+            "meeting_status": view["status"]}
 
 
 def check(yt_token, request):

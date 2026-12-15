@@ -59,7 +59,10 @@ modules inside Dapier are welcome so no single admin module grows indefinitely.
    `/api/agent/connections/<id>/zoom-meetings/*`, `livestream` for
    `/api/agent/livestreams/*`, which needs the grant on both the YouTube and
    the Zoom connection it names and never returns stream keys, ingestion
-   addresses or Zoom host links). Deny by default. A caller cannot name an arbitrary agent to gain its grants.
+   addresses or Zoom host links). Deny by default. The one Zoom host link
+   Dapier hands out is the console operator redirect
+   `GET /api/admin/livestreams/host-launch` (see
+   `docs/livestream-rehearsal-host-launch.md`), never an agent response. A caller cannot name an arbitrary agent to gain its grants.
 4. For a local agent running under the operator's CLI session, allow a
    short-lived, connection-scoped delegation. A headless agent must use a
    separately enrolled machine identity and its own grants; never ship the
