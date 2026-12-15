@@ -57,3 +57,24 @@ operator's browser. It is not in any response body, error, audit record
 line, run record, DataOps call or the CLI output. Code:
 `src/dapier/api/admin/livestream_host.py`; tests:
 `tests/test_livestream_host_launch.py`.
+
+The one surface Dapier cannot keep it out of is the operator's own browser:
+like any Zoom start link, the redirect target is recorded in that browser's
+local history. Zoom start links are short-lived (Zoom documents two hours),
+but on a shared profile such as the Computer Use browser, delete the
+`zoom.us/s/...` history entry once the meeting is open (or open the link in a
+profile that keeps no history). Never copy the redirected address out of the
+address bar into chat, notes or evidence; report only the outcome.
+
+## Checking for leaks after a launch
+
+- Dapier audit: `dapier audit list --action livestream.host_launch` shows
+  connection, operator and outcome only. The reader is a bounded table scan,
+  so a missing row is not proof that no launch happened.
+- Production logs: the admin API runs in the stack's `IngressFunction`, and
+  API Gateway access logging is off. An account owner can count matches for
+  the launch window without printing them, for example
+  `aws logs filter-log-events --log-group-name <IngressFunction log group>
+  --start-time <ms> --end-time <ms> --filter-pattern '?zak ?"zoom.us/s/"
+  ?start_url ?host_launch_url' --query 'length(events)'`. The expected
+  answer is `0`. The CI deploy role cannot read this log group.
