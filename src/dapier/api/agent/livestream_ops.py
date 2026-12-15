@@ -431,8 +431,15 @@ def start(yt_token, zoom_token, request):
     return {"started": True, "meeting_status": status}
 
 
-def _start_zoom_livestream(zoom_token, meeting_id, stream, broadcast_id):
+def _require_retry_time(deadline):
+    if deadline and datetime.now(timezone.utc) >= deadline:
+        raise Conflict("retry_expired", "The livestream retry window has expired.")
+
+
+def _start_zoom_livestream(zoom_token, meeting_id, stream, broadcast_id, *, deadline=None):
+    _require_retry_time(deadline)
     configure_zoom(zoom_token, meeting_id, stream, broadcast_id)
+    _require_retry_time(deadline)
     _zoom("PATCH", f"/meetings/{meeting_id}/livestream/status", zoom_token,
           {"action": "start", "settings": {"active_speaker_name": False}})
 
@@ -472,9 +479,8 @@ def retry_rehearsal(yt_token, zoom_token, request):
         raise Conflict("retry_ineligible", "The original YouTube stream is not idle.")
 
     if start_before:
-        if datetime.now(timezone.utc) >= datetime.fromisoformat(start_before):
-            raise Conflict("retry_expired", "The livestream retry window has expired.")
-        _start_zoom_livestream(zoom_token, meeting_id, stream, broadcast_id)
+        _start_zoom_livestream(zoom_token, meeting_id, stream, broadcast_id,
+                               deadline=datetime.fromisoformat(start_before))
     return {
         "zoom_meeting_id": meeting_id,
         "meeting_status": status,

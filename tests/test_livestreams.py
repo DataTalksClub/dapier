@@ -729,3 +729,25 @@ def test_retry_start_rechecks_deadline_and_privacy_before_writes(env, retry_requ
     assert status == 409
     assert result["error"] == ("retry_expired" if refusal == "expired" else "privacy_mismatch")
     assert all(method == "GET" for method, *_ in env.fake.calls)
+
+
+def test_retry_does_not_send_start_if_deadline_passes_during_zoom_configuration(
+    env, retry_request, monkeypatch
+):
+    env.fake.meetings["123456789"]["status"] = "started"
+    before = datetime.now(timezone.utc).replace(microsecond=0)
+    deadline = before + timedelta(seconds=1)
+
+    class Clock(datetime):
+        ticks = iter((before, deadline))
+
+        @classmethod
+        def now(cls, tz=None):
+            return next(cls.ticks)
+
+    monkeypatch.setattr(livestream_ops, "datetime", Clock)
+    status, result = env.invoke("retry-start", start_before=deadline.isoformat(), **retry_request)
+    assert status == 409 and result["error"] == "retry_expired"
+    assert [(method, url) for method, url, _ in env.fake.calls if method != "GET"] == [
+        ("PATCH", "https://api.zoom.us/v2/meetings/123456789/livestream")
+    ]
