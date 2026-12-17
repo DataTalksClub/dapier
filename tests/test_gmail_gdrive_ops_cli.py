@@ -14,6 +14,7 @@ import email
 import email.policy
 import io
 import json
+from threading import Barrier, Event
 from urllib.parse import unquote_plus
 
 import pytest
@@ -171,6 +172,35 @@ def test_gmail_list_search_expands_and_isolates_accounts(google_world, gmail_pro
     gmail_provider.calls.clear()
     gmail_ops.list_messages(ACCOUNT_B)
     assert gmail_provider.calls[0]["token"] == "token-google-b"
+
+
+def test_gmail_list_overlaps_metadata_reads_and_preserves_page_order(google_world, monkeypatch):
+    concurrent_reads = Barrier(2, timeout=5)
+    second_read = Event()
+
+    def call(token, method, path):
+        assert token == "token-google-a"
+        assert method == "GET"
+        if path.startswith("/users/me/messages?"):
+            return {
+                "messages": [{"id": "m1"}, {"id": "m2"}],
+                "nextPageToken": "next",
+                "resultSizeEstimate": 42,
+            }
+        concurrent_reads.wait()
+        if path == "/users/me/messages/m2?format=metadata":
+            second_read.set()
+            return {"id": "m2"}
+        assert path == "/users/me/messages/m1?format=metadata"
+        assert second_read.wait(timeout=5)
+        return {"id": "m1"}
+
+    monkeypatch.setattr(gmail_ops, "_call", call)
+    result = gmail_ops.list_messages(ACCOUNT_A, max_results=2)
+    assert [message["id"] for message in result["messages"]] == ["m1", "m2"]
+    assert result["count"] == 2
+    assert result["next_page_token"] == "next"
+    assert result["result_size_estimate"] == 42
 
 
 def test_gmail_account_resolution_errors_surface(google_world):

@@ -21,6 +21,7 @@ original threadId are set from the replied-to message's headers.
 import base64
 import hashlib
 import re
+from concurrent.futures import ThreadPoolExecutor
 from email.utils import getaddresses
 from urllib.parse import quote, urlencode
 
@@ -33,6 +34,7 @@ from . import google_accounts
 GMAIL_API_URL = "https://gmail.googleapis.com/gmail/v1"
 DEFAULT_PAGE_SIZE = 25
 MAX_PAGE_SIZE = 100
+MESSAGE_METADATA_WORKERS = 6
 
 # System labels the CLI's mark-read/unread/archive flags map onto.
 UNREAD = "UNREAD"
@@ -250,11 +252,19 @@ def list_messages(account, query=None, label_ids=None, max_results=DEFAULT_PAGE_
         extra["labelIds"] = ",".join(str(label) for label in label_ids)
     data = _call(token, "GET", f"/users/me/messages?{_page_params(max_results, page_token, extra)}")
     stubs = [entry for entry in data.get("messages") or [] if isinstance(entry, dict) and entry.get("id")]
-    messages = []
-    for stub in stubs:
+
+    def metadata(stub):
         full = _call(token, "GET",
                      f"/users/me/messages/{quote(str(stub['id']), safe='')}?format=metadata")
-        messages.append(_message_view(full, include_text=False))
+        return _message_view(full, include_text=False)
+
+    if len(stubs) > 1:
+        # Gmail lists only IDs. Overlap the metadata reads to fit large pages
+        # within the API timeout, retaining Gmail's result order.
+        with ThreadPoolExecutor(max_workers=MESSAGE_METADATA_WORKERS) as pool:
+            messages = list(pool.map(metadata, stubs))
+    else:
+        messages = [metadata(stub) for stub in stubs]
     return {
         "messages": messages,
         "count": len(messages),
