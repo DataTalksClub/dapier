@@ -28,6 +28,11 @@ Attach media by putting the returned `media_id` in a post's `media_ids` array
 `media-status` reports `ready`. Upload output never includes the signed upload
 URL; only `media_id`, file name, and status are printed.
 
+The CLI streams the file to Typefully's presigned HTTPS destination over
+HTTP/1.1. Set `HTTPS_PROXY` on a host that needs a CONNECT proxy for outbound
+HTTPS. `NO_PROXY` can exclude hosts that are reachable directly. The upload
+does not follow redirects or send the Dapier session token to the destination.
+
 ```sh
 dapier credentials set typefully --file -
 dapier connections test typefully

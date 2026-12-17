@@ -431,7 +431,8 @@ def test_request_media_upload_and_agent_route(monkeypatch):
     assert payload["upload_url"] == "https://signed.example.test/put?sig=ABC"
 
 
-def test_cli_upload_media_large_file_direct_put(monkeypatch, capsys, tmp_path):
+@pytest.mark.parametrize("bypass_proxy", [False, True])
+def test_cli_upload_media_large_file_direct_put(monkeypatch, capsys, tmp_path, bypass_proxy):
     """Files > 6 MB stream directly to the presigned URL without passing bytes through Dapier API."""
     from dapier_cli.commands import typefully as cli_typefully
     large_size = 7 * 1024 * 1024  # 7 MB (> 6 MB API Gateway limit)
@@ -451,35 +452,49 @@ def test_cli_upload_media_large_file_direct_put(monkeypatch, capsys, tmp_path):
                     "upload_url": "https://s3.example.test/presigned?X-Amz-Signature=SECRET"}
         return next(statuses)
 
+    from email.message import Message
+    import http.client
+    import urllib.request
+
     captured = {}
     class FakeResponse:
         status = 200
-        def read(self):
-            return b""
-    class FakeConn:
-        def __init__(self, host, port=None, timeout=60):
-            captured["host"] = host
-            captured["timeout"] = timeout
-        def request(self, method, path, body=None, headers=None):
-            captured["method"] = method
-            captured["path"] = path
-            captured["headers"] = dict(headers or {})
-            captured["streamed_len"] = len(body.read())
-        def getresponse(self):
-            return FakeResponse()
-        def close(self):
+        code = 200
+        msg = "OK"
+        def info(self):
+            return Message()
+
+        def __enter__(self):
+            return self
+        def __exit__(self, *exc):
             captured["closed"] = True
 
-    import http.client as http_client_mod
+    def fake_open(handler, connection_factory, request, **kwargs):
+        assert connection_factory is http.client.HTTPSConnection
+        assert connection_factory._http_vsn_str == "HTTP/1.1"
+        assert not request.has_header("Content-type")
+        captured["host"] = request.host
+        captured["tunnel_host"] = request._tunnel_host
+        captured["method"] = request.get_method()
+        captured["path"] = request.selector
+        captured["length"] = request.get_header("Content-length")
+        captured["streamed_len"] = len(request.data.read())
+        return FakeResponse()
+
+    monkeypatch.setenv("https_proxy", "http://proxy.example.test:8080")
+    monkeypatch.setenv("no_proxy", "s3.example.test" if bypass_proxy else "localhost")
     monkeypatch.setattr(cli_typefully.api, "call", fake_call)
-    monkeypatch.setattr(http_client_mod, "HTTPSConnection", FakeConn)
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "do_open", fake_open)
 
     assert cli_typefully.typefully_upload_media("https://api.test", str(target), sleep=lambda _: None) == 0
     out = json.loads(capsys.readouterr().out)
     assert out == {"media_id": "m-big", "file_name": "clip.mp4", "status": "ready"}
     assert "SECRET" not in json.dumps(out)
     assert captured["method"] == "PUT"
-    assert captured["headers"] == {"Content-Length": str(large_size)}
+    assert captured["host"] == ("s3.example.test" if bypass_proxy else "proxy.example.test:8080")
+    assert captured["tunnel_host"] == (None if bypass_proxy else "s3.example.test")
+    assert captured["path"] == "/presigned?X-Amz-Signature=SECRET"
+    assert captured["length"] == str(large_size)
     assert captured["streamed_len"] == large_size
     assert captured["closed"] is True
     assert len(api_calls) == 3  # 1 POST /media/upload + 2 GET /media/{id}

@@ -1,8 +1,10 @@
 """Implementation of the `dapier typefully` commands."""
-import http.client
+from http.client import HTTPException
 import json
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -129,29 +131,43 @@ def typefully_patch_draft(api_url, draft_id, path, social_set_id=DEFAULT_SOCIAL_
     return 0
 
 
+class _NoUploadRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class _PresignedUploadHandler(urllib.request.HTTPSHandler):
+    def https_request(self, request):
+        request = super().https_request(request)
+        # Typefully signs the PUT without Content-Type. urllib's default form
+        # content type would invalidate that signature.
+        request.remove_header("Content-type")
+        return request
+
+
 def _put_presigned_file(url, file_path, size, timeout=MEDIA_UPLOAD_TIMEOUT_SECONDS, debug=False):
-    """Stream file bytes directly to a presigned HTTPS URL with only Content-Length."""
+    """Stream a presigned PUT over HTTP/1.1, honoring HTTPS_PROXY and NO_PROXY."""
     if not isinstance(url, str) or not url.startswith("https://"):
         raise ValueError("direct media upload failed")
     parsed = urlparse(url)
-    if not parsed.hostname:
+    if not parsed.hostname or parsed.username is not None or parsed.fragment:
         raise ValueError("direct media upload failed")
-    path = parsed.path or "/"
-    if parsed.query:
-        path = f"{path}?{parsed.query}"
     if debug:
-        print(f"PUT https://{parsed.hostname}{parsed.path or '/'} ({size} bytes)")
+        print(f"PUT https://{parsed.hostname} ({size} bytes)", file=sys.stderr)
     try:
         with Path(file_path).open("rb") as handle:
-            conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, timeout=timeout)
-            try:
-                conn.request("PUT", path, body=handle, headers={"Content-Length": str(size)})
-                response = conn.getresponse()
+            request = urllib.request.Request(
+                url, data=handle, headers={"Content-Length": str(size)}, method="PUT")
+            opener = urllib.request.build_opener(_PresignedUploadHandler, _NoUploadRedirect)
+            with opener.open(request, timeout=timeout) as response:
                 status = response.status
-                response.read()
-            finally:
-                conn.close()
-    except Exception:
+    except urllib.error.HTTPError as exc:
+        with exc:
+            status = exc.code
+    except (OSError, HTTPException, ValueError) as exc:
+        cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        if isinstance(cause, TimeoutError):
+            raise ValueError("direct media upload timed out") from None
         raise ValueError("direct media upload failed") from None
     if status not in (200, 201, 204):
         raise ValueError(f"direct media upload failed (HTTP {status})")
