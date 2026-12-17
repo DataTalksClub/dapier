@@ -31,16 +31,17 @@ def _read_response(request, timeout):
             with exc:
                 try:
                     return exc.code, exc.read()
-                except IncompleteRead:
+                except (IncompleteRead, TimeoutError):
                     # Preserve the known status, especially 401 and 429.
                     return exc.code, b""
-        except (RemoteDisconnected, IncompleteRead, urllib.error.URLError) as exc:
+        except (RemoteDisconnected, IncompleteRead, TimeoutError, urllib.error.URLError) as exc:
             cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-            if not isinstance(cause, (RemoteDisconnected, IncompleteRead)):
+            if not isinstance(cause, (RemoteDisconnected, IncompleteRead, TimeoutError)):
                 raise
             if attempt == len(delays):
-                message = ("Connection interrupted while reading the API response after 3 attempts."
-                           if delays else "Connection interrupted. Check the result before retrying.")
+                problem = "Request timed out" if isinstance(cause, TimeoutError) else "Connection interrupted"
+                message = (f"{problem} while reading the API response after 3 attempts."
+                           if delays else f"{problem}. Check the result before retrying.")
                 raise ApiError(message) from None
             time.sleep(delays[attempt])
 

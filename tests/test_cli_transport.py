@@ -57,3 +57,26 @@ def test_rate_limit_with_broken_body_is_still_rate_limit(open_url):
     open_url.side_effect = HTTPError("https://example.test", 429, "slow down", {}, stream)
     assert request() == (429, {})
     open_url.assert_called_once()
+
+
+@pytest.mark.parametrize("method,attempts", [("GET", 3), ("POST", 1)])
+@patch("dapier_cli.api.time.sleep")
+@patch("dapier_cli.api.urllib.request.urlopen")
+def test_timeout_retries_only_the_same_read(open_url, sleep, method, attempts):
+    open_url.side_effect = [
+        URLError(TimeoutError("secret")),
+        response(TimeoutError("secret")),
+        response(b'{"chunked":true}'),
+    ]
+    path = "/api/agent/gdrive/files/clip/content?offset=3145728"
+    args = ("https://example.test", method, path, {"token": "secret"})
+    if method == "GET":
+        assert api._request(*args) == (200, {"chunked": True})
+    else:
+        with pytest.raises(api.ApiError, match="timed out") as error:
+            api._request(*args)
+        assert "secret" not in str(error.value)
+    assert [call.args[0].full_url for call in open_url.call_args_list] == [
+        "https://example.test" + path
+    ] * attempts
+    assert sleep.call_count == attempts - 1
