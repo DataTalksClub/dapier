@@ -65,13 +65,6 @@ def _status_from(detail):
     return int(match.group(1)) if match else 502
 
 
-def _scope_hint(status, detail):
-    if status == 403:
-        return (" — the connection likely lacks the Gmail scope for this operation; "
-                "update its scopes (dapier connections edit --scopes) and reconnect")
-    return ""
-
-
 _SCOPE_URL_PREFIX = "https://www.googleapis.com/auth/"
 GMAIL_MODIFY_SCOPE = _SCOPE_URL_PREFIX + "gmail.modify"
 
@@ -114,9 +107,19 @@ def _call(token, method, path, payload=None):
     try:
         return provider._request(method, GMAIL_API_URL + path, token, payload)
     except provider.DiscoveryError as exc:
-        status = _status_from(str(exc))
+        detail = str(exc)
+        status = _status_from(detail)
+        hint = ""
+        if status == 403:
+            reason = detail.lower()
+            # Google also returns 403 when a user or project exhausts its quota.
+            if any(marker in reason for marker in ("quota", "rate limit", "ratelimit")):
+                status = 429
+            else:
+                hint = (" — the connection likely lacks the Gmail scope for this operation; "
+                        "update its scopes (dapier connections edit --scopes) and reconnect")
         raise GmailOpsError(
-            f"Gmail {method} failed: {exc}{_scope_hint(status, str(exc))}",
+            f"Gmail {method} failed: {detail}{hint}",
             status=status) from None
 
 

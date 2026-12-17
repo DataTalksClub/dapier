@@ -396,6 +396,19 @@ def test_gmail_provider_errors_relay_status_and_scope_hint(google_world, gmail_p
     assert missing.value.status == 404
 
 
+@pytest.mark.parametrize("detail", [
+    "Quota exceeded for quota metric 'Total Query Cost' and limit 'Units per minute per user'",
+    "User Rate Limit Exceeded",
+])
+def test_gmail_provider_quota_is_rate_limited(google_world, gmail_provider, detail):
+    gmail_provider.on("GET", "/users/me/messages", detail, status=403)
+    with pytest.raises(gmail_ops.GmailOpsError) as limited:
+        gmail_ops.list_messages(ACCOUNT_A)
+    assert limited.value.status == 429
+    assert detail in str(limited.value)
+    assert "reconnect" not in str(limited.value)
+
+
 def test_gmail_token_failure_is_502_without_token_material(google_world, monkeypatch):
     def broken(connection, **kwargs):
         raise RuntimeError("boom")
