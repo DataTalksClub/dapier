@@ -4,7 +4,9 @@ Sends the DTC identity as a Bearer token, retries once after a DTC session
 refresh on 401, and never writes tokens to logs, debug output, or errors.
 """
 
+from http.client import IncompleteRead, RemoteDisconnected
 import json
+import time
 import urllib.error
 import urllib.request
 
@@ -18,6 +20,31 @@ class ApiError(Exception):
         self.payload = payload or {}
 
 
+def _read_response(request, timeout):
+    # A broken response may follow a successful write. Only replay reads.
+    delays = (0.5, 1.5) if request.get_method() == "GET" else ()
+    for attempt in range(len(delays) + 1):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as exc:
+            with exc:
+                try:
+                    return exc.code, exc.read()
+                except IncompleteRead:
+                    # Preserve the known status, especially 401 and 429.
+                    return exc.code, b""
+        except (RemoteDisconnected, IncompleteRead, urllib.error.URLError) as exc:
+            cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+            if not isinstance(cause, (RemoteDisconnected, IncompleteRead)):
+                raise
+            if attempt == len(delays):
+                message = ("Connection interrupted while reading the API response after 3 attempts."
+                           if delays else "Connection interrupted. Check the result before retrying.")
+                raise ApiError(message) from None
+            time.sleep(delays[attempt])
+
+
 def _request(api_url, method, path, session, body=None, timeout=20, debug=False):
     payload = json.dumps(body).encode() if body is not None else None
     bearer = session_bearer(session)
@@ -29,14 +56,8 @@ def _request(api_url, method, path, session, body=None, timeout=20, debug=False)
         },
     )
     if debug:
-        print(f"{method} {path}")
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read()
-            status = response.status
-    except urllib.error.HTTPError as exc:
-        raw = exc.read()
-        status = exc.code
+        print(f"{method} {path.partition('?')[0]}")
+    status, raw = _read_response(request, timeout)
     if debug:
         print(f"-> HTTP {status}")
     try:
