@@ -152,6 +152,23 @@ def test_gmail_search_json_and_draft_pagination(monkeypatch, capsys):
     assert 'max=10' in calls[-1][2] and 'page_token=p' in calls[-1][2]
 
 
+def test_gmail_search_large_pages_outwait_the_gateway(monkeypatch, capsys):
+    from dapier_cli.commands import gmail
+    timeouts = []
+
+    def call(api_url, method, path, body=None, timeout=20, debug=False):
+        timeouts.append(timeout)
+        return {'messages': []}
+
+    monkeypatch.setattr(gmail.api, 'call', call)
+    gmail.gmail_search('http://api', 'q', account=ACCOUNT_A, max_results=100, as_json=True)
+    gmail.gmail_search('http://api', 'q', account=ACCOUNT_A, max_results=20, as_json=True)
+    capsys.readouterr()
+    # A 100-message page expands server-side; the read must outlast the API
+    # gateway's 30 s window instead of replaying the expensive request.
+    assert timeouts == [35, 20]
+
+
 def test_previews_include_all_write_fields_and_never_call_api(monkeypatch, tmp_path, capsys):
     import json
     from dapier_cli.commands import gmail, gdrive

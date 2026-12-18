@@ -141,7 +141,12 @@ def _list_messages(api_url, query, account, max_results, label, page_token, as_j
         params["label"] = label
     if page_token:
         params["page_token"] = page_token
-    data = api.call(api_url, "GET", BASE + "/messages?" + urlencode(params), debug=debug)
+    # A large page expands up to 100 messages server-side. Outwait the API
+    # gateway's 30 s window so a slow page yields its answer (or the
+    # gateway's own 504) instead of a client timeout and a replayed read.
+    timeout = 35 if params["max"] > 25 else 20
+    data = api.call(api_url, "GET", BASE + "/messages?" + urlencode(params),
+                    timeout=timeout, debug=debug)
     messages = data.get("messages") or []
     if as_json:
         print_json(data)

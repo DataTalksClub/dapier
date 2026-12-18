@@ -14,7 +14,7 @@ import email
 import email.policy
 import io
 import json
-from threading import Barrier, Event
+import re
 from urllib.parse import unquote_plus
 
 import pytest
@@ -115,9 +115,17 @@ def _settle(canned, status, raw):
     return canned or {}
 
 
+def _batch_response_part(boundary, index, status, payload_bytes):
+    return (f"--{boundary}\r\ncontent-type: application/http\r\n"
+            f"content-id: <response-{index}>\r\n\r\n"
+            f"HTTP/1.1 {status} STATUS\r\ncontent-type: application/json\r\n\r\n"
+            ).encode() + payload_bytes + b"\r\n"
+
+
 @pytest.fixture
 def gmail_provider(monkeypatch):
     fake = ProviderFake()
+    fake.batch_calls = []
 
     def request(method, url, token, payload, *, transport=None):
         fake.calls.append({"method": method, "url": url, "token": token,
@@ -127,7 +135,30 @@ def gmail_provider(monkeypatch):
                 return _settle(canned, status, raw)
         raise AssertionError(f"unexpected provider call {method} {url}")
 
+    def batch_transport(method, url, *, headers, body, timeout=15):
+        # Serve a Gmail batch POST by answering each inner GET from the same
+        # canned routes individual provider calls use.
+        assert method == "POST" and url == gmail_ops.GMAIL_BATCH_URL
+        assert "multipart/mixed" in headers["content-type"]
+        token = headers["authorization"].split(" ", 1)[1]
+        inner = re.findall(r"GET (\S+)", body.decode())
+        fake.batch_calls.append({"urls": inner, "token": token})
+        boundary = "batch_fake"
+        parts = []
+        for index, path in enumerate(inner):
+            fake.calls.append({"method": "GET", "url": path, "token": token,
+                               "payload": None})
+            for want_method, fragment, canned, status, raw in reversed(fake.routes):
+                if want_method == "GET" and fragment in path:
+                    payload_bytes = raw if raw is not None else json.dumps(canned or {}).encode()
+                    parts.append(_batch_response_part(boundary, index, status, payload_bytes))
+                    break
+            else:
+                raise AssertionError(f"unexpected batch call GET {path}")
+        return 200, b"".join(parts) + f"--{boundary}--\r\n".encode()
+
     monkeypatch.setattr(gmail_ops.provider, "_request", request)
+    monkeypatch.setattr(gmail_ops.provider, "_default_transport", batch_transport)
     return fake
 
 
@@ -174,33 +205,90 @@ def test_gmail_list_search_expands_and_isolates_accounts(google_world, gmail_pro
     assert gmail_provider.calls[0]["token"] == "token-google-b"
 
 
-def test_gmail_list_overlaps_metadata_reads_and_preserves_page_order(google_world, monkeypatch):
-    concurrent_reads = Barrier(2, timeout=5)
-    second_read = Event()
-
-    def call(token, method, path):
-        assert token == "token-google-a"
-        assert method == "GET"
-        if path.startswith("/users/me/messages?"):
-            return {
-                "messages": [{"id": "m1"}, {"id": "m2"}],
-                "nextPageToken": "next",
-                "resultSizeEstimate": 42,
-            }
-        concurrent_reads.wait()
-        if path == "/users/me/messages/m2?format=metadata":
-            second_read.set()
-            return {"id": "m2"}
-        assert path == "/users/me/messages/m1?format=metadata"
-        assert second_read.wait(timeout=5)
-        return {"id": "m1"}
-
-    monkeypatch.setattr(gmail_ops, "_call", call)
+def test_gmail_list_batches_metadata_reads_and_preserves_page_order(google_world, gmail_provider):
+    gmail_provider.on("GET", "/users/me/messages?",
+                      {"messages": [{"id": "m1"}, {"id": "m2"}],
+                       "nextPageToken": "next", "resultSizeEstimate": 42})
+    gmail_provider.on("GET", "/messages/m1?format=metadata", {"id": "m1"})
+    gmail_provider.on("GET", "/messages/m2?format=metadata", {"id": "m2"})
     result = gmail_ops.list_messages(ACCOUNT_A, max_results=2)
     assert [message["id"] for message in result["messages"]] == ["m1", "m2"]
     assert result["count"] == 2
     assert result["next_page_token"] == "next"
     assert result["result_size_estimate"] == 42
+    # Both metadata reads rode one batch call, not two round trips.
+    assert len(gmail_provider.batch_calls) == 1
+    assert gmail_provider.batch_calls[0]["token"] == "token-google-a"
+    assert gmail_provider.batch_calls[0]["urls"] == [
+        "/gmail/v1/users/me/messages/m1?format=metadata",
+        "/gmail/v1/users/me/messages/m2?format=metadata",
+    ]
+
+
+def test_gmail_list_chunks_large_pages_into_batches(google_world, gmail_provider):
+    ids = [f"m{index}" for index in range(100)]
+    gmail_provider.on("GET", "/users/me/messages?",
+                      {"messages": [{"id": message_id} for message_id in ids]})
+    for message_id in ids:
+        gmail_provider.on("GET", f"/messages/{message_id}?format=metadata",
+                          {"id": message_id})
+    result = gmail_ops.list_messages(ACCOUNT_A, max_results=100)
+    assert [message["id"] for message in result["messages"]] == ids
+    assert result["count"] == 100
+    # 100 metadata reads ride 4 batch calls of BATCH_PAGE inner GETs each.
+    assert len(gmail_provider.batch_calls) == 4
+    assert all(len(call["urls"]) == gmail_ops.BATCH_PAGE
+               for call in gmail_provider.batch_calls)
+
+
+def test_gmail_batch_parts_map_out_of_order_responses_by_content_id():
+    boundary = "batch_x"
+    body = (_batch_response_part(boundary, 1, 200, json.dumps({"id": "m2"}).encode())
+            + _batch_response_part(boundary, 0, 200, json.dumps({"id": "m1"}).encode())
+            + f"--{boundary}--\r\n".encode())
+    parts = gmail_ops._batch_parts(body)
+    assert parts["0"] == (200, {"id": "m1"})
+    assert parts["1"] == (200, {"id": "m2"})
+
+
+def test_gmail_batch_failed_parts_fall_back_to_plain_reads(google_world, gmail_provider, monkeypatch):
+    gmail_provider.on("GET", "/users/me/messages?",
+                      {"messages": [{"id": "m1"}, {"id": "m2"}]})
+    gmail_provider.on("GET", "/messages/m1?format=metadata", {"id": "m1"})
+    gmail_provider.on("GET", "/messages/m2?format=metadata", {"id": "m2"})
+    original = gmail_ops.provider._default_transport
+
+    def failing_batch(method, url, *, headers, body, timeout=15):
+        status, raw = original(method, url, headers=headers, body=body, timeout=timeout)
+        # Break m2's part: a 500 with a non-JSON body.
+        text = raw.decode()
+        broken = text.replace("HTTP/1.1 200 STATUS\r\ncontent-type: application/json\r\n\r\n"
+                              + json.dumps({"id": "m2"}),
+                              "HTTP/1.1 500 STATUS\r\ncontent-type: text/plain\r\n\r\noops")
+        assert broken != text
+        return status, broken.encode()
+
+    monkeypatch.setattr(gmail_ops.provider, "_default_transport", failing_batch)
+    result = gmail_ops.list_messages(ACCOUNT_A, max_results=2)
+    assert [message["id"] for message in result["messages"]] == ["m1", "m2"]
+    # The failed part was re-read individually through the plain seam.
+    plain = [call for call in gmail_provider.calls
+             if call["url"].endswith("/users/me/messages/m2?format=metadata")
+             and call["url"].startswith("https://")]
+    assert len(plain) == 1
+
+
+def test_gmail_batch_top_level_quota_error_maps_to_429(google_world, gmail_provider, monkeypatch):
+    gmail_provider.on("GET", "/users/me/messages?",
+                      {"messages": [{"id": "m1"}, {"id": "m2"}]})
+
+    def throttled(method, url, *, headers, body, timeout=15):
+        return 403, json.dumps({"error": {"message": "User-rate limit exceeded"}}).encode()
+
+    monkeypatch.setattr(gmail_ops.provider, "_default_transport", throttled)
+    with pytest.raises(gmail_ops.GmailOpsError) as denied:
+        gmail_ops.list_messages(ACCOUNT_A, max_results=2)
+    assert denied.value.status == 429
 
 
 def test_gmail_account_resolution_errors_surface(google_world):
@@ -1070,3 +1158,17 @@ def test_gmail_bare_403_still_hints_at_scope(google_world, gmail_provider):
     with pytest.raises(gmail_ops.GmailOpsError) as denied:
         gmail_ops.list_messages(ACCOUNT_A)
     assert "lacks the Gmail scope" in str(denied.value)
+
+
+def test_gmail_batch_endpoint_failure_falls_back_to_plain_reads(google_world, gmail_provider, monkeypatch):
+    gmail_provider.on("GET", "/users/me/messages?",
+                      {"messages": [{"id": "m1"}, {"id": "m2"}]})
+    gmail_provider.on("GET", "/messages/m1?format=metadata", {"id": "m1"})
+    gmail_provider.on("GET", "/messages/m2?format=metadata", {"id": "m2"})
+
+    def broken(method, url, *, headers, body, timeout=15):
+        return 200, b"<html>not multipart</html>"
+
+    monkeypatch.setattr(gmail_ops.provider, "_default_transport", broken)
+    result = gmail_ops.list_messages(ACCOUNT_A, max_results=2)
+    assert [message["id"] for message in result["messages"]] == ["m1", "m2"]

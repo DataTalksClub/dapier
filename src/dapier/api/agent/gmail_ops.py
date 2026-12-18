@@ -20,6 +20,7 @@ original threadId are set from the replied-to message's headers.
 
 import base64
 import hashlib
+import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from email.utils import getaddresses
@@ -32,8 +33,12 @@ from ...engine.actions.email import _raw_message
 from . import google_accounts
 
 GMAIL_API_URL = "https://gmail.googleapis.com/gmail/v1"
+GMAIL_BATCH_URL = "https://gmail.googleapis.com/batch/gmail/v1"
 DEFAULT_PAGE_SIZE = 25
 MAX_PAGE_SIZE = 100
+# Message ids per batch call; Google recommends at most 50 Gmail calls per
+# batch, and 25 keeps each multipart response comfortably small.
+BATCH_PAGE = 25
 MESSAGE_METADATA_WORKERS = 6
 
 # System labels the CLI's mark-read/unread/archive flags map onto.
@@ -102,25 +107,27 @@ def _connection_and_token(account):
     return connection_id, connection, token
 
 
+def _ops_error(method, status, detail):
+    """The operator-facing error for a failed Gmail call, 403s mapped."""
+    hint = ""
+    if status == 403:
+        reason = detail.lower()
+        # Google also returns 403 when a user or project exhausts its quota.
+        if any(marker in reason for marker in ("quota", "rate limit", "ratelimit")):
+            status = 429
+        else:
+            hint = (" — the connection likely lacks the Gmail scope for this operation; "
+                    "update its scopes (dapier connections edit --scopes) and reconnect")
+    return GmailOpsError(f"Gmail {method} failed: {detail}{hint}", status=status)
+
+
 def _call(token, method, path, payload=None):
     """One Gmail REST call; DiscoveryError relays the provider's detail."""
     try:
         return provider._request(method, GMAIL_API_URL + path, token, payload)
     except provider.DiscoveryError as exc:
         detail = str(exc)
-        status = _status_from(detail)
-        hint = ""
-        if status == 403:
-            reason = detail.lower()
-            # Google also returns 403 when a user or project exhausts its quota.
-            if any(marker in reason for marker in ("quota", "rate limit", "ratelimit")):
-                status = 429
-            else:
-                hint = (" — the connection likely lacks the Gmail scope for this operation; "
-                        "update its scopes (dapier connections edit --scopes) and reconnect")
-        raise GmailOpsError(
-            f"Gmail {method} failed: {detail}{hint}",
-            status=status) from None
+        raise _ops_error(method, _status_from(detail), detail) from None
 
 
 def _b64url_encode(data):
@@ -244,6 +251,114 @@ def accounts(account=None):
     return {"accounts": found, "count": len(found)}
 
 
+def _metadata_path(message_id):
+    return f"/users/me/messages/{quote(str(message_id), safe='')}?format=metadata"
+
+
+def _batch_call(token, ids):
+    """One batch/gmail/v1 call: the raw multipart body for ``ids``' metadata."""
+    boundary = "dapier-gmail-batch"
+    parts = []
+    for index, message_id in enumerate(ids):
+        parts.append(
+            f"--{boundary}\r\n"
+            "content-type: application/http\r\n"
+            f"content-id: <{index}>\r\n\r\n"
+            f"GET /gmail/v1{_metadata_path(message_id)}\r\n\r\n")
+    body = ("".join(parts) + f"--{boundary}--\r\n").encode("ascii")
+    headers = {"authorization": f"Bearer {token}",
+               "content-type": f"multipart/mixed; boundary={boundary}"}
+    try:
+        status, raw = provider._default_transport(
+            "POST", GMAIL_BATCH_URL, headers=headers, body=body)
+    except Exception as exc:
+        status = getattr(exc, "code", None)
+        if not isinstance(status, int):
+            raise GmailOpsError(
+                f"Gmail batch request unreachable: {type(exc).__name__}",
+                status=502) from None
+        raw = exc.read() if hasattr(exc, "read") else b""
+    if status >= 300:
+        detail = provider._error_detail(status, raw)
+        raise _ops_error("GET", status,
+                         f"provider returned HTTP {status}{': ' + detail if detail else ''}")
+    return raw
+
+
+def _batch_parts(raw):
+    """{content-id: (status, payload dict or None)} from a multipart body."""
+    text = (raw or b"").decode("utf-8", "replace").replace("\r\n", "\n")
+    stripped = text.lstrip("\n")
+    delimiter = stripped.split("\n", 1)[0].strip()
+    if not delimiter.startswith("--"):
+        raise GmailOpsError("Gmail batch response is not multipart", status=502)
+    found = {}
+    for part in stripped.split(delimiter)[1:]:
+        if part.startswith("--"):
+            break
+        outer, _, embedded = part.lstrip("\n").partition("\n\n")
+        content_id = None
+        for line in outer.splitlines():
+            name, _, value = line.partition(":")
+            if name.strip().lower() == "content-id":
+                # Responses echo the request's <id> as <response-id>.
+                content_id = value.strip().lstrip("<").rstrip(">")
+                content_id = content_id[len("response-"):] if content_id.startswith("response-") else content_id
+        status_line, _, remainder = embedded.partition("\n")
+        match = re.match(r"HTTP/[^ ]+ (\d{3})", status_line.strip())
+        part_status = int(match.group(1)) if match else 0
+        payload_text = remainder.partition("\n\n")[2].strip()
+        try:
+            payload = json.loads(payload_text or "{}")
+        except ValueError:
+            payload = None
+        if content_id is not None:
+            found[content_id] = (part_status, payload if isinstance(payload, dict) else None)
+    return found
+
+
+def _messages_metadata(token, ids):
+    """format=metadata for every id, in page order.
+
+    Gmail's list endpoints return only ids; expanding each one as its own
+    HTTPS round trip made large pages (max 100) overrun the API gateway's
+    30 s window, so the reads ride ``batch/gmail/v1`` — BATCH_PAGE inner GETs
+    per call. Parts that fail (a transient 429, an expired id), or a batch
+    call that fails outright, are retried once as plain reads, which also
+    surface a persistent failure properly.
+    """
+    if not ids:
+        return []
+    found = {}
+    if len(ids) > 1:
+        for start in range(0, len(ids), BATCH_PAGE):
+            chunk = ids[start:start + BATCH_PAGE]
+            try:
+                parts = _batch_parts(_batch_call(token, chunk))
+            except GmailOpsError as exc:
+                if exc.status == 429:
+                    raise
+                # The batch endpoint itself failed; the plain reads below
+                # still answer the page and report a real failure properly.
+                break
+            for index, message_id in enumerate(chunk):
+                status, payload = parts.get(str(index), (0, None))
+                if status == 200 and payload is not None:
+                    found[message_id] = payload
+    missing = [message_id for message_id in ids if message_id not in found]
+    if missing:
+        def metadata(message_id):
+            return _call(token, "GET", _metadata_path(message_id))
+
+        if len(missing) > 1:
+            with ThreadPoolExecutor(max_workers=MESSAGE_METADATA_WORKERS) as pool:
+                fetched = list(pool.map(metadata, missing))
+        else:
+            fetched = [metadata(missing[0])]
+        found.update(zip(missing, fetched))
+    return [found[message_id] for message_id in ids]
+
+
 def list_messages(account, query=None, label_ids=None, max_results=DEFAULT_PAGE_SIZE,
                   page_token=None):
     """Search/list the mailbox; every stub expanded to a compact view."""
@@ -254,20 +369,10 @@ def list_messages(account, query=None, label_ids=None, max_results=DEFAULT_PAGE_
     if label_ids:
         extra["labelIds"] = ",".join(str(label) for label in label_ids)
     data = _call(token, "GET", f"/users/me/messages?{_page_params(max_results, page_token, extra)}")
-    stubs = [entry for entry in data.get("messages") or [] if isinstance(entry, dict) and entry.get("id")]
-
-    def metadata(stub):
-        full = _call(token, "GET",
-                     f"/users/me/messages/{quote(str(stub['id']), safe='')}?format=metadata")
-        return _message_view(full, include_text=False)
-
-    if len(stubs) > 1:
-        # Gmail lists only IDs. Overlap the metadata reads to fit large pages
-        # within the API timeout, retaining Gmail's result order.
-        with ThreadPoolExecutor(max_workers=MESSAGE_METADATA_WORKERS) as pool:
-            messages = list(pool.map(metadata, stubs))
-    else:
-        messages = [metadata(stub) for stub in stubs]
+    ids = [str(entry["id"]) for entry in data.get("messages") or []
+           if isinstance(entry, dict) and entry.get("id")]
+    messages = [_message_view(full, include_text=False)
+                for full in _messages_metadata(token, ids)]
     return {
         "messages": messages,
         "count": len(messages),
