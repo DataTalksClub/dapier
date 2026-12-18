@@ -201,51 +201,81 @@ def needs_refresh(session, now=None):
     return int(session.get("expires_at") or 0) - REFRESH_MARGIN_SECONDS <= now
 
 
+class RefreshError(Exception):
+    """The stored session could not be refreshed; the message says why.
+
+    ``transient`` marks a failure that says nothing about the session
+    (the issuer was unreachable, another process held the lock): the stored
+    session is untouched and the same command can simply be run again.
+    """
+
+    def __init__(self, message, transient=False):
+        super().__init__(message)
+        self.transient = transient
+
+
 def _refresh_issuer(session, transport=None):
     issuer = _issuer()
     presented = session.get("refresh_token")
-    with issuer.refresh_lock(config.session_file()):
-        # Another process may have rotated while we waited for the lock:
-        # its refresh token is now the only valid one.
-        stored = config.load_session() or {}
-        if (stored.get("kind") == "issuer" and stored.get("refresh_token")
-                and stored.get("refresh_token") != presented):
-            session.clear()
-            session.update(stored)
-            return session
-        try:
+    if not presented:
+        raise RefreshError("the stored session has no refresh token")
+    base = issuer.issuer_base(session.get("issuer"))
+    try:
+        with issuer.refresh_lock(config.session_file()):
+            # Another process may have rotated while we waited for the lock:
+            # its refresh token is now the only valid one.
+            stored = config.load_session() or {}
+            if (stored.get("kind") == "issuer" and stored.get("refresh_token")
+                    and stored.get("refresh_token") != presented):
+                session.clear()
+                session.update(stored)
+                return session
             payload = issuer.refresh(
                 presented, session.get("resource") or DEFAULT_RESOURCE,
                 issuer=session.get("issuer"), transport=transport,
             )
-        except issuer.IssuerError:
-            return None
-        except (OSError, urllib.error.URLError):
-            return None
-        fresh = issuer.session_from_tokens(payload)
-        fresh["issuer"] = session.get("issuer") or fresh["issuer"]
-        fresh["resource"] = fresh.get("resource") or session.get("resource")
-        if not fresh.get("refresh_token"):
-            fresh["refresh_token"] = presented
-        session.clear()
-        session.update(fresh)
-        config.save_session(session)
-        return session
+            fresh = issuer.session_from_tokens(payload)
+            fresh["issuer"] = session.get("issuer") or fresh["issuer"]
+            fresh["resource"] = fresh.get("resource") or session.get("resource")
+            if not fresh.get("refresh_token"):
+                fresh["refresh_token"] = presented
+            session.clear()
+            session.update(fresh)
+            config.save_session(session)
+            return session
+    except issuer.IssuerError as exc:
+        # lock_timeout never reached the issuer; anything else is its refusal.
+        raise RefreshError(str(exc).rstrip("."),
+                           transient=exc.code == "lock_timeout") from None
+    except issuer.TRANSIENT + (OSError,) as exc:
+        raise RefreshError(
+            f"could not reach the DTC issuer at {base} ({_network_detail(exc)})",
+            transient=True,
+        ) from None
 
 
 def refresh_session(api_url, session, transport=None):
-    """Refresh the session in place. Returns the session or None."""
+    """Refresh the session in place and return it.
+
+    Returns None only for a session kind that has no refresh path. A
+    refresh that was attempted and failed raises ``RefreshError`` with the
+    reason, so callers never mistake it for "not signed in".
+    """
     if not session:
         return None
     if session.get("kind") == "issuer":
         return _refresh_issuer(session, transport=transport)
     if session.get("kind") == "device":
-        status, data = _post_json(
-            f"{api_url.rstrip('/')}/api/agent/device/refresh", {},
-            bearer=session.get("token"),
-        )
+        url = f"{api_url.rstrip('/')}/api/agent/device/refresh"
+        try:
+            status, data = _post_json(url, {}, bearer=session.get("token"))
+        except (OSError, urllib.error.URLError) as exc:
+            raise RefreshError(f"could not reach {url} ({_network_detail(exc)})",
+                               transient=True) from None
         if status != 200 or not data.get("token"):
-            return None
+            reason = str(data.get("error") or "no session returned").rstrip(".")
+            raise RefreshError(f"the API refused the device session (HTTP {status}: {reason})",
+                               transient=status >= 500)
         session.update({
             "token": data["token"],
             "expires_at": int(data.get("expires_at") or 0),
@@ -263,7 +293,8 @@ def describe(session):
     if not session:
         return {"signed_in": False}
     now = int(time.time())
-    access_expired = int(session.get("expires_at", 0)) <= now
+    expires_at = int(session.get("expires_at") or 0)
+    access_expired = expires_at <= now
     refreshable = session.get("kind") == "issuer" and bool(session.get("refresh_token"))
     kinds = {"issuer": "shared issuer", "device": "legacy device session"}
     return {
@@ -273,5 +304,7 @@ def describe(session):
         "kind": kinds.get(session.get("kind"), "legacy ID token"),
         "issuer": session.get("issuer") or "",
         "refreshable": refreshable,
+        "expires_at": expires_at,
+        "access_expired": access_expired,
         "expired": access_expired and not refreshable,
     }

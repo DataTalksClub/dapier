@@ -265,8 +265,10 @@ def test_issuer_refresh_refused_means_sign_in_again(isolated_home):
     config.save_session({"kind": "issuer", "issuer": ISSUER, "resource": RESOURCE,
                          "access_token": "old", "refresh_token": "mcpr_1", "expires_at": 1})
     post, _ = issuer_transport({"/oauth/token": (400, {"error": "invalid_grant"})})
-    assert auth.refresh_session("https://dapier.dtcdev.click", config.load_session(),
-                                transport=post) is None
+    with pytest.raises(auth.RefreshError, match="invalid_grant") as failure:
+        auth.refresh_session("https://dapier.dtcdev.click", config.load_session(),
+                             transport=post)
+    assert failure.value.transient is False
 
 
 def test_api_call_refreshes_an_expiring_issuer_token_first(isolated_home, monkeypatch):
@@ -390,11 +392,14 @@ def test_main_auth_status_exit_codes(isolated_home, capsys):
     assert "id_token" not in out and "\"x\"" not in out
 
 
-def test_auth_status_for_an_issuer_session(isolated_home, capsys):
+def test_auth_status_for_an_issuer_session(isolated_home, capsys, monkeypatch):
     config.save_session({"kind": "issuer", "issuer": ISSUER, "access_token": "secret-a",
                          "refresh_token": "secret-r", "subject": "Google_1",
                          "email": "op@datatalks.club", "expires_at": 1})
-    # An expired access token with a refresh token is still a live session.
+    # An expired access token with a refresh token is still a live session,
+    # once status has proven it by refreshing.
+    monkeypatch.setattr(auth, "refresh_session",
+                        lambda api_url, session, transport=None: session.update(expires_at=4102444800))
     assert main.main(["auth", "status"]) == 0
     out, _ = capsys.readouterr()
     assert "op@datatalks.club" in out and "shared issuer" in out and ISSUER in out

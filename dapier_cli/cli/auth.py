@@ -1,5 +1,7 @@
 """The `dapier auth` noun: shared-issuer sign-in, status, logout."""
 
+import time
+
 from .. import auth, config
 
 GROUPS = ("auth",)
@@ -27,10 +29,27 @@ def run(args, api_url, debug=None, child=None):
         if not info["signed_in"]:
             print("Not signed in. Run `dapier auth login`.")
             return 3
+        session = config.load_session()
+        if auth.needs_refresh(session):
+            # Status must match what the next command will experience, so
+            # an expired access token is refreshed here, not assumed good.
+            try:
+                auth.refresh_session(api_url, session)
+            except auth.RefreshError as exc:
+                hint = ("the stored session is unchanged; try again" if exc.transient
+                        else "run `dapier auth login`")
+                print(f"Signed in as {info.get('email')} ({info.get('subject')}); "
+                      f"session refresh failed: {exc}; {hint}.")
+                return 3
+            info = auth.describe(session)
+            info["just_refreshed"] = True
         if info["expired"]:
             state = "expired; run `dapier auth login`"
         elif info["refreshable"]:
-            state = f"valid ({info['kind']} {info['issuer']}, refreshable)"
+            until = time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(info["expires_at"]))
+            fresh = "refreshed just now, " if info.get("just_refreshed") else ""
+            state = (f"valid ({info['kind']} {info['issuer']}, {fresh}access token until "
+                     f"{until}, refreshable)")
         else:
             state = f"valid ({info['kind']})"
         print(f"Signed in as {info.get('email')} ({info.get('subject')}); session {state}.")

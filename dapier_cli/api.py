@@ -85,17 +85,40 @@ def call(api_url, method, path, body=None, timeout=20, debug=False):
         usagelog.note_api(method, path, started, data)
 
 
+def _refresh(api_url, session):
+    """Refresh the session, turning a failure into an error that says why."""
+    try:
+        return auth.refresh_session(api_url, session)
+    except auth.RefreshError as exc:
+        if exc.transient:
+            # Nothing is wrong with the session itself: no 401, no login hint.
+            raise ApiError(f"Session refresh failed: {exc}. The stored session is "
+                           "unchanged; run the command again.") from None
+        raise ApiError(f"Session refresh failed: {exc}. Run `dapier auth login` "
+                       "to sign in again.", status=401) from None
+
+
 def _call(api_url, method, path, body, timeout, debug):
     session = config.load_session()
     if not session or not session_bearer(session):
         raise ApiError("Not signed in; run `dapier auth login`", status=401)
+    # At most one refresh per command: a refresh token is single-use, and
+    # presenting it twice makes the issuer revoke the whole session family.
+    refreshed = False
     if auth.needs_refresh(session):
-        auth.refresh_session(api_url, session)
+        _refresh(api_url, session)
+        refreshed = True
     status, data = _request(api_url, method, path, session, body, timeout, debug)
-    if status == 401 and auth.refresh_session(api_url, session):
+    if status == 401 and not refreshed and _refresh(api_url, session):
+        refreshed = True
         status, data = _request(api_url, method, path, session, body, timeout, debug)
     if status == 401:
-        raise ApiError("Not signed in; run `dapier auth login`", status=401)
+        reason = str(data.get("error") or "HTTP 401").rstrip(".")
+        if refreshed:
+            raise ApiError(f"The API rejected the session right after a successful refresh "
+                           f"({reason}). Run `dapier auth login` to sign in again.", status=401)
+        raise ApiError(f"The stored session was rejected ({reason}) and cannot be refreshed; "
+                       "run `dapier auth login`", status=401)
     if status == 403:
         raise ApiError(data.get("error") or "Denied", status=403)
     if status == 404:
