@@ -11,7 +11,8 @@ leaves the machine: the logging code opens no socket, and the only reader is
 `~/.local/state/dapier/usage.jsonl` (`$XDG_STATE_HOME/dapier/usage.jsonl`
 when set). Override the path with `DAPIER_USAGE_LOG_FILE`; turn logging off
 with `DAPIER_USAGE_LOG=0`. The file is owner-only (0600) and rolls to
-`usage.jsonl.1` once it passes 20 MB.
+`usage.jsonl.1` once it passes 20 MB. Test runs (pytest) do not log
+unless they name their own file.
 
 ## Record
 

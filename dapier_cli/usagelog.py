@@ -67,8 +67,13 @@ _state = None
 
 
 def enabled():
-    return os.environ.get("DAPIER_USAGE_LOG", "").strip().lower() not in (
-        "0", "false", "off", "no")
+    if os.environ.get("DAPIER_USAGE_LOG", "").strip().lower() in ("0", "false", "off", "no"):
+        return False
+    # A test run (any lane, including CLI subprocesses it spawns) must not
+    # write into the real log; tests that exercise logging name their own file.
+    if "PYTEST_CURRENT_TEST" in os.environ and not os.environ.get("DAPIER_USAGE_LOG_FILE"):
+        return False
+    return True
 
 
 def log_file():

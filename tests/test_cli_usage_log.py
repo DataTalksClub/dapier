@@ -322,3 +322,15 @@ def test_stats_with_no_log(usage_log, capsys):
     assert "No CLI invocations recorded" in out
     # The stats call itself is an invocation and is logged.
     assert _records(usage_log)[0]["subcommand"] == "stats"
+
+
+def test_test_runs_never_write_the_real_log(monkeypatch, tmp_path, capsys):
+    # Plugin test lanes have no fixture switching the log off: under pytest
+    # it stays off unless a test names its own file.
+    monkeypatch.delenv("DAPIER_USAGE_LOG", raising=False)
+    monkeypatch.delenv("DAPIER_USAGE_LOG_FILE", raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(commands.api, "call", lambda *args, **kwargs: {"usage": []})
+    assert usagelog.enabled() is False
+    assert main.main(["usage"]) == 0
+    assert not (tmp_path / "dapier").exists()
