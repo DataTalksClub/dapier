@@ -17,6 +17,18 @@ def register(sub):
     usage_p = sub.add_parser("usage", help="Task usage rollup: tasks per workflow per month")
     usage_p.add_argument("--months", type=int, default=12,
                          help="How many months of rollup to show (default 12, max 24)")
+    usage_sub = usage_p.add_subparsers(dest="command")
+    stats_p = usage_sub.add_parser(
+        "stats",
+        help="Aggregates from this machine's local CLI usage log: top commands, "
+             "query shapes, error rates, slow calls (reads a local file only)")
+    stats_p.add_argument("--days", type=int, default=30,
+                         help="Window size in days (default 30; 0 = everything)")
+    stats_p.add_argument("--top", type=int, default=10,
+                         help="Rows per section (default 10)")
+    stats_p.add_argument("--slow-ms", type=int, default=5000,
+                         help="A call at or above this duration is slow (default 5000)")
+    stats_p.add_argument("--json", action="store_true", help="Print the aggregates as JSON")
     quota_p = sub.add_parser("quota", help="Monthly task quota: the budget action steps run against")
     quota_sub = quota_p.add_subparsers(dest="command")
     quota_sub.add_parser("show", help="Show the limit and this month's standing (default)")
@@ -41,6 +53,9 @@ def run(args, api_url, debug, child=None):
         return commands.overview(api_url, debug, section=args.section)
     if args.group == "costs":
         return commands.costs(api_url, debug, months=args.months)
+    if args.group == "usage" and getattr(args, "command", None) == "stats":
+        return commands.usage_stats(days=args.days, top=args.top,
+                                    slow_ms=args.slow_ms, as_json=args.json)
     if args.group == "usage":
         return commands.usage(api_url, debug, months=args.months)
     if args.group == "quota":

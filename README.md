@@ -231,6 +231,10 @@ More on a phone) to list, filter, set and delete its keys. The CLI reaches the s
 `dapier workflows`, `dapier runs`, `dapier connections`, `dapier storage`,
 `dapier quota`, `dapier errors send-digest`, and `dapier audit`.
 
+The CLI also keeps a local usage log of its own invocations —
+`dapier usage stats` summarizes it; see
+[docs/cli-usage-log.md](docs/cli-usage-log.md).
+
 Open `https://dapier.dtcdev.click` and sign in through shared authentication.
 Session signing material comes from the DataOps team secrets store entry
 `dapier.admin`; provider secrets are read using DynamoDB GetItem and KMS

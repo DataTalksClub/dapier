@@ -10,7 +10,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import auth, config
+from . import auth, config, usagelog
 
 
 class ApiError(Exception):
@@ -75,6 +75,17 @@ def session_bearer(session):
 
 def call(api_url, method, path, body=None, timeout=20, debug=False):
     """Call the agent API, refreshing the session once on 401."""
+    started = time.monotonic()
+    data = None
+    try:
+        data = _call(api_url, method, path, body, timeout, debug)
+        return data
+    finally:
+        # Local usage log only: timing and the result count, never a payload.
+        usagelog.note_api(method, path, started, data)
+
+
+def _call(api_url, method, path, body, timeout, debug):
     session = config.load_session()
     if not session or not session_bearer(session):
         raise ApiError("Not signed in; run `dapier auth login`", status=401)

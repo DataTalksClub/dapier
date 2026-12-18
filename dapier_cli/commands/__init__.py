@@ -21,6 +21,7 @@ from .overview import *
 from .runs import *
 from .audit import *
 from .usage import *
+from .usage_stats import *
 from .inbox import *
 from .storage import *
 from .oauth_clients import *

@@ -21,6 +21,14 @@ def _no_live_slack(monkeypatch):
     monkeypatch.setattr(slack_tokens, "_default_transport", offline)
 
 
+@pytest.fixture(autouse=True)
+def _no_usage_log(monkeypatch):
+    """CLI tests never append to the developer's real usage log; the usage
+    log tests switch it back on against a temp file."""
+    monkeypatch.setenv("DAPIER_USAGE_LOG", "0")
+    monkeypatch.delenv("DAPIER_USAGE_LOG_FILE", raising=False)
+
+
 @contextmanager
 def fake_logic_time(clock=None):
     """One fake clock across the three logic_pkg modules that read it.

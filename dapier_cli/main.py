@@ -6,7 +6,7 @@ implementations live in dapier_cli.commands.
 
 import sys
 
-from . import auth, config
+from . import auth, config, usagelog
 from .api import ApiError
 from .cli import build_parser, dispatch
 
@@ -26,12 +26,39 @@ def main(argv=None):
     if "--" in raw:
         index = raw.index("--")
         raw, child = raw[:index], raw[index + 1:]
-    args = build_parser().parse_args(raw)
+    # Every invocation leaves one line in the local usage log (see
+    # dapier_cli/usagelog.py) — including rejected and crashed ones.
+    usagelog.begin(raw, child)
+    parser = None
+    code = None
+    try:
+        parser = build_parser()
+        code = _run(parser, raw, child)
+        return code
+    except SystemExit as exc:
+        code = exc.code
+        raise
+    except KeyboardInterrupt:
+        code = 130
+        usagelog.note_error("interrupted")
+        raise
+    except BaseException as exc:
+        code = 1
+        usagelog.note_error(f"exception:{type(exc).__name__}", str(exc))
+        raise
+    finally:
+        usagelog.finish(code, parser)
+
+
+def _run(parser, raw, child):
+    args = parser.parse_args(raw)
+    usagelog.note_parsed(parser, args)
     api_url = config.api_url(args.api_url)
     debug = args.debug
     try:
         return dispatch(args, api_url, debug, child=child)
     except ApiError as exc:
+        usagelog.note_error(usagelog.api_error_class(exc), str(exc), exc.status)
         print(f"Error: {exc}")
         if exc.status == 401:
             return 3
@@ -39,6 +66,7 @@ def main(argv=None):
             return 4
         return 5
     except auth.LoginError as exc:
+        usagelog.note_error("login_error", str(exc))
         print(f"Error: {exc}")
         return 3
     return 2
