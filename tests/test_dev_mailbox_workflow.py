@@ -148,9 +148,10 @@ def test_dev_mailbox_definition():
         "post-oncall-ingest", "check-grokbot-usage", "refresh-hub-token",
         "notify-hub-session", "post-webhook",
     ]
-    assert all(a.get("on_error") == "continue"
-               for a in steps if a.get("type") == "http_request"
-               and a.get("id") in ("post-webhook", "post-oncall-ingest"))
+    assert next(a for a in steps if a.get("id") == "post-oncall-ingest")["on_error"] == "continue"
+    # A rejected wake reads skipped, so the run completes (verify-delivery
+    # still fails it on a transient webhook error).
+    assert next(a for a in steps if a.get("id") == "post-webhook")["on_fail"] == "continue"
     oncall_action = next(a for a in steps if a.get("id") == "post-oncall-ingest")
     assert oncall_action["url"] == "{steps.get-oncall-url.output.value}"
     assert oncall_action["headers"]["X-Delivery-Id"] == "{steps.oncall-delivery-id.output.result}"
@@ -663,8 +664,9 @@ def test_dev_mailbox_delivery_verifier_requires_ingest_and_routed_leg():
         _verify_dev(steps)
 
 
+@pytest.mark.parametrize("leg_status", ["skipped", "failed"])
 @pytest.mark.parametrize("code", [400, 401, 403, 404, 410])
-def test_dev_mailbox_verifier_tolerates_a_dead_developer_webhook(code):
+def test_dev_mailbox_verifier_tolerates_a_dead_developer_webhook(code, leg_status):
     """A webhook that permanently rejects the wake (the Cursor automation
     behind webhook_url answers HTTP 400 "Automation ... is disabled") must
     not fail the run when the mail already reached Hub: retries cannot fix
@@ -673,7 +675,7 @@ def test_dev_mailbox_verifier_tolerates_a_dead_developer_webhook(code):
     steps = {
         "route": completed | {"output": {"branch": "else"}},
         "route.else.wake-webhook.then.post-webhook": {
-            "status": "failed", "output": {},
+            "status": leg_status, "output": {},
             "error": f"http_request returned HTTP {code}"},
         "decide-grok-route": _decide_step("webhook", "grokbot_usage_unavailable"),
         "post-oncall-ingest": completed,
@@ -701,7 +703,7 @@ def test_dev_mailbox_verifier_retries_a_transient_webhook_failure(error):
     steps = {
         "route": completed | {"output": {"branch": "else"}},
         "route.else.wake-webhook.then.post-webhook": {
-            "status": "failed", "output": {}, "error": error},
+            "status": "skipped", "output": {}, "error": error},
         "decide-grok-route": _decide_step("webhook"),
         "post-oncall-ingest": completed,
     }

@@ -608,7 +608,10 @@ actions:
             auth_token: "{steps.get-token.output.value}"
             content_type: application/json
             body: "{steps.dev-payload.output.result}"
-            on_error: continue
+            # on_fail records a failed wake as skipped (error kept), so a
+            # webhook that permanently rejects it leaves a completed run;
+            # verify-delivery still fails the run on a transient error.
+            on_fail: continue
         else: []
   - id: principal-delivery-check
     type: code
@@ -699,7 +702,7 @@ actions:
       # 5xx, 408 and 429 stay loud so a transient outage is retried.
       import re as _re
       _code = _re.search(r"HTTP (\d{3})", str(leg_step.get("error") or ""))
-      wake_rejected = (route == "webhook" and leg_step.get("status") == "failed"
+      wake_rejected = (route == "webhook" and leg_step.get("status") in ("failed", "skipped")
                        and _code is not None
                        and 400 <= int(_code.group(1)) < 500
                        and int(_code.group(1)) not in (408, 429))
