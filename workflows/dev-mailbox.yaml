@@ -677,8 +677,9 @@ actions:
       # webhook, or the Dev role's sticky Hub session when GrokBot usage
       # was below threshold). Any leg that did not complete fails the run
       # so Dapier retries the event — and once retries are exhausted, the
-      # failure notice reaches dev@. A webhook fired only as the ingest
-      # fallback (route=webhook with reason oncall_ingest_failed_fallback)
+      # failure notice reaches dev@ (except a webhook that permanently
+      # rejects the wake, see wake_rejected below). A webhook fired only as
+      # the ingest fallback (route=webhook, reason oncall_ingest_failed_fallback)
       # does not mask the ingest failure: the ingest leg is still required
       # here, so the run stays loud.
       route_output = ((steps.get("route") or {}).get("output") or {})
@@ -687,9 +688,24 @@ actions:
       leg = {"hub_session": "route.then.notify-hub-session",
              "webhook": "route.else.wake-webhook.then.post-webhook"}.get(route)
       failed = []
+      leg_step = (steps.get(leg) or {}) if leg is not None else {}
+      # A Developer webhook that rejects the wake with a permanent 4xx (the
+      # Cursor automation behind webhook_url answers HTTP 400 "Automation
+      # ... is disabled" while it is switched off; 401/403/404 for a
+      # revoked token or deleted automation) is a dead target: retrying the
+      # event cannot fix it, and the mail is already in Hub through the
+      # oncall ingest. Record it instead of failing the run; principal
+      # mail still raises the [dev-mail-undelivered] alert above. Timeouts,
+      # 5xx, 408 and 429 stay loud so a transient outage is retried.
+      import re as _re
+      _code = _re.search(r"HTTP (\d{3})", str(leg_step.get("error") or ""))
+      wake_rejected = (route == "webhook" and leg_step.get("status") == "failed"
+                       and _code is not None
+                       and 400 <= int(_code.group(1)) < 500
+                       and int(_code.group(1)) not in (408, 429))
       if route not in ("hub_session", "webhook", "none"):
           failed.append("decide-grok-route")
-      elif leg is not None and (steps.get(leg) or {}).get("status") != "completed":
+      elif leg is not None and leg_step.get("status") != "completed" and not wake_rejected:
           failed.append(leg)
       # Hub answers 409 delivery_id_conflict when it already holds a
       # delivery under this X-Delivery-Id (sha256 of the message id) and the
@@ -712,5 +728,6 @@ actions:
                 "oncall_ingest": ("skipped" if ingest_skipped else
                                   "already_delivered" if ingest_duplicate else "completed"),
                 "work_handler": str(check.get("work_handler") or ""),
-                "developer_wake": str(check.get("developer_wake") or "")}
+                "developer_wake": ("rejected (" + str(leg_step.get("error") or "") + ")"
+                                   if wake_rejected else str(check.get("developer_wake") or ""))}
 

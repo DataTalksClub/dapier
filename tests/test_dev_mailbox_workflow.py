@@ -663,6 +663,65 @@ def test_dev_mailbox_delivery_verifier_requires_ingest_and_routed_leg():
         _verify_dev(steps)
 
 
+@pytest.mark.parametrize("code", [400, 401, 403, 404, 410])
+def test_dev_mailbox_verifier_tolerates_a_dead_developer_webhook(code):
+    """A webhook that permanently rejects the wake (the Cursor automation
+    behind webhook_url answers HTTP 400 "Automation ... is disabled") must
+    not fail the run when the mail already reached Hub: retries cannot fix
+    it and every wake mail would raise a Run failed alert."""
+    completed = {"status": "completed", "output": {}}
+    steps = {
+        "route": completed | {"output": {"branch": "else"}},
+        "route.else.wake-webhook.then.post-webhook": {
+            "status": "failed", "output": {},
+            "error": f"http_request returned HTTP {code}"},
+        "decide-grok-route": _decide_step("webhook", "grokbot_usage_unavailable"),
+        "post-oncall-ingest": completed,
+    }
+    result = _verify_dev(steps)["result"]
+    assert result["routed_to"] == "webhook"
+    assert result["oncall_ingest"] == "completed"
+    assert result["developer_wake"] == f"rejected (http_request returned HTTP {code})"
+    # The mail is not in Hub either: the ingest failure still fails the run.
+    steps["post-oncall-ingest"] = {"status": "failed", "output": {},
+                                   "error": "http_request returned HTTP 503"}
+    with pytest.raises(RuntimeError, match="post-oncall-ingest") as exc_info:
+        _verify_dev(steps)
+    assert "post-webhook" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("error", [
+    "http_request returned HTTP 503",
+    "http_request returned HTTP 429",
+    "http_request returned HTTP 408",
+    "The read operation timed out",
+])
+def test_dev_mailbox_verifier_retries_a_transient_webhook_failure(error):
+    completed = {"status": "completed", "output": {}}
+    steps = {
+        "route": completed | {"output": {"branch": "else"}},
+        "route.else.wake-webhook.then.post-webhook": {
+            "status": "failed", "output": {}, "error": error},
+        "decide-grok-route": _decide_step("webhook"),
+        "post-oncall-ingest": completed,
+    }
+    with pytest.raises(RuntimeError, match="post-webhook"):
+        _verify_dev(steps)
+
+
+def test_dev_mailbox_verifier_keeps_a_failed_hub_session_notify_loud():
+    completed = {"status": "completed", "output": {}}
+    steps = {
+        "route": completed | {"output": {"branch": "then"}},
+        "route.then.notify-hub-session": {"status": "failed", "output": {},
+                                          "error": "http_request returned HTTP 400"},
+        "decide-grok-route": _decide_step("hub_session", "grokbot_below_threshold"),
+        "post-oncall-ingest": completed,
+    }
+    with pytest.raises(RuntimeError, match="notify-hub-session"):
+        _verify_dev(steps)
+
+
 def test_dev_mailbox_verifier_counts_oncall_409_as_already_delivered():
     """A retry whose first attempt reached Hub gets 409 delivery_id_conflict
     (same X-Delivery-Id, different body digest): the email is already in
