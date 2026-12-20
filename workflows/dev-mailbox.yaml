@@ -183,6 +183,7 @@ actions:
       PLUS_ALLOW = 3                # mails per (sender, tag family) per window delivered
 
       payload = ((steps.get("format-email") or {}).get("output") or {}).get("result") or {}
+      lowered_from = str(payload.get("from") or "").strip().lower()
       subject = str(payload.get("subject") or "")
       full_text = str(payload.get("text") or "")
       text = full_text[:4000]
@@ -281,7 +282,9 @@ actions:
           # hub-oncall-watchdog: the oncall drain itself is down, so the
           # routine path would never be seen. Wake Developer directly.
           output = {"wake": True, "reason": "hub_drain_down"}
-      elif "telegram-relay-deadman" in lowered_subject:
+      elif ("telegram-relay-deadman" in lowered_subject
+            or "telegram-relay-deadman@" in lowered_from
+            or "telegram relay heartbeat" in lowered_subject):
           # N5: 18-26 mails/day. One episode = one delivered alert: open on the
           # 3rd consecutive deadman mail, close on a green mail >=5m after the
           # last failure, one reminder per 24h. Infra only, never wakes.

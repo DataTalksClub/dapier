@@ -1,0 +1,110 @@
+id: telegram-relay-deadman
+enabled: false
+description: >-
+  Retired dead-man switch for the Telegram relay supervisor on the Grok Bot box
+  (created in intake d978e100; disabled with its 5-minute schedule under t1885u,
+  intake fa0ad07a, after assistant rooms moved to Muse VMs on 2026-12-12 and all
+  Grok Bot routines including Orin's telegram-inbox were paused on 2026-12-19).
+triggers:
+  - connector: webhook
+    event: request.received
+    filters:
+      hook:
+        equals: telegram-relay-heartbeat
+  - connector: schedule
+    event: schedule.triggered
+    filters:
+      schedule:
+        equals: telegram-relay-deadman
+actions:
+  - id: get-last
+    key: last_seen
+    type: storage_get
+  - id: get-alerted
+    key: last_alert
+    type: storage_get
+  - id: decide
+    type: code
+    code: |
+      from datetime import datetime, timezone
+      STALE_AFTER = 300
+      REPEAT_EVERY = 3600
+      def parse(v):
+          try:
+              return datetime.fromisoformat(str(v))
+          except Exception:
+              return None
+      now = datetime.now(timezone.utc)
+      body = input.get("body") if isinstance(input.get("body"), dict) else {}
+      is_ping = body.get("source") == "telegram-bridge"
+      last = parse(((steps.get("get-last") or {}).get("output") or {}).get("value"))
+      last_alert = parse(((steps.get("get-alerted") or {}).get("output") or {}).get("value"))
+      age = int((now - last).total_seconds()) if last else None
+      stale = (not is_ping) and (age is None or age > STALE_AFTER)
+      alert = stale and (last_alert is None or (now - last_alert).total_seconds() >= REPEAT_EVERY)
+      recover = is_ping and last_alert is not None
+      host = str(body.get("host") or "")[:100]
+      output = {
+          "mode": "ping" if is_ping else "check",
+          "now": now.isoformat(timespec="seconds"),
+          "age": age if age is not None else -1,
+          "last_seen": last.isoformat(timespec="seconds") if last else "never",
+          "alert": bool(alert),
+          "recover": bool(recover),
+          "host": host,
+      }
+  - id: record-ping
+    type: condition
+    when:
+      steps.decide.output.result.mode:
+        equals: ping
+    then:
+      - id: set-last
+        key: last_seen
+        type: storage_set
+        value: "{steps.decide.output.result.now}"
+  - id: maybe-recover
+    type: condition
+    when:
+      steps.decide.output.result.recover:
+        equals: true
+    then:
+      - id: clear-alert
+        key: last_alert
+        type: storage_delete
+      - id: notify-recovered
+        type: run_workflow
+        workflow_id: dev-mailbox
+        payload:
+          from: telegram-relay-deadman@dapier.dtcdev.click
+          message_id: "<telegram-relay-deadman-recovered-{steps.decide.output.result.now}@dapier.dtcdev.click>"
+          subject: "RECOVERED: Telegram relay heartbeat is back (Grok Bot box)"
+          text: |-
+            The telegram-bridge supervisor heartbeat resumed at {steps.decide.output.result.now} (host {steps.decide.output.result.host}).
+
+            Dead-man workflow: dapier telegram-relay-deadman. Runbook: bots-management tools/telegram-bridge/README.md.
+          to: dev@dtcdev.click
+  - id: maybe-alert
+    type: condition
+    when:
+      steps.decide.output.result.alert:
+        equals: true
+    then:
+      - id: set-alerted
+        key: last_alert
+        type: storage_set
+        value: "{steps.decide.output.result.now}"
+      - id: notify-down
+        type: run_workflow
+        workflow_id: dev-mailbox
+        payload:
+          from: telegram-relay-deadman@dapier.dtcdev.click
+          message_id: "<telegram-relay-deadman-down-{steps.decide.output.result.now}@dapier.dtcdev.click>"
+          subject: "CRITICAL: Telegram relay heartbeat missing (Grok Bot box)"
+          text: |-
+            No heartbeat from the telegram-bridge supervisor on the Grok Bot box since {steps.decide.output.result.last_seen} (age {steps.decide.output.result.age}s, threshold 300s).
+
+            The relay, the supervisor or the whole box is down or crash-looping, so Telegram messages to the DataOps assistant bot (including the DTC content group) are not being forwarded to Orin.
+
+            Check on the box: python3 /home/box/src/telegram-bridge/supervisor.py --base-dir /home/box/bots/dataops-telegram --status, then follow bots-management tools/telegram-bridge/README.md (Health / After a reboot). Repeats hourly while the heartbeat is missing; a RECOVERED message follows when it resumes.
+          to: dev@dtcdev.click

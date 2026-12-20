@@ -1197,11 +1197,12 @@ def test_hermes_relay_dev_workflow_is_fixed_sender_recipient_and_forces_prefix()
 # --- GAP-01 / N5 / N7: drill guard, user-facing wake dedupe, hysteresis -------
 
 
-def _classify_state(subject, text="", state=None, data=None, message_id="<classify-1@test>"):
+def _classify_state(subject, text="", state=None, data=None, message_id="<classify-1@test>",
+                    from_addr="alerts@dtcdev.click"):
     """Classify with an explicit wake_state blob; returns the full result."""
     _, wf = _load("dev-mailbox")
     action = next(a for a in _iter_steps(wf) if a.get("id") == "classify-email")
-    payload = {"from": "alerts@dtcdev.click", "to": "dev@dtcdev.click", "subject": subject,
+    payload = {"from": from_addr, "to": "dev@dtcdev.click", "subject": subject,
                "text": text, "message_id": message_id, "attachments": []}
     steps = {"format-email": {"status": "completed", "output": {"result": payload}},
              "get-wake-state": {"status": "completed", "output": {
@@ -1369,6 +1370,46 @@ def test_dev_classifier_telegram_relay_deadman_hysteresis():
     restart = _classify_state(subject, state={"relay": {"fails": 2, "open": False, "opened": "", "last": stale}})
     assert restart["deliver_oncall"] is False
     assert _next_state(restart)["relay"]["fails"] == 1
+
+
+def test_telegram_relay_deadman_workflow_is_disabled_and_real_payload_matches_hysteresis():
+    from datetime import datetime, timedelta, timezone
+    wf_path, raw = _load("telegram-relay-deadman")
+    wf = parse_workflow(wf_path.read_text())
+    assert wf["id"] == "telegram-relay-deadman"
+    assert wf["enabled"] is False
+
+    down_subject = "CRITICAL: Telegram relay heartbeat missing (Grok Bot box)"
+    recovered_subject = "RECOVERED: Telegram relay heartbeat is back (Grok Bot box)"
+    sender = "telegram-relay-deadman@dapier.dtcdev.click"
+    state = None
+    delivered = []
+    for i in range(4):
+        result = _classify_state(
+            down_subject,
+            text="No heartbeat from the telegram-bridge supervisor on the Grok Bot box since 2026-12-12T18:07:16+00:00",
+            state=state,
+            message_id=f"<telegram-relay-deadman-down-{i}@dapier.dtcdev.click>",
+            from_addr=sender,
+        )
+        assert result["wake"] is False
+        delivered.append(result.get("deliver_oncall") is not False)
+        state = _next_state(result)
+    assert delivered == [False, False, True, False]
+    assert state["relay"]["open"] is True
+
+    state["relay"]["last"] = (datetime.now(timezone.utc) - timedelta(minutes=6)).isoformat(timespec="seconds")
+    closed = _classify_state(
+        recovered_subject,
+        text="The telegram-bridge supervisor heartbeat resumed.",
+        state=state,
+        message_id="<telegram-relay-deadman-recovered-1@dapier.dtcdev.click>",
+        from_addr=sender,
+    )
+    assert closed["wake"] is False
+    assert closed["kind"] == "relay_deadman_recovered"
+    assert "deliver_oncall" not in closed
+    assert "relay" not in _next_state(closed)
 
 
 def test_dev_classifier_plus_addressed_flood_is_quarantined_after_three():
