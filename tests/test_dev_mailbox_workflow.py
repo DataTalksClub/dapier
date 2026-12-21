@@ -1008,14 +1008,21 @@ def test_dev_classifier_keeps_routine_alerts_off_the_webhook(subject, text):
     assert _classify(subject, text) == {"wake": False, "reason": "routine_alert"}
 
 
-def test_dev_mailbox_retries_failed_delivery_before_queue_redelivery():
+@pytest.mark.parametrize("workflow_id", [
+    "dev-mailbox",
+    "orin-mailbox",
+    "tofu-mailbox",
+    "freelancer-mailbox",
+])
+def test_mailbox_workflows_retry_failed_delivery_before_queue_redelivery(workflow_id):
     from src.dapier.engine.worker import retry_policy
 
-    _, wf = _load("dev-mailbox")
+    _, wf = _load(workflow_id)
     parse_workflow(yaml.safe_dump(wf))
     policy = retry_policy(wf)
+    assert policy is not None
     assert policy["attempts"] >= 2
-    # Each retry must re-enqueue well under the 900s EventQueueAgeAlarm.
+    # Each retry must re-enqueue well under the 900s visibility timeout / EventQueueAgeAlarm.
     assert policy["backoff_seconds"] < 900
 
 

@@ -1,6 +1,13 @@
 id: freelancer-mailbox
 enabled: true
 description: Freelancer mailbox freelancer@dtcdev.click, and marketplace mail in Alexey's personal Gmail via the readonly freelancer-gmail poll, -> Freelancer Grok bot webhook, or Freelancer sticky Hub session when GrokBot remaining usage < 1%
+# A failed delivery leg retries as a fresh queue message two minutes later and
+# finalizes when exhausted. Without a policy the event waits out the event
+# queue's 900s visibility timeout per redelivery, tripping EventQueueAgeAlarm
+# (1800s) on persistent failures.
+retry:
+  attempts: 4
+  backoff_seconds: 120
 triggers:
   - connector: email
     event: message.received
