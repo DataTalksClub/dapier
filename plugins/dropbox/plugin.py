@@ -93,8 +93,8 @@ register(Action(
         run_dropbox_find(action, event, transport=transport, steps=steps),
     required=frozenset({"connection_id", "query"}),
     optional=frozenset({"kind", "path", "create_if_missing"}),
-    description=("Searches the connection's Dropbox for one file or folder by name "
-                 "(files/search_v2, filename matches only, active entries). Output: "
+    description=("Finds one active Dropbox file or folder with files/search_v2. "
+                 "Searches names first, then uses broader search for read-only file or any-kind finds. Output: "
                  "{found: true, item: {id, name, path, tag, size, modified}}; a miss is "
                  "{found: false, item: null}. With create_if_missing a folder find "
                  "creates the missing folder and reports created: true."),

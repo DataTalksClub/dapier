@@ -149,7 +149,7 @@ All Dropbox actions take `connection_id` and render paths from the event.
 | `dropbox_move` | `files/move_v2` | also rename: move within the same folder under a new name; `autorename` avoids conflict errors |
 | `dropbox_copy` | `files/copy_v2` | same shape as move, original stays |
 | `dropbox_delete` | `files/delete_v2` | defaults to the triggering event's path |
-| `dropbox_find` | `files/search_v2` | output `{found, item}`; folder finds can `create_if_missing` |
+| `dropbox_find` | `files/search_v2` | Returns `{found, item}`. Searches names first, with broader search on a miss for read-only file or any-kind finds. Folder finds can `create_if_missing`. |
 
 ## Setup history and troubleshooting
 

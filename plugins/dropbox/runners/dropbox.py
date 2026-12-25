@@ -222,14 +222,39 @@ def run_dropbox_delete(action, event, transport=None):
 _NOT_FOUND = {"found": False, "created": False, "item": None}
 
 
+def _search_dropbox(access_token, query, options, kind, *, transport=None):
+    raw = _dropbox_rpc(
+        DROPBOX_SEARCH_V2_URL, access_token,
+        {"query": query, "options": options},
+        transport=transport, unreachable="dropbox search unreachable",
+    )
+    try:
+        data = json.loads(raw.decode() or "{}")
+    except (ValueError, UnicodeDecodeError):
+        raise RuntimeError("dropbox search returned an unreadable body")
+    for match in data.get("matches") or []:
+        if not isinstance(match, dict):
+            continue
+        wrapper = match.get("metadata") or {}
+        metadata = wrapper.get("metadata", wrapper)
+        if not metadata.get("id"):
+            continue
+        if kind != "any" and metadata.get(".tag") != kind:
+            continue
+        return metadata
+    return None
+
+
 def run_dropbox_find(action, event, transport=None, steps=None):
     """Find a file or folder by name under a folder (Zapier's Find File /
     Find Folder).
 
     ``query`` is rendered against the event and searched with Dropbox's
-    files/search_v2 under ``path`` (the connection's root when unset),
-    filename matches only, active files; the first match of the requested
-    ``kind`` wins. A miss is a ``found: False`` result, not an error —
+    files/search_v2 under ``path`` (the connection's root when unset).
+    Active entries are searched by name first. On a miss, read-only file
+    and any-kind finds allow Dropbox's broader search, as discovery does.
+    The first match of the requested ``kind`` wins. A miss is a
+    ``found: False`` result, not an error —
     branch on ``{steps.<id>.output.found}`` with a condition step. With
     ``create_if_missing`` a folder find creates the named folder instead
     of returning empty-handed and reports ``created: True``.
@@ -249,25 +274,11 @@ def run_dropbox_find(action, event, transport=None, steps=None):
     options = {"max_results": 50, "file_status": "active", "filename_only": True}
     if path and path != "/":
         options["path"] = path
-    raw = _dropbox_rpc(
-        DROPBOX_SEARCH_V2_URL, access_token,
-        {"query": query, "options": options},
-        transport=transport, unreachable="dropbox search unreachable",
-    )
-    try:
-        data = json.loads(raw.decode() or "{}")
-    except (ValueError, UnicodeDecodeError):
-        raise RuntimeError("dropbox search returned an unreadable body")
-    for match in data.get("matches") or []:
-        if not isinstance(match, dict):
-            continue
-        wrapper = match.get("metadata") or {}
-        metadata = wrapper.get("metadata", wrapper)
-        if not metadata.get("id"):
-            continue
-        tag = metadata.get(".tag") or ""
-        if kind in ("file", "folder") and tag != kind:
-            continue
+    metadata = _search_dropbox(access_token, query, options, kind, transport=transport)
+    if metadata is None and kind != "folder" and not action.get("create_if_missing"):
+        options["filename_only"] = False
+        metadata = _search_dropbox(access_token, query, options, kind, transport=transport)
+    if metadata is not None:
         return {"found": True, "created": False, "item": _found_item(metadata)}
 
     if not action.get("create_if_missing"):

@@ -184,31 +184,55 @@ class DropboxFindTests(unittest.TestCase):
 
     def test_explicit_path_overrides_the_connection_root(self):
         transport = FakeTransport({"matches": []})
-        run_dropbox(transport, {"path": "/Other"})
+        run_dropbox(transport, {"kind": "folder", "path": "/Other"})
 
         self.assertEqual(json.loads(transport.calls[0]["body"])["options"]["path"],
                          "/Other")
 
     def test_root_path_is_omitted_from_search_options(self):
         transport = FakeTransport({"matches": []})
-        run_dropbox(transport, {"path": "/"})
+        run_dropbox(transport, {"kind": "folder", "path": "/"})
 
         self.assertNotIn("path", json.loads(transport.calls[0]["body"])["options"])
 
     def test_query_renders_from_the_event(self):
         transport = FakeTransport({"matches": []})
-        run_dropbox(transport, {"query": "{filename}"},
+        run_dropbox(transport, {"kind": "folder", "query": "{filename}"},
                     event={"data": {"filename": "invoice.pdf"}})
 
         self.assertEqual(json.loads(transport.calls[0]["body"])["query"],
                          "invoice.pdf")
 
-    def test_miss_is_found_false_and_makes_one_call(self):
+    def test_folder_miss_is_found_false_and_makes_one_call(self):
         transport = FakeTransport({"matches": []})
-        output = run_dropbox(transport, {})
+        output = run_dropbox(transport, {"kind": "folder"})
 
         self.assertEqual(output, {"found": False, "created": False, "item": None})
         self.assertEqual(len(transport.calls), 1)
+
+    def test_name_miss_falls_back_to_broader_search(self):
+        transport = FakeTransport(
+            {"matches": []},
+            {"matches": [{"metadata": {".tag": "metadata", "metadata": {
+                "id": "id:f1", "name": "notes.txt", ".tag": "file",
+                "path_display": "/team/shared/notes.txt"}}}]},
+        )
+        output = run_dropbox(transport, {"query": "workshop"})
+
+        self.assertTrue(output["found"])
+        self.assertEqual(output["item"]["id"], "id:f1")
+        first, second = (json.loads(call["body"]) for call in transport.calls)
+        self.assertTrue(first["options"]["filename_only"])
+        self.assertEqual(second, {
+            "query": first["query"],
+            "options": {**first["options"], "filename_only": False},
+        })
+
+    def test_broader_search_can_also_miss(self):
+        transport = FakeTransport({"matches": []}, {"matches": []})
+        output = run_dropbox(transport, {"kind": "file"})
+
+        self.assertEqual(output, {"found": False, "created": False, "item": None})
 
     def test_create_if_missing_creates_the_folder(self):
         transport = FakeTransport(
