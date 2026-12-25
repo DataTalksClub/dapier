@@ -13,7 +13,7 @@ from src.dapier.engine.actions.templating import render
 
 DROPBOX_UPLOAD_URL = "https://content.dropboxapi.com/2/files/upload"
 DROPBOX_DELETE_URL = "https://api.dropboxapi.com/2/files/delete_v2"
-DROPBOX_SEARCH_URL = "https://api.dropboxapi.com/2/files/search"
+DROPBOX_SEARCH_V2_URL = "https://api.dropboxapi.com/2/files/search_v2"
 DROPBOX_CREATE_FOLDER_URL = "https://api.dropboxapi.com/2/files/create_folder_v2"
 DROPBOX_MOVE_URL = "https://api.dropboxapi.com/2/files/move_v2"
 DROPBOX_COPY_URL = "https://api.dropboxapi.com/2/files/copy_v2"
@@ -227,7 +227,7 @@ def run_dropbox_find(action, event, transport=None, steps=None):
     Find Folder).
 
     ``query`` is rendered against the event and searched with Dropbox's
-    files/search under ``path`` (the connection's root when unset),
+    files/search_v2 under ``path`` (the connection's root when unset),
     filename matches only, active files; the first match of the requested
     ``kind`` wins. A miss is a ``found: False`` result, not an error —
     branch on ``{steps.<id>.output.found}`` with a condition step. With
@@ -246,11 +246,12 @@ def run_dropbox_find(action, event, transport=None, steps=None):
     if not path:
         path = str(connection.get("root_path") or "")
 
+    options = {"max_results": 50, "file_status": "active", "filename_only": True}
+    if path and path != "/":
+        options["path"] = path
     raw = _dropbox_rpc(
-        DROPBOX_SEARCH_URL, access_token,
-        {"query": query,
-         "options": {"path": path, "max_results": 50,
-                     "file_status": "active", "filename_only": True}},
+        DROPBOX_SEARCH_V2_URL, access_token,
+        {"query": query, "options": options},
         transport=transport, unreachable="dropbox search unreachable",
     )
     try:
@@ -258,7 +259,10 @@ def run_dropbox_find(action, event, transport=None, steps=None):
     except (ValueError, UnicodeDecodeError):
         raise RuntimeError("dropbox search returned an unreadable body")
     for match in data.get("matches") or []:
-        metadata = (match or {}).get("metadata") or {}
+        if not isinstance(match, dict):
+            continue
+        wrapper = match.get("metadata") or {}
+        metadata = wrapper.get("metadata", wrapper)
         if not metadata.get("id"):
             continue
         tag = metadata.get(".tag") or ""

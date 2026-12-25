@@ -1,6 +1,6 @@
 """slack_find / slack_find_user and dropbox_find: found/not-found outputs,
 kind filters and create-if-missing — Zapier's find-record semantics over
-Slack's Web API and Dropbox's files/search.
+Slack's Web API and Dropbox's files/search_v2.
 
 Unit tests drive the registered run callables with a fake transport; the
 connection/credential lookups are patched, matching the sibling find tests
@@ -149,20 +149,22 @@ class SlackFindTests(unittest.TestCase):
 
 class DropboxFindTests(unittest.TestCase):
     def test_finds_a_file_under_the_connection_root(self):
-        transport = FakeTransport({"matches": [{"metadata": {
-            "id": "id:f1", "name": "report.pdf", ".tag": "file",
-            "path_display": "/team/shared/report.pdf",
-            "size": 1234, "server_modified": "2026-09-26T21:03:49Z"}}]})
+        transport = FakeTransport({"has_more": False, "matches": [{
+            "metadata": {".tag": "metadata", "metadata": {
+                "id": "id:f1", "name": "report.pdf", ".tag": "file",
+                "path_display": "/team/shared/report.pdf",
+                "size": 1234, "server_modified": "2026-09-26T21:03:49Z"}},
+        }]})
         output = run_dropbox(transport, {})
 
+        call = transport.calls[0]
+        self.assertEqual(call["url"], "https://api.dropboxapi.com/2/files/search_v2")
         self.assertTrue(output["found"])
         self.assertFalse(output["created"])
         self.assertEqual(output["item"], {
             "id": "id:f1", "name": "report.pdf",
             "path": "/team/shared/report.pdf", "tag": "file",
             "size": 1234, "modified": "2026-09-26T21:03:49Z"})
-        call = transport.calls[0]
-        self.assertEqual(call["url"], "https://api.dropboxapi.com/2/files/search")
         self.assertEqual(call["headers"]["authorization"], "Bearer tok")
         self.assertEqual(json.loads(call["body"]), {
             "query": "report.pdf",
@@ -186,6 +188,12 @@ class DropboxFindTests(unittest.TestCase):
 
         self.assertEqual(json.loads(transport.calls[0]["body"])["options"]["path"],
                          "/Other")
+
+    def test_root_path_is_omitted_from_search_options(self):
+        transport = FakeTransport({"matches": []})
+        run_dropbox(transport, {"path": "/"})
+
+        self.assertNotIn("path", json.loads(transport.calls[0]["body"])["options"])
 
     def test_query_renders_from_the_event(self):
         transport = FakeTransport({"matches": []})
