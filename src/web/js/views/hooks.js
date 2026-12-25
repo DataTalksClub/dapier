@@ -9,7 +9,7 @@
    Recent deliveries are the main content; each endpoint (URL, how requests
    are verified, which workflows run) sits beside them as compact cards. */
 import { state } from '../state.js';
-import { $, icons, notice, whenMenusClosed, openWhenReady, collectionCreate } from '../ui.js';
+import { $, icons, notice, whenMenusClosed, openWhenReady, collectionCreate, showDialog, setSkeleton } from '../ui.js';
 import { api } from '../api.js';
 import { escapeHtml, statusLine, formatTimestamp, jsonBlock } from '../format.js';
 import { openRun } from './runs.js';
@@ -127,6 +127,7 @@ function endpointRow(hook) {
     name,
     nameAttrs: `data-hook-filter="${name}" aria-pressed="${filter === hook.hook_id}"`,
     nameTitle: `Show only ${hook.hook_id}'s deliveries`,
+    rowOpens: true,
     status: `<span class="status ${health.tone}"><span class="status-dot" aria-hidden="true"></span>${escapeHtml(health.text)}</span>`,
     tools: menu,
     selected: filter === hook.hook_id,
@@ -170,7 +171,7 @@ function renderSummary() {
   const parts = [`${shown}${nextToken ? '+' : ''} ${shown === 1 ? 'delivery' : 'deliveries'}${filter ? ` to ${filter}` : ''}`];
   if (failed && ['all', 'active'].includes(outcomeFilter)) parts.push(`${failed} failed`);
   if (outcomeFilter === 'active' && unlistened()) parts.push(`${unlistened()} with no workflow hidden`);
-  $('#hooks-summary').textContent = loaded ? parts.join(' · ') : 'Loading…';
+  $('#hooks-summary').textContent = loaded ? parts.join(' · ') : '\u00a0';
   $('#hooks-clear-filter').hidden = !filter;
 }
 
@@ -235,9 +236,14 @@ async function fetchDeliveries({ append = false } = {}) {
   }
 }
 
+let everLoaded = false;
 export async function refreshHooks() {
+  const panel = $('[data-workflow-panel="hooks"]');
+  if (!everLoaded) setSkeleton(panel, true, 'Loading hooks…');
   await Promise.all([fetchHooks(), fetchDeliveries()]);
+  everLoaded = true;
   render();
+  setSkeleton(panel, false);
 }
 
 /* Called from the Workflows family refresh: fetch while the Hooks tab is
@@ -313,9 +319,9 @@ function renderDelivery(row, deliveryId) {
 function confirmReplay(deliveryId) {
   const dialog = $('#inbox-replay-confirm-dialog');
   $('#inbox-replay-confirm-message').textContent =
-    'Replay this delivery? It goes through the workflows again with a fresh id; their actions may send messages or change external data a second time.';
+    'Its workflows run again. They may send messages or change data a second time.';
   dialog.returnValue = '';
-  dialog.showModal();
+  showDialog(dialog);
   dialog.addEventListener('close', async () => {
     if (dialog.returnValue !== 'confirm') return;
     try {
@@ -356,7 +362,7 @@ function openTest(name) {
   $('#hook-test-result').hidden = true;
   $('#hook-test-view').hidden = true;
   lastTestDelivery = null;
-  $('#hook-test-dialog').showModal();
+  showDialog($('#hook-test-dialog'));
 }
 
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -463,7 +469,7 @@ function openHookDialog(hook) {
   $('#hook-secret-field').hidden = form.kind.value !== 'webhook';
   form.enabled.checked = hook ? Boolean(hook.enabled) : true;
   $('#hook-connection-field').hidden = form.kind.value !== 'telegram';
-  $('#hook-dialog').showModal();
+  showDialog($('#hook-dialog'));
   if (!hook) form.name.focus();
 }
 
@@ -535,7 +541,7 @@ function confirmDelete(title, message) {
   $('#trigger-confirm-title').textContent = title;
   $('#trigger-confirm-message').textContent = message;
   dialog.returnValue = '';
-  dialog.showModal();
+  showDialog(dialog);
   return new Promise((resolve) => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true }));
 }
 
@@ -573,7 +579,6 @@ async function copyUrl(button) {
 
 function setFilter(value) {
   filter = filter === value && value ? '' : value;
-  deliveries = [];
   nextToken = null;
   loaded = false;
   render();
@@ -637,6 +642,8 @@ $('#hook-delivery-dialog').addEventListener('click', (event) => {
 $('#hook-delivery-replay').addEventListener('click', () => {
   if (openDeliveryId) confirmReplay(openDeliveryId);
 });
+
+$('#hooks-outcome-chips').innerHTML = filterSegments(HOOK_FILTERS, outcomeFilter, 'hook-outcome');
 
 /* Entering the tab (page tabs, nav, back/forward) fetches fresh data. */
 document.addEventListener('click', (event) => {

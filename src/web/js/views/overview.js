@@ -2,7 +2,7 @@
 import { createOverviewLoader } from '../overview-loader.js';
 import { homeModel } from '../home-model.js';
 import { state } from '../state.js';
-import { $, icons, showApp, notice, rowActions, whenMenusClosed, openWhenReady, collectionCreate } from '../ui.js';
+import { $, icons, showApp, notice, rowActions, whenMenusClosed, openWhenReady, collectionCreate, showDialog, setSkeleton, confirmAction } from '../ui.js';
 import { api } from '../api.js';
 import { escapeHtml, statusLine, statusDot, runStatusLine, runStatusDot, runStatusTitle, statusLabel, triggerLabel, configRows, pad2, formatTimestamp } from '../format.js';
 import { icon } from '../icons.js';
@@ -52,7 +52,7 @@ function workflowRow(workflow) {
   const name = workflowName(workflow);
   const run = latest
     ? `<span class="home-latest"><span class="home-latest-label">Latest run</span>${runStatusLine(latest)}</span>`
-    : `<span class="home-latest muted-cell">${state.loadedSections.has('activity') ? 'No recent runs' : 'Loading runs…'}</span>`;
+    : `<span class="home-latest muted-cell">${state.loadedSections.has('activity') ? 'No recent runs' : '<span class="dk-skeleton cell-skeleton"></span>'}</span>`;
   return `<button type="button" class="home-workflow workflow-detail" data-workflow="${escapeHtml(workflow.id)}" aria-label="Open ${escapeHtml(name)}">
     <span class="home-row-main"><span class="cell-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span><span class="home-row-sub" title="${escapeHtml(about)}">${escapeHtml(about)}</span></span>
     <span class="home-row-meta">${workflowState(workflow)}${run}</span>
@@ -110,7 +110,7 @@ export function openWorkflow(id) {
   const download = $('#workflow-download-yaml');
   download.dataset.file = workflow.source || '';
   download.hidden = !workflow.source;
-  $('#workflow-dialog').showModal();
+  showDialog($('#workflow-dialog'));
   icons();
 }
 
@@ -138,6 +138,7 @@ function render(section) {
   if (section === 'usage') renderUsage();
   if (['workflows', 'activity'].includes(section) && data.workflows) renderWorkflows();
   /* Activity views name workflows from this list; let them repaint. */
+  if (section === 'workflows' && state.errors) renderErrors();
   if (section === 'workflows') document.dispatchEvent(new CustomEvent('dapier:workflows-loaded'));
   if (section === 'connections') renderConnections(data.connections);
   if (section === 'credentials') {
@@ -209,8 +210,8 @@ function paintWorkflows() {
     const flow = workflowFlowText(workflow);
     const hover = escapeHtml([flow, workflow.description || ''].filter(Boolean).join('\n\n'));
     const nameLink = opensDesigner
-      ? `<a class="cell-name workflow-edit" href="/workflows/${encodeURIComponent(workflow.id)}" data-workflow="${id}" title="${hover}">${triggerKindIcon(workflow)}<span class="cell-name-text">${name}</span></a>`
-      : `<button class="cell-name workflow-detail" type="button" data-workflow="${id}" title="${hover}">${triggerKindIcon(workflow)}<span class="cell-name-text">${name}</span></button>`;
+      ? `<a class="cell-name workflow-edit" data-row-primary href="/workflows/${encodeURIComponent(workflow.id)}" data-workflow="${id}" title="${hover}">${triggerKindIcon(workflow)}<span class="cell-name-text">${name}</span></a>`
+      : `<button class="cell-name workflow-detail" data-row-primary type="button" data-workflow="${id}" title="${hover}">${triggerKindIcon(workflow)}<span class="cell-name-text">${name}</span></button>`;
     const tagList = workflow.tags || [];
     const tags = tagList.length
       ? `<span class="workflow-tags-inline" title="Tags: ${escapeHtml(tagList.join(', '))}">${tagList.slice(0, 1).map((tag) => `<span class="tag-chip">${escapeHtml(tag)}</span>`).join('')}${tagList.length > 1 ? `<span class="tag-chip tag-chip--more">+${tagList.length - 1}</span>` : ''}</span>` : '';
@@ -229,8 +230,8 @@ function paintWorkflows() {
       <td class="cell-title">${detail}</td>
       <td class="workflow-apps" data-label="Apps">${appStripHtml(workflow, flow)}</td>
       ${location}
-      <td class="workflow-latest" data-label="Latest run">${recent ? `<button class="workflow-run-link" type="button" aria-label="Inspect latest run of ${name}" title="${escapeHtml(runStatusTitle(recent) || statusLabel(recent.status))} · ${when}" data-run="${escapeHtml(recent.run_id)}">${runStatusDot(recent)}<span>${when}</span></button>` : `<span class="muted-cell">${state.loadedSections.has('activity') ? 'No runs yet' : 'Loading…'}</span>`}</td>
-      <td data-label="State"><div class="workflow-state-control">${workflow.auto_paused
+      <td class="workflow-latest" data-label="Latest run">${recent ? `<button class="workflow-run-link" type="button" aria-label="Inspect latest run of ${name}" title="${escapeHtml(runStatusTitle(recent) || statusLabel(recent.status))} · ${when}" data-run="${escapeHtml(recent.run_id)}">${runStatusDot(recent)}<span>${when}</span></button>` : `<span class="muted-cell">${state.loadedSections.has('activity') ? 'No runs yet' : '<span class="dk-skeleton cell-skeleton"></span>'}</span>`}</td>
+      <td class="action-cell" data-label="State"><div class="workflow-state-control">${workflow.auto_paused
           ? `${statusLine('auto-paused', { 'auto-paused': 'Auto-paused' })}<span class="visually-hidden">${Number(workflow.failures || 0)} failed runs</span><button type="button" class="dk-button dk-button--secondary workflow-resume" data-file="${escapeHtml(workflow.source || '')}" ${sourceButtons} title="Re-enable: clears the auto-pause and resets the failure streak">Resume</button>`
           : `<button type="button" class="workflow-switch workflow-toggle" role="switch" aria-checked="${workflow.enabled ? 'true' : 'false'}" aria-label="Enable ${name}" data-file="${escapeHtml(workflow.source || '')}" data-enabled="${workflow.enabled ? 'true' : 'false'}" ${sourceButtons}><span class="workflow-switch-track" aria-hidden="true"></span><span aria-hidden="true">${workflow.enabled ? 'On' : 'Off'}</span></button>`}
       </div></td>
@@ -339,7 +340,7 @@ function renderErrors() {
   const total = Number(state.errors && state.errors.total_failed_runs) || 0;
   $('#overview-errors').innerHTML = rows.slice(0, 8).map((row) => {
     const error = String(row.last_error || '');
-    return `<tr><td class="cell-title"><button type="button" class="cell-name workflow-runs clip" data-workflow="${escapeHtml(row.workflow_id)}" data-status="problems" title="${escapeHtml(row.workflow_id)}">${escapeHtml(workflowName(row.workflow_id))}</button></td>`
+    return `<tr><td class="cell-title"><button type="button" class="cell-name workflow-runs clip" data-row-primary data-workflow="${escapeHtml(row.workflow_id)}" data-status="problems" title="${escapeHtml(row.workflow_id)}">${escapeHtml(workflowName(row.workflow_id))}</button></td>`
       + `<td class="num mono" data-label="Failed">${escapeHtml(row.failed_runs)}</td>`
       + `<td class="mono muted-cell nowrap" data-label="Last failure">${escapeHtml(formatTimestamp(row.last_failed_at) || 'N/A')}</td>`
       + `<td class="muted-cell" data-label="Error"${error ? '' : ' data-empty'}><span class="clamp-2" title="${escapeHtml(error)}">${escapeHtml(error || 'N/A')}</span></td></tr>`;
@@ -377,7 +378,7 @@ function renderUsage() {
   }
   const shown = [...byWorkflow.entries()].sort((a, b) => b[1].total - a[1].total);
   $('#overview-usage').innerHTML = shown.map(([workflowId, entry]) =>
-    `<tr><td class="cell-title"><button type="button" class="cell-name workflow-runs" data-workflow="${escapeHtml(workflowId)}" title="Runs of ${escapeHtml(workflowId)}">${escapeHtml(workflowName(workflowId))}</button></td>`
+    `<tr><td class="cell-title"><button type="button" class="cell-name workflow-runs" data-row-primary data-workflow="${escapeHtml(workflowId)}" title="Runs of ${escapeHtml(workflowId)}">${escapeHtml(workflowName(workflowId))}</button></td>`
     + `<td class="num mono" data-label="This month">${entry.current}</td>`
     + `<td class="num mono muted-cell" data-label="3-month total">${entry.total}</td></tr>`).join('');
   $('#overview-usage-empty').hidden = shown.length > 0;
@@ -487,21 +488,45 @@ const sectionTargets = {
   emails: ['.view[data-page="emails"]'],
 };
 
-function sectionStatus(section, message = '') {
+/* First load: the skeleton stands in for the section. A refresh changes
+   nothing on screen until the new data is in. An error names itself above
+   whatever is already loaded. */
+function sectionStatus(section, { loading = false, error = '' } = {}) {
+  const first = !state.loadedSections.has(section);
   for (const selector of sectionTargets[section]) {
     const target = $(selector);
-    let status = target.querySelector(':scope > .section-loading');
-    if (!status?.classList.contains('section-loading')) {
+    setSkeleton(target, loading && first, `Loading ${section}…`);
+    target.setAttribute('aria-busy', String(loading));
+    if (error && first) target.dataset.pending = 'error';
+    let status = target.querySelector(':scope > .section-error');
+    if (!status) {
+      if (!error) continue;
       status = document.createElement('p');
-      status.className = 'section-loading sub';
+      status.className = 'section-error sub';
       status.setAttribute('role', 'status');
       target.prepend(status);
     }
-    status.textContent = message;
-    status.hidden = !message;
-    target.dataset.pending = String(Boolean(message) && !state.loadedSections.has(section));
-    target.setAttribute('aria-busy', String(message.startsWith('Loading')));
+    status.textContent = error;
+    status.hidden = !error;
   }
+}
+
+/* Home shows itself once. "Needs attention" and "Failures to fix" sit above
+   the workflows and come from other reads, so painting each as it lands
+   pushed the page down under the pointer. One skeleton holds the page until
+   every read has settled, for HOME_HOLD_MS at most. */
+const HOME_HOLD_MS = 2500;
+const homeReads = new Set(['workflows', 'activity', 'usage', 'connections', 'errors']);
+let homeTimer = 0;
+
+function showHome() {
+  homeReads.clear();
+  clearTimeout(homeTimer);
+  setSkeleton($('.view[data-page="overview"]'), false);
+}
+
+function homeSettled(section) {
+  if (homeReads.delete(section) && homeReads.size === 0) showHome();
 }
 
 const loadOverview = createOverviewLoader(api, (section, data) => {
@@ -509,17 +534,23 @@ const loadOverview = createOverviewLoader(api, (section, data) => {
   state.loadedSections.add(section);
   sectionStatus(section);
   render(section);
+  homeSettled(section);
   if (section === 'connections' && state.view === 'designer') postConnectionsToDesigner();
 }, (section, error) => {
-  sectionStatus(section, `Could not load ${section}: ${error.message}. Use Refresh to retry.`);
+  sectionStatus(section, { error: `Could not load ${section}: ${error.message}. Use Refresh to retry.` });
+  homeSettled(section);
 });
 
 let refreshSequence = 0;
 export async function refresh() {
   const sequence = ++refreshSequence;
   state.data ||= {};
-  for (const section of Object.keys(sectionTargets)) sectionStatus(section, `Loading ${section}…`);
-  $('#loading').hidden = false;
+  for (const section of Object.keys(sectionTargets)) sectionStatus(section, { loading: true });
+  if (homeReads.size) {
+    setSkeleton($('.view[data-page="overview"]'), true, 'Loading Home…');
+    homeTimer ||= setTimeout(showHome, HOME_HOLD_MS);
+  }
+  $('#loading').hidden = state.loadedSections.size === 0; // the skeleton covers a first load
   if ($('#forbidden-view').hidden) showApp();
   renderInbox();
   renderReceivedEmail();
@@ -533,10 +564,12 @@ export async function refresh() {
     if (sequence !== refreshSequence) return;
     state.errors = data;
     renderErrors();
+    homeSettled('errors');
   }).catch(() => {
     if (sequence !== refreshSequence) return;
     state.errors = null;
     renderErrors();
+    homeSettled('errors');
   });
   const success = await loadOverview();
   if (sequence === refreshSequence) $('#loading').hidden = true;
@@ -603,7 +636,7 @@ export async function restoreVersion(button) {
   $('#versions-confirm-message').textContent =
     `Restore ${file} to v${revision}? It is republished live and committed to Git; the current definition stays in this history.`;
   confirmDialog.returnValue = '';
-  confirmDialog.showModal();
+  showDialog(confirmDialog);
   const confirmed = await new Promise(
     (resolve) => confirmDialog.addEventListener('close', () => resolve(confirmDialog.returnValue === 'confirm'), { once: true }));
   if (!confirmed) return;
@@ -742,7 +775,11 @@ async function bulkToggleShown(action, button) {
   if (!ids.length) return;
   const verb = action === 'disable' ? 'Pause' : 'Resume';
   const done = action === 'disable' ? 'paused' : 'resumed';
-  if (!window.confirm(`${verb} ${ids.length} workflow${ids.length === 1 ? '' : 's'} matching ${button.dataset.scope || 'the current filter'}? They ${action === 'disable' ? 'stop on their next trigger until resumed' : 'run on their next trigger'}.`)) return;
+  if (!await confirmAction({
+    title: `${verb} ${ids.length} workflow${ids.length === 1 ? '' : 's'}?`,
+    message: `Everything matching ${button.dataset.scope || 'the current filter'} ${action === 'disable' ? 'stops until you resume it' : 'runs on its next trigger'}.`,
+    confirm: verb,
+  })) return;
   button.disabled = true;
   try {
     const data = await api('/api/admin/designer/workflows/bulk', {
@@ -778,7 +815,7 @@ document.addEventListener('click', async (event) => {
     + (workflow && workflow.enabled ? 'The workflow is On, so deleting stops it immediately. ' : '')
     + `Its version history is removed and workflows/${button.dataset.file} is deleted from the repository. Past runs stay in history. This cannot be undone.`;
   dialog.returnValue = '';
-  dialog.showModal();
+  showDialog(dialog);
   const confirmed = await new Promise(
     (resolve) => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true }));
   if (!confirmed) return;
@@ -801,12 +838,11 @@ $('#workflow-table').addEventListener('click', (event) => {
   if (!button || button.disabled || !button.dataset.file) return;
   const dialog = $('#workflow-tags-dialog');
   $('#workflow-tags-title').textContent = `Tags: ${button.dataset.workflow || button.dataset.file.replace(/\.yaml$/, '')}`;
-  $('#workflow-tags-blurb').textContent = `Organize ${button.dataset.file} with labels you can filter the list by.`;
   $('#workflow-tags-input').value = button.dataset.tags || '';
   const error = $('#workflow-tags-error');
   error.hidden = true;
   dialog.dataset.file = button.dataset.file;
-  dialog.showModal();
+  showDialog(dialog);
 });
 
 $('#workflow-tags-form').addEventListener('submit', async (event) => {
@@ -843,12 +879,11 @@ $('#workflow-table').addEventListener('click', (event) => {
   if (!button || button.disabled || !button.dataset.file) return;
   const dialog = $('#workflow-folder-dialog');
   $('#workflow-folder-title').textContent = `Folder: ${button.dataset.workflow || button.dataset.file.replace(/\.yaml$/, '')}`;
-  $('#workflow-folder-blurb').textContent = `File ${button.dataset.file} under a folder you can filter the list by.`;
   $('#workflow-folder-input').value = button.dataset.folder || '';
   const error = $('#workflow-folder-error');
   error.hidden = true;
   dialog.dataset.file = button.dataset.file;
-  dialog.showModal();
+  showDialog(dialog);
 });
 
 $('#workflow-folder-form').addEventListener('submit', async (event) => {

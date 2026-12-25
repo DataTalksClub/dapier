@@ -96,11 +96,11 @@ export function activityRow({ attrs = '', label = '', when, primary, secondary =
 }
 
 /* One source row (an address, endpoint, poll or schedule): name with its
-   state, then short lines. `open` names the button that opens it. */
-export function sourceRow({ attrs = '', name, nameAttrs = '', nameClass = '', nameTitle = '', mono = true, status = '', lines = [], tools = '', selected = false }) {
+   state, then short lines. With `rowOpens` the whole row acts as its name. */
+export function sourceRow({ attrs = '', name, nameAttrs = '', nameClass = '', nameTitle = '', mono = true, status = '', lines = [], tools = '', selected = false, rowOpens = false }) {
   return `<li class="source-row${selected ? ' is-selected' : ''}" ${attrs}>
     <div class="source-head">
-      <button type="button" class="source-name${mono ? ' mono' : ''}${nameClass ? ` ${nameClass}` : ''}" ${nameAttrs} title="${escapeHtml(nameTitle || '')}">${name}</button>
+      <button type="button" class="source-name${mono ? ' mono' : ''}${nameClass ? ` ${nameClass}` : ''}" ${nameAttrs}${rowOpens ? ' data-row-primary' : ''} title="${escapeHtml(nameTitle || '')}">${name}</button>
       ${status ? `<span class="source-status">${status}</span>` : ''}
       ${tools}
     </div>

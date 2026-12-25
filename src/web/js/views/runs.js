@@ -1,7 +1,7 @@
 /* Runs view: one row per run (a workflow's handling of one trigger event),
    and the Zapier-style flow dialog: trigger → each action with its data. */
 import { state } from '../state.js';
-import { $, icons, notice, openWhenReady } from '../ui.js';
+import { $, icons, notice, openWhenReady, confirmAction } from '../ui.js';
 import { api } from '../api.js';
 import { escapeHtml, statusLine, runStatusLine, resolvedLine, formatTimestamp, formatDuration, dataBlock, triggerEventLabel, sentenceCase } from '../format.js';
 import { workflowName, workflowLabelHtml } from '../workflow-names.js';
@@ -524,7 +524,7 @@ function renderRun(data, runId) {
      the foot; Mark fixed and Replay sit with Close at the end. */
   $('#run-actions-start').innerHTML = run.status === 'delayed'
     ? `<button class="dk-button dk-button--danger run-cancel" type="button" data-run="${escapeHtml(id)}"
-        title="Drop the parked continuation: the remaining actions will never fire">Cancel run</button>`
+        title="The remaining steps will not run">Cancel run</button>`
     : '';
   /* Mark fixed is for the failures no rerun can settle: a dead workflow's
      last run, a negative test meant to fail. A failure a completed replay
@@ -535,7 +535,7 @@ function renderRun(data, runId) {
     ? `<button class="dk-button dk-button--secondary run-mark-fixed" type="button" data-run="${escapeHtml(id)}"
         title="Stop treating this failure as a problem: it keeps its status and error in history, but leaves the failure views">Mark fixed</button>`
     : ''}<button class="dk-button dk-button--secondary run-replay" type="button" data-run="${escapeHtml(id)}"
-        title="Re-inject this run's original trigger event">Replay</button>`;
+        title="Run it again from its original trigger">Replay</button>`;
   const summary = [
     ['Status', `${runStatusLine(run)}${run.resolved ? resolvedLine(run) : ''}`],
     ['Run', `<span class="mono clip" title="${escapeHtml(id)}">${escapeHtml(id)}</span>`],
@@ -559,7 +559,7 @@ document.addEventListener('click', async (event) => {
   const button = event.target.closest('.run-mark-fixed');
   if (!button || !button.dataset.run || button.disabled) return;
   const runId = button.dataset.run;
-  if (!confirm(`Mark ${runId} fixed? It stays in run history with its error, but stops showing up as a problem.`)) return;
+  if (!await confirmAction({ title: 'Mark this run fixed?', message: 'It stays in run history with its error and stops counting as a problem.', confirm: 'Mark fixed' })) return;
   button.disabled = true;
   try {
     await api(`/api/admin/runs/${encodeURIComponent(runId)}/resolve`, {
@@ -569,8 +569,7 @@ document.addEventListener('click', async (event) => {
     await refreshRun(runId); // re-render with the fixed verdict
     const result = $('#run-replay-result');
     result.classList.remove('error');
-    result.textContent = 'Marked fixed: this run keeps its failed status and error in history, '
-      + 'but it no longer counts as a problem.';
+    result.textContent = 'Marked fixed. It no longer counts as a problem.';
     result.hidden = false;
     fetchRunsPage(); // the list row reads fixed
   } catch (error) {
@@ -586,12 +585,12 @@ document.addEventListener('click', async (event) => {
 /* Cancel drops a suspended run's parked continuation: the delay steps close
    out cancelled and the worker consumes the envelope when it next surfaces,
    so the remaining actions never fire. Same confirm-then-refresh shape as
-   the replay handler in main.js — confirm() keeps this view self-contained. */
+   the replay handler in main.js. */
 document.addEventListener('click', async (event) => {
   const button = event.target.closest('.run-cancel');
   if (!button || !button.dataset.run || button.disabled) return;
   const runId = button.dataset.run;
-  if (!confirm(`Cancel suspended run ${runId}? Its remaining actions will never run.`)) return;
+  if (!await confirmAction({ title: 'Cancel this run?', message: 'The remaining steps will not run.', confirm: 'Cancel run' })) return;
   button.disabled = true;
   try {
     await api(`/api/admin/runs/${encodeURIComponent(runId)}/cancel`, {
@@ -601,7 +600,7 @@ document.addEventListener('click', async (event) => {
     await refreshRun(runId); // re-render with the rolled-up status
     const result = $('#run-replay-result');
     result.classList.remove('error');
-    result.textContent = 'Run cancelled: the parked continuation is dropped and the remaining actions will not run.';
+    result.textContent = 'Run cancelled. The remaining steps will not run.';
     result.hidden = false;
     fetchRunsPage(); // the list row reads cancelled again
   } catch (error) {
@@ -624,7 +623,7 @@ document.addEventListener('click', async (event) => {
   if (!button || !button.dataset.run || button.disabled) return;
   const runId = button.dataset.run;
   const stepId = button.dataset.step;
-  if (!confirm(`Replay ${runId} from step '${stepId}'? Earlier steps will not run again.`)) return;
+  if (!await confirmAction({ title: `Replay from ${stepId}?`, message: 'This step and the ones after it run again. Earlier steps do not.', confirm: 'Replay' })) return;
   button.disabled = true;
   try {
     const data = await api(`/api/admin/runs/${encodeURIComponent(runId)}/replay`, {
@@ -633,8 +632,7 @@ document.addEventListener('click', async (event) => {
     });
     const result = $('#run-replay-result');
     result.classList.remove('error');
-    result.textContent = `Replay from step '${stepId}' accepted: the rerun (${data.run_id || 'pending'}) `
-      + 'appears in run history once the worker picks it up.';
+    result.textContent = `Replay from ${stepId} queued${data.run_id ? ` as ${data.run_id}` : ''}. It shows under Runs shortly.`;
     result.hidden = false;
   } catch (error) {
     const result = $('#run-replay-result');
@@ -654,7 +652,7 @@ document.addEventListener('click', async (event) => {
   const button = event.target.closest('#runs-replay-failed');
   if (!button || button.hidden || button.disabled) return;
   const workflowId = $('#runs-workflow-filter').value;
-  if (!workflowId || !confirm(`Replay the recent failed runs of ${workflowId}?`)) return;
+  if (!workflowId || !await confirmAction({ title: 'Replay failed runs?', message: `The recent failed runs of ${workflowId} run again. They may send messages or change data a second time.`, confirm: 'Replay failed' })) return;
   button.disabled = true;
   try {
     const data = await api('/api/admin/runs/replay-failed', {

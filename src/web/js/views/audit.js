@@ -1,6 +1,6 @@
 /* Audit view: the operator-action trail with server-side search,
    filters, paging, and CSV export. */
-import { $, notice } from '../ui.js';
+import { $, notice, setSkeleton } from '../ui.js';
 import { api } from '../api.js';
 import { escapeHtml, formatTimestamp, sentenceCase } from '../format.js';
 
@@ -124,9 +124,8 @@ export function renderAudit() {
   fillSelect($('#audit-log-action-filter'), events.map((item) => item.action));
   fillSelect($('#audit-log-outcome-filter'), events.map((item) => item.outcome));
   const note = $('#audit-log-note');
-  if (auditPage.events === null) {
-    note.textContent = 'Loading events…';
-  } else {
+  setSkeleton($('.view[data-page="audit"]'), auditPage.events === null, 'Loading audit events…');
+  if (auditPage.events !== null) {
     note.textContent = `Showing ${events.length} event${events.length === 1 ? '' : 's'}${auditPage.nextToken ? ', more to load' : ''}`;
   }
   note.title = 'Records are kept for 90 days.';
@@ -138,8 +137,8 @@ export function renderAudit() {
 /* Entering the view always re-fetches: the trail only grows, and a stale
    page from a previous visit would page from the wrong token. */
 export function refreshAudit() {
-  auditPage.events = null;
   auditPage.nextToken = null;
+  renderAudit(); // the skeleton on a first visit, else the last rows
   return fetchAuditPage();
 }
 

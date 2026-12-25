@@ -105,7 +105,7 @@ def _manage(connection):
             const nodes = {{}};
             const node = () => ({{hidden: false, textContent: '', innerHTML: '', href: '',
                 open: false, disabled: false, value: '', placeholder: '', dataset: {{}},
-                firstChild: {{textContent: ''}}, reset() {{}}, showModal() {{}},
+                firstChild: {{textContent: ''}}, reset() {{}},
                 addEventListener() {{}}}});
             const $ = id => nodes[id] ||= node();
             const $$ = () => [];
@@ -119,6 +119,7 @@ def _manage(connection):
             const whenMenusClosed = (root, paint) => paint();
             const window = {{location: {{origin: 'https://dapier.test'}}}};
             function renderManageDetails() {{}}
+            function showDialog() {{}}
             function usageRefs() {{ return []; }}
             function scopesForEditing(c) {{ return (c.scopes || []).join(' '); }}
         ''')

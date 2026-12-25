@@ -1,5 +1,5 @@
 /* API tokens view: operator-issued bearer tokens for agents. */
-import { $, $$, notice, collectionCreate } from '../ui.js';
+import { $, $$, notice, collectionCreate, showDialog } from '../ui.js';
 import { api } from '../api.js';
 import { escapeHtml, statusLine, formatTimestamp } from '../format.js';
 import { refresh } from './overview.js';
@@ -15,7 +15,7 @@ function confirmTokenRevoke(token) {
   dialog.returnValue = '';
   return new Promise((resolve) => {
     dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true });
-    dialog.showModal();
+    showDialog(dialog);
   });
 }
 
@@ -26,7 +26,7 @@ function confirmTokenRemove(token) {
   dialog.returnValue = '';
   return new Promise((resolve) => {
     dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true });
-    dialog.showModal();
+    showDialog(dialog);
   });
 }
 
@@ -41,8 +41,8 @@ function renderGrantConnections() {
   select.closest('label').hidden = connections.length === 0;
   $('#token-grant').hidden = connections.length === 0;
   $('#token-reveal-dialog .dialog-body .sub').textContent = connections.length
-    ? 'Copy it now. This value is never shown or stored again. Store it in the consumer’s secret store. You can grant connection access without closing this window.'
-    : 'Copy it now. This value is never shown or stored again. Add a connection after safely storing the token, then grant that connection access.';
+    ? 'Copy it now. It won’t be shown again.'
+    : 'Copy it now. It won’t be shown again. Add a connection to give this token access to it.';
 }
 
 function renderTokens(tokens) {
@@ -115,7 +115,7 @@ $('#token-form').addEventListener('submit', async (event) => {
     renderGrantConnections();
     $('#token-reveal-title').textContent = `Token ${created.token_id} created`;
     $('#token-reveal-value').textContent = created.token || '';
-    $('#token-reveal-dialog').showModal();
+    showDialog($('#token-reveal-dialog'));
     await refresh();
   } catch (error) { $('#token-error').textContent = error.message; }
   finally { submit.disabled = false; submit.textContent = 'Create token'; }
@@ -159,7 +159,7 @@ function openTokenDialog() {
   const form = $('#token-form');
   form.reset();
   $('#token-error').textContent = '';
-  $('#token-dialog').showModal();
+  showDialog($('#token-dialog'));
   form.token_id.focus();
 }
 

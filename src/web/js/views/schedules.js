@@ -9,7 +9,7 @@
    /api/admin/schedule-triggers routes `dapier schedules` drives through
    /api/agent; this file only renders it. */
 import { state } from '../state.js';
-import { $, $$, notice, collectionCreate } from '../ui.js';
+import { $, $$, notice, collectionCreate, showDialog, setSkeleton } from '../ui.js';
 import { api } from '../api.js';
 import { escapeHtml, formatClock, formatDay, formatTimestamp, TIME_ZONE } from '../format.js';
 import { workflowName } from '../workflow-names.js';
@@ -70,7 +70,7 @@ function upcomingRow(entry) {
   return `<li class="source-row sched-up-row">
     <div class="source-head">
       <time class="sched-up-time" datetime="${escapeHtml(entry.at)}">${entry.approximate ? '~' : ''}${escapeHtml(clock(entry.at))}</time>
-      <button type="button" class="source-name mono" data-schedule="${escapeHtml(entry.schedule_id)}" title="Open ${escapeHtml(entry.schedule_id)}">${escapeHtml(entry.schedule_id)}</button>
+      <button type="button" class="source-name mono" data-row-primary data-schedule="${escapeHtml(entry.schedule_id)}" title="Open ${escapeHtml(entry.schedule_id)}">${escapeHtml(entry.schedule_id)}</button>
     </div>
     <div class="source-line">${(entry.workflows || []).length ? `Starts ${workflowNames(entry.workflows)}` : '<span class="status warn"><span class="status-dot" aria-hidden="true"></span>No workflow listening</span>'}</div>
   </li>`;
@@ -81,7 +81,7 @@ function renderUpcoming() {
   $('#sched-window-chips').innerHTML = filterSegments([['24', '24 hours'], ['168', '7 days']], String(upcoming.hours), 'sched-window');
   $('#sched-upcoming-zone').textContent = `Times in ${zoneName()}; ~ marks an estimated time.`;
   const data = upcoming.data;
-  if (!data) { box.innerHTML = '<li class="source-row sched-quiet">Loading…</li>'; return; }
+  if (!data) { box.innerHTML = ''; return; }
   const entries = data.upcoming || [];
   const frequent = data.frequent || [];
   const span = upcoming.hours === 24 ? 'the next 24 hours' : 'the next 7 days';
@@ -99,7 +99,7 @@ function renderUpcoming() {
   });
   const more = entries.length - shown.length;
   box.innerHTML = `
-    ${frequent.map((entry) => `<li class="source-row"><div class="source-head"><button type="button" class="source-name mono" data-schedule="${escapeHtml(entry.schedule_id)}">${escapeHtml(entry.schedule_id)}</button></div>
+    ${frequent.map((entry) => `<li class="source-row"><div class="source-head"><button type="button" class="source-name mono" data-row-primary data-schedule="${escapeHtml(entry.schedule_id)}">${escapeHtml(entry.schedule_id)}</button></div>
         <div class="source-line">${escapeHtml(entry.summary)} · ${escapeHtml(String(entry.count))} fires in ${span}</div></li>`).join('')}
     ${rows.join('')}
     ${more > 0 ? `<li class="source-row"><button type="button" class="text-link" data-sched-more>Show ${more} more</button></li>` : ''}
@@ -138,13 +138,13 @@ function scheduleRow(item) {
   const next = (item.next_runs || [])[0];
   return `<tr class="sched-row" data-schedule-row="${id}">
     <td class="cell-title" data-label="Schedule">
-      <button type="button" class="source-name mono" data-schedule="${id}" title="${hover.length ? hover : `Open ${id}`}">${id}</button>
+      <button type="button" class="source-name mono" data-row-primary data-schedule="${id}" title="${hover.length ? hover : `Open ${id}`}">${id}</button>
       <div class="sub" title="${escapeHtml(item.expression || '')}">${escapeHtml(item.summary || '')} <code class="mono">${escapeHtml(item.expression || '')}</code>${next ? ` · next ${escapeHtml(when(next))}` : ''}</div>
       ${health.state === 'attention' ? `<div class="activity-error">${escapeHtml(health.reason)}</div>` : ''}
     </td>
     <td data-label="Starts">${startsCell(item)}</td>
     <td data-label="Latest fire"><span class="sched-fire">${latestFireCell(item)}</span></td>
-    <td data-label="State">${stateToggle(item)}</td>
+    <td class="action-cell" data-label="State">${stateToggle(item)}</td>
   </tr>`;
 }
 
@@ -260,7 +260,7 @@ function select(name) {
   selected = name;
   renderDetail();
   const dialog = $('#schedule-detail-dialog');
-  if (!dialog.open) dialog.showModal();
+  if (!dialog.open) showDialog(dialog);
 }
 
 /* --- actions ------------------------------------------------------------------ */
@@ -268,9 +268,9 @@ function select(name) {
 async function confirmDelete(item) {
   const dialog = $('#schedule-confirm-dialog');
   $('#schedule-confirm-title').textContent = `Delete ${item.schedule_id}?`;
-  $('#schedule-confirm-message').textContent = 'The EventBridge rule is removed and the schedule stops firing. The workflows that listen to it are not changed.';
+  $('#schedule-confirm-message').textContent = 'It stops firing. The workflows it starts are kept.';
   dialog.returnValue = '';
-  dialog.showModal();
+  showDialog(dialog);
   return new Promise((resolve) => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true }));
 }
 
@@ -336,7 +336,7 @@ function openDialog(item) {
   form.expression.value = item ? (item.expression || '') : '';
   form.description.value = item ? (item.description || '') : '';
   form.enabled.checked = item ? Boolean(item.enabled) : true;
-  $('#schedule-dialog').showModal();
+  showDialog($('#schedule-dialog'));
   if (!item) form.name.focus();
 }
 
@@ -397,7 +397,6 @@ $('[data-page="schedules"]').addEventListener('click', (event) => {
 $('#schedule-detail-dialog').addEventListener('click', (event) => {
   const action = event.target.closest('[data-sched-action]');
   if (action) { void runAction(action.dataset.schedAction, action); return; }
-  if (event.target.closest('.workflow-edit')) { $('#schedule-detail-dialog').close(); return; }
   const fire = event.target.closest('.activity-row[data-run]');
   if (fire) void openRun(fire.dataset.run, fire);
 });
@@ -410,6 +409,9 @@ document.addEventListener('keydown', (event) => {
   row.click();
 });
 document.addEventListener('dapier:workflows-loaded', () => renderAll());
+
+$('#sched-outcome-chips').innerHTML = filterSegments(OUTCOME_FILTERS, filter, 'sched-filter');
+let everLoaded = false;
 
 /* --- data ---------------------------------------------------------------------- */
 
@@ -426,6 +428,7 @@ async function fetchUpcoming() {
 export async function fetchSchedules() {
   if (fetching) return;
   fetching = true;
+  if (!everLoaded) setSkeleton($('.view[data-page="schedules"]'), true, 'Loading schedules…');
   try {
     const [list, soon] = await Promise.all([
       api('/api/admin/schedule-triggers'),
@@ -437,8 +440,10 @@ export async function fetchSchedules() {
     notice(error.message, true);
   } finally {
     fetching = false;
+    everLoaded = true;
   }
   renderAll();
+  setSkeleton($('.view[data-page="schedules"]'), false);
 }
 
 /* Called from the overview's refresh: fetch when the view is on screen,

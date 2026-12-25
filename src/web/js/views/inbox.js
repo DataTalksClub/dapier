@@ -1,7 +1,7 @@
 /* Incoming events on the Runs page: every inbound trigger event, matched
    or not — with replay (GET /api/admin/triggers/inbox[/id], POST …/replay). */
 import { state } from '../state.js';
-import { $, icons, notice, openWhenReady } from '../ui.js';
+import { $, icons, notice, openWhenReady, showDialog } from '../ui.js';
 import { api } from '../api.js';
 import { escapeHtml, formatTimestamp, dataBlock, triggerEventLabel } from '../format.js';
 
@@ -110,9 +110,9 @@ document.addEventListener('click', async (event) => {
 export function openReplayConfirm(inboxId, after = null) {
   const dialog = $('#inbox-replay-confirm-dialog');
   $('#inbox-replay-confirm-message').textContent =
-    `Replay this recorded event? It is re-injected with a fresh id; workflow actions may send messages or change external data a second time.`;
+    'Its workflows run again. They may send messages or change data a second time.';
   dialog.returnValue = '';
-  dialog.showModal();
+  showDialog(dialog);
   dialog.addEventListener('close', () => {
     if (dialog.returnValue === 'confirm') void replayEvent(inboxId, after);
   }, { once: true });

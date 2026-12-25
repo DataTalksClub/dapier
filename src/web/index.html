@@ -117,9 +117,7 @@
       <div id="notice" class="notice" role="status" hidden></div>
 
       <section class="view" data-page="costs">
-        <div class="panel-tools"><label for="costs-months">Period</label><select id="costs-months"><option value="1">This month</option><option value="3">Last 3 months</option><option value="12">Last 12 months</option><option value="24">Last 24 months</option></select></div>
-        <p class="sub">Tracked from deployment onward. Historical charges are not included. Provider charges and estimates are shown separately; unknown prices remain unpriced.</p>
-        <p id="costs-summary" aria-live="polite"></p>
+        <div class="page-tools dk-toolbar register-toolbar"><div class="dk-cluster toolbar-filters"><label><span class="visually-hidden">Period</span><select id="costs-months"><option value="1">This month</option><option value="3">Last 3 months</option><option value="12">Last 12 months</option><option value="24">Last 24 months</option></select></label><span id="costs-summary" class="field-hint" role="status" title="Requests without a known price are counted but not in the totals."></span></div></div>
         <div class="table-wrap"><table><thead><tr><th>When</th><th>Provider / model</th><th>Workflow / test</th><th>Tokens in / out</th><th>USD</th><th>Source</th></tr></thead><tbody id="costs-rows"></tbody></table></div>
       </section>
       <section class="view active" data-page="overview">
@@ -236,7 +234,7 @@
           <div class="dk-cluster toolbar-filters connection-filters">
             <label class="toolbar-search"><span class="visually-hidden">Search accounts</span><input id="connection-search" type="search" placeholder="Search accounts" aria-label="Search connections"></label>
             <label><span class="visually-hidden">Connection status</span><select id="connection-status-filter" aria-label="Connection status"><option value="all">All statuses</option><option value="connected">Connected</option><option value="attention">Needs attention</option></select></label>
-            <span id="connection-summary" class="field-hint connection-summary" role="status">Loading accounts…</span>
+            <span id="connection-summary" class="field-hint connection-summary" role="status"></span>
           </div>
           <div class="dk-toolbar__end">
             <button id="import-connection" class="dk-button dk-button--secondary" type="button">Import</button>
@@ -283,7 +281,7 @@
           <section class="dk-split__list" aria-labelledby="email-mail-title">
             <header class="dk-split__head"><h2 class="dk-split__title" id="email-mail-title">Received</h2><span id="email-mail-summary" class="dk-split__count" role="status"></span></header>
             <div id="email-mail-scroll" class="dk-split__scroll">
-              <p id="email-mail-note" class="sub panel-note">Loading received email…</p>
+              <p id="email-mail-note" class="sub panel-note" hidden></p>
               <div id="email-mail-empty" class="dk-empty dk-empty--compact" hidden></div>
               <ul id="email-mail-list" class="dk-split__items" aria-label="Received email"></ul>
             </div>
@@ -363,7 +361,7 @@
           <div class="dk-collection-header__lead" id="tokens-lead"><h2 id="tokens-title" class="dk-collection-header__title">API tokens</h2></div>
           <div class="dk-collection-header__trail"><span id="token-count" class="dk-collection-header__meta"></span></div>
         </header>
-        <div id="token-empty" class="empty-state" hidden><h3>No API tokens</h3><p>Issue one per machine consumer, then grant its subject access to connections.</p><button id="token-empty-create" class="dk-button dk-button--secondary" type="button">Create the first token</button></div>
+        <div id="token-empty" class="empty-state" hidden><h3>No API tokens</h3><p>Create one for each agent or script, then give it access to connections.</p><button id="token-empty-create" class="dk-button dk-button--secondary" type="button">Create the first token</button></div>
         <div class="table-wrap register">
           <table class="token-table">
             <colgroup><col class="col-token"><col class="col-prefix"><col class="col-agent"><col class="col-when"><col class="col-when"><col class="col-status"><col class="col-action"></colgroup>
@@ -375,7 +373,7 @@
       <section class="view" data-page="runs">
         <div class="dk-toolbar page-tools register-toolbar">
           <div class="dk-cluster toolbar-filters"><label class="toolbar-search"><span class="visually-hidden">Search</span><input id="runs-search-filter" type="search" placeholder="Search runs" title="Text in a run's data, or its id"></label><label><span class="visually-hidden">Workflow</span><select id="runs-workflow-filter" aria-label="Workflow"><option value="">All workflows</option></select></label><label><span class="visually-hidden">Status</span><select id="runs-status-filter" aria-label="Status"><option value="">All statuses</option></select></label><label><span class="visually-hidden">Date</span><select id="runs-date-filter" aria-label="Date"><option value="">All dates</option><option value="day">Last 24 hours</option><option value="week">Last 7 days</option></select></label></div>
-          <div class="dk-toolbar__end"><button id="runs-replay-failed" class="dk-button dk-button--secondary" type="button" hidden title="Re-inject this workflow's recent failed runs">Replay failed</button><button id="runs-export" class="dk-button dk-button--secondary" type="button" title="Download the filtered run history as CSV">Export CSV</button></div>
+          <div class="dk-toolbar__end"><button id="runs-replay-failed" class="dk-button dk-button--secondary" type="button" hidden title="Run this workflow's recent failed runs again">Replay failed</button><button id="runs-export" class="dk-button dk-button--secondary" type="button" title="Download the filtered run history as CSV">Export CSV</button></div>
         </div>
         <div class="table-wrap register">
           <table class="runs-table">
@@ -390,12 +388,12 @@
           <summary class="section-head"><h2 id="runs-usage-title">Task usage</h2><p class="sub" id="overview-quota-summary"></p><span class="section-chevron" aria-hidden="true"></span></summary>
           <div class="panel-tools"><p class="sub" id="overview-quota-line" hidden></p><form id="quota-form" class="dk-cluster quota-form" autocomplete="off" hidden><label for="quota-limit">Monthly task limit</label><input id="quota-limit" name="limit" type="number" min="1" class="mono-input" placeholder="No limit"><button class="dk-button dk-button--secondary" type="submit">Set limit</button></form></div>
           <div id="overview-usage-table" class="table-wrap"><table class="usage-table"><thead><tr><th>Workflow</th><th class="num">This month</th><th class="num">3-month total</th></tr></thead><tbody id="overview-usage"></tbody></table></div>
-          <div id="overview-usage-empty" class="empty-state" hidden><h3>No usage recorded</h3><p>Completed action steps are counted per workflow per month and appear here after the first run.</p></div>
+          <div id="overview-usage-empty" class="empty-state" hidden><h3>No usage recorded</h3><p>Completed steps are counted here after the first run.</p></div>
         </details>
 
         <details class="data-panel runs-section" id="runs-events-section" aria-labelledby="runs-events-title">
           <summary class="section-head"><h2 id="runs-events-title">Incoming events</h2><p class="sub">Every inbound trigger event, matched or not</p><span class="section-chevron" aria-hidden="true"></span></summary>
-          <div id="inbox-empty" class="empty-state" hidden><h3>No incoming events</h3><p>Inbound trigger events land here as they arrive, including ones no workflow matched, so nothing silently disappears.</p></div>
+          <div id="inbox-empty" class="empty-state" hidden><h3>No incoming events</h3><p>Events show up here as they arrive, including ones no workflow matched.</p></div>
           <div id="inbox-table-wrap" class="table-wrap">
             <table class="inbox-table">
               <colgroup><col class="col-when"><col class="col-trigger"><col><col class="col-source"><col class="col-action"></colgroup>
@@ -550,7 +548,7 @@
         <button class="icon-button dialog-close" type="button" aria-label="Close"><i data-lucide="x"></i></button>
       </div>
       <div class="dialog-body dk-dialog__body">
-        <p class="sub">Bring an existing provider credential over. It is verified against the provider before anything is stored, and it only travels in this request.</p>
+        <p class="sub">The credential is checked with the provider before it is saved.</p>
         <label>Provider<select name="provider">
           <option value="google">Google</option>
           <option value="youtube">YouTube</option>
@@ -588,8 +586,8 @@
         <button class="icon-button dialog-close" type="button" aria-label="Close"><i data-lucide="x"></i></button>
       </div>
       <div class="dialog-body dk-dialog__body">
-        <label>Token ID<input name="token_id" class="mono-input" placeholder="personal-scheduler" pattern="[a-z0-9][a-z0-9_-]{1,62}" required><small class="field-hint">Lowercase letters, numbers, dashes; the subject becomes <code>token:&lt;id&gt;</code>.</small></label>
-        <label>Agent<input name="agent" class="mono-input" placeholder="personal-scheduler" pattern="[a-z0-9][a-z0-9_-]{1,62}" required><small class="field-hint">The one agent name this token may act as.</small></label>
+        <label>Token ID<input name="token_id" class="mono-input" placeholder="personal-scheduler" pattern="[a-z0-9][a-z0-9_-]{1,62}" required><small class="field-hint">Lowercase letters, numbers, dashes.</small></label>
+        <label>Agent<input name="agent" class="mono-input" placeholder="personal-scheduler" pattern="[a-z0-9][a-z0-9_-]{1,62}" required><small class="field-hint">The agent name this token acts as.</small></label>
         <p id="token-error" class="form-error" role="alert"></p>
       </div>
       <div class="dialog-actions dk-dialog__foot">
@@ -605,11 +603,11 @@
         <button class="icon-button dialog-close" type="button" aria-label="Close"><i data-lucide="x"></i></button>
       </div>
       <div class="dialog-body dk-dialog__body">
-        <label>Name<input name="name" class="mono-input" placeholder="morning-digest" pattern="[a-z0-9][a-z0-9-]{0,30}[a-z0-9]" maxlength="32" required><small class="field-hint">Lowercase letters, numbers, dashes. The name is fixed after creation: it names the EventBridge rule.</small></label>
-        <label>Schedule expression<input name="expression" class="mono-input" placeholder="rate(1 day)" pattern="(cron|rate)\(.*\)" required><small class="field-hint"><code>cron(minute hour day month weekday year)</code>: use <code>?</code> for day-or-weekday, e.g. <code>cron(0 7 * * ? *)</code> for 07:00 UTC daily, or <code>rate(&lt;number&gt; minutes|hours|days)</code>.</small></label>
+        <label>Name<input name="name" class="mono-input" placeholder="morning-digest" pattern="[a-z0-9][a-z0-9-]{0,30}[a-z0-9]" maxlength="32" required><small class="field-hint">Lowercase letters, numbers, dashes. Can't be changed later.</small></label>
+        <label>Schedule expression<input name="expression" class="mono-input" placeholder="rate(1 day)" pattern="(cron|rate)\(.*\)" required><small class="field-hint"><code>rate(15 minutes)</code>, or <code>cron(0 7 * * ? *)</code> for 07:00 UTC daily. Cron fields: minute, hour, day, month, weekday, year.</small></label>
         <label>Description<input name="description" placeholder="What runs and why" maxlength="200"></label>
         <label><input type="checkbox" name="enabled" checked> Enabled</label>
-        <p class="field-hint">The schedule publishes its fires as events; the designer workflows filtering on <code>schedule: {equals: &lt;name&gt;}</code> run on them.</p>
+        <p class="field-hint">To use it, start a workflow with the Schedule trigger and pick this name.</p>
         <p id="schedule-error" class="form-error" role="alert"></p>
       </div>
       <div class="dialog-actions dk-dialog__foot">
@@ -645,22 +643,22 @@
         <button class="icon-button dialog-close" type="button" aria-label="Close"><i data-lucide="x"></i></button>
       </div>
       <div class="dialog-body dk-dialog__body">
-        <label>Name<input name="name" class="mono-input" placeholder="orders" pattern="[a-z0-9][a-z0-9-]{0,30}[a-z0-9]" maxlength="32" required><small class="field-hint">Lowercase letters, numbers, dashes. Fixed after creation: it is the last segment of the hook URL.</small></label>
-        <label>Kind<select name="kind"><option value="webhook">Webhook</option><option value="telegram">Telegram</option></select><small class="field-hint">Telegram forwards bot messages to the trigger; webhook callers POST to its URL.</small></label>
-        <label id="hook-connection-field" hidden>Telegram bot connection<input name="connection_id" class="mono-input" placeholder="telegram-bot" required><small class="field-hint">The connection whose bot receives messages; its webhook registration is managed for you.</small></label>
+        <label>Name<input name="name" class="mono-input" placeholder="orders" pattern="[a-z0-9][a-z0-9-]{0,30}[a-z0-9]" maxlength="32" required><small class="field-hint">Lowercase letters, numbers, dashes. Part of the hook URL, so it can't be changed later.</small></label>
+        <label>Kind<select name="kind"><option value="webhook">Webhook</option><option value="telegram">Telegram</option></select></label>
+        <label id="hook-connection-field" hidden>Telegram bot connection<input name="connection_id" class="mono-input" placeholder="telegram-bot" required><small class="field-hint">The bot whose messages start the workflow.</small></label>
         <label>Description<input name="description" placeholder="What happens when it fires" maxlength="200"></label>
-        <label>Dedupe path<input name="dedupe_path" class="mono-input" placeholder="data.delivery_id"><small class="field-hint">Optional: dot-path to a stable delivery id in the payload, so a provider retry of the same delivery fires once.</small></label>
+        <label>Dedupe path<input name="dedupe_path" class="mono-input" placeholder="data.delivery_id"><small class="field-hint">Optional. Path to a unique id in the payload, so a retried delivery runs once.</small></label>
         <div id="hook-response-field">
-          <label>Response<select name="response_mode"><option value="ack">Ack (queue, answer 202)</option><option value="challenge">Challenge (verification handshake)</option><option value="sync">Sync (run inline, answer the outcome)</option></select><small class="field-hint">Webhook only. Sync answers with the run's outcome (a template if given, else <code>{"ok", "workflow", "steps"}</code>) and must finish inside ~30&nbsp;s.</small></label>
-          <label id="hook-response-template-field" hidden>Response template (JSON)<textarea name="response_template" rows="6" class="mono-input" placeholder='{"challenge": "{trigger.body.challenge}"}'></textarea><small class="field-hint">Optional, sync mode: any JSON value; string parts render like actions (<code>{trigger.body.*}</code>, <code>{steps.&lt;id&gt;.output.*}</code>).</small></label>
+          <label>Response<select name="response_mode"><option value="ack">Answer 202 right away</option><option value="challenge">Answer a verification challenge</option><option value="sync">Wait for the run and answer with its result</option></select></label>
+          <label id="hook-response-template-field" hidden>Response template (JSON)<textarea name="response_template" rows="6" class="mono-input" placeholder='{"challenge": "{trigger.body.challenge}"}'></textarea><small class="field-hint">The run must finish within 30 seconds. Leave empty to answer <code>{"ok", "workflow", "steps"}</code>, or use <code>{trigger.body.*}</code> and <code>{steps.&lt;id&gt;.output.*}</code>.</small></label>
         </div>
         <div id="hook-secret-field">
-          <label>Signature secret (optional)<input name="secret" class="mono-input" placeholder="shared secret" maxlength="512" autocomplete="off"><small class="field-hint">Webhook only. When set, callers sign the raw body (<code>x-dapier-signature: sha256=&lt;HMAC-SHA256 of the body&gt;</code>) and the bearer token alone is rejected with 401. Editing: leave empty to keep the stored secret.</small></label>
-          <label>Signature header<input name="signature_header" class="mono-input" placeholder="x-dapier-signature"><small class="field-hint">Optional: the header carrying the signature, for providers that sign in their own (e.g. <code>x-hub-signature-256</code>). Defaults to <code>x-dapier-signature</code>.</small></label>
-          <label id="hook-clear-secret-field" hidden><input type="checkbox" name="clear_secret"> Remove the signature lock (callers go back to the bearer token)</label>
+          <label>Signature secret (optional)<input name="secret" class="mono-input" placeholder="shared secret" maxlength="512" autocomplete="off"><small class="field-hint">Callers must then send <code>sha256=&lt;HMAC-SHA256 of the body&gt;</code>. The bearer token alone stops working.</small></label>
+          <label>Signature header<input name="signature_header" class="mono-input" placeholder="x-dapier-signature"><small class="field-hint">Optional, for providers that use their own header.</small></label>
+          <label id="hook-clear-secret-field" hidden><input type="checkbox" name="clear_secret"> Remove the signature check and accept the bearer token again</label>
         </div>
         <label><input type="checkbox" name="enabled" checked> Enabled</label>
-        <p class="field-hint">The hook publishes its deliveries as events; the designer workflows filtering on <code>hook: {equals: &lt;name&gt;}</code> run on them.</p>
+        <p class="field-hint">To use it, pick this hook in a workflow's trigger.</p>
         <p id="hook-error" class="form-error" role="alert"></p>
       </div>
       <div class="dialog-actions dk-dialog__foot">
@@ -689,7 +687,7 @@
       <div class="dialog-body dk-dialog__body">
         <label>Hook<select name="name" required></select></label>
         <p id="hook-test-target" class="field-hint mono break-all"></p>
-        <label>Payload (JSON)<textarea name="data" rows="7" class="mono-input" spellcheck="false"></textarea><small class="field-hint">Sent as the request body with the hook's own token or signature, marked as a test. It is a real delivery: workflows listening on the hook run.</small></label>
+        <label>Payload (JSON)<textarea name="data" rows="7" class="mono-input" spellcheck="false"></textarea><small class="field-hint">This is a real delivery: workflows on this hook run.</small></label>
         <div id="hook-test-result" class="hook-test-result" role="status" hidden></div>
         <p id="hook-test-error" class="form-error" role="alert"></p>
       </div>
@@ -707,15 +705,15 @@
         <button class="icon-button dialog-close" type="button" aria-label="Close"><i data-lucide="x"></i></button>
       </div>
       <div class="dialog-body dk-dialog__body">
-        <label>Name<input name="name" class="mono-input" placeholder="inbox-watch" pattern="[a-z0-9][a-z0-9-]{0,30}[a-z0-9]" maxlength="32" required><small class="field-hint">Lowercase letters, numbers, dashes. Fixed after creation: it names the EventBridge rule.</small></label>
-        <label>Schedule expression<input name="expression" class="mono-input" placeholder="rate(15 minutes)" pattern="(cron|rate)\(.*\)" required><small class="field-hint"><code>cron(minute hour day month weekday year)</code> or <code>rate(&lt;number&gt; minutes|hours|days)</code>, like schedules.</small></label>
-        <label>Source<select name="source"><option value="">HTTP URL</option><option value="hub.sessions">Hub session completions</option><option value="s3">S3 bucket</option><option value="s3.updates">S3 updates</option><option value="s3.deletions">S3 deletions</option><option value="google-sheets.rows">Google Sheets rows</option><option value="google-sheets.updates">Google Sheets row updates</option><option value="google-drive.files">Google Drive files</option><option value="google-drive.updates">Google Drive updates</option><option value="google-drive.deletions">Google Drive deletions</option><option value="zoom.recordings">Zoom recordings</option><option value="dropbox.files">Dropbox files</option><option value="youtube.videos">YouTube videos</option><option value="slack.messages">Slack messages</option><option value="google-calendar.events">Google Calendar events</option><option value="gmail.messages">Gmail messages</option></select><small class="field-hint">What gets polled. Provider sources fetch through a stored connection or credential (new objects / rows / files / recordings / messages only; the S3 update/delete watches diff consecutive listings); the URL and Method apply to the HTTP source.</small></label>
-        <label>URL<input name="url" type="url" class="mono-input" placeholder="https://api.example.test/items"><small class="field-hint">HTTP source only. Other provider sources take their target (bucket, spreadsheet, folder, path, channel) through Options.</small></label>
-        <label>Method<select name="method"><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option></select></label>
-        <label>Connection<input name="connection_id" class="mono-input" placeholder="(none)"><small class="field-hint">Optional: a connected account whose credentials authenticate the request.</small></label>
+        <label>Name<input name="name" class="mono-input" placeholder="inbox-watch" pattern="[a-z0-9][a-z0-9-]{0,30}[a-z0-9]" maxlength="32" required><small class="field-hint">Lowercase letters, numbers, dashes. Can't be changed later.</small></label>
+        <label>Schedule expression<input name="expression" class="mono-input" placeholder="rate(15 minutes)" pattern="(cron|rate)\(.*\)" required><small class="field-hint"><code>rate(15 minutes)</code>, or <code>cron(0 7 * * ? *)</code> for 07:00 UTC daily.</small></label>
+        <label>Source<select name="source"><option value="">HTTP URL</option><option value="hub.sessions">Hub session completions</option><option value="s3">S3 bucket</option><option value="s3.updates">S3 updates</option><option value="s3.deletions">S3 deletions</option><option value="google-sheets.rows">Google Sheets rows</option><option value="google-sheets.updates">Google Sheets row updates</option><option value="google-drive.files">Google Drive files</option><option value="google-drive.updates">Google Drive updates</option><option value="google-drive.deletions">Google Drive deletions</option><option value="zoom.recordings">Zoom recordings</option><option value="dropbox.files">Dropbox files</option><option value="youtube.videos">YouTube videos</option><option value="slack.messages">Slack messages</option><option value="google-calendar.events">Google Calendar events</option><option value="gmail.messages">Gmail messages</option></select></label>
+        <label id="poll-url-field">URL<input name="url" type="url" class="mono-input" placeholder="https://api.example.test/items"></label>
+        <label id="poll-method-field">Method<select name="method"><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option></select></label>
+        <label>Connection<input name="connection_id" class="mono-input" placeholder="(none)"><small class="field-hint">The connected account to read with. Needed for Google, Slack, Dropbox, Zoom and YouTube sources.</small></label>
         <label>Description<input name="description" placeholder="What it watches and why" maxlength="200"></label>
         <label><input type="checkbox" name="enabled" checked> Enabled</label>
-        <label>Options (JSON)<textarea name="options" rows="6" class="mono-input"></textarea><small class="field-hint">Optional extras: <code>{"headers": {…}, "body": …, "list_path": "data.items", "id_path": "id", "cursor_mode": "watermark", "max_items": 25, "dedupe_ttl_days": 7}</code>; for <code>s3</code> (all three file watches): <code>{"bucket": "…", "prefix": "…"}</code>, for Sheets/Drive: <code>{"spreadsheet_id": "…"}</code> / <code>{"folder_id": "…"}</code>, for Zoom: <code>{"for_email": "me"}</code>, for Dropbox/YouTube: <code>{"path": "/Invoices"}</code> / <code>{"channel_id": "UC…"}</code>, for Slack: <code>{"channel_id": "C…"}</code>, for Gmail: <code>{"query": "from:…", "include_links": true}</code>. Server-validated.</small></label>
+        <label>Options (JSON)<textarea name="options" rows="6" class="mono-input"></textarea><small id="poll-options-hint" class="field-hint">For example <code id="poll-options-example"></code></small></label>
         <p id="poll-error" class="form-error" role="alert"></p>
       </div>
       <div class="dialog-actions dk-dialog__foot">
@@ -732,7 +730,7 @@
     <div class="dialog-body dk-dialog__body">
       <p id="poll-sample-meta" class="sub mono"></p>
       <pre id="poll-sample-data" class="mono break-all"></pre>
-      <p class="field-hint">The newest event the poll would publish: pulled live from the provider when it can, else the newest recorded run, else a documented example. This is the shape <code>{trigger.*}</code> templates read.</p>
+      <p class="field-hint">The newest item, or a recorded or documented example when the source can't be read. Steps use these fields as <code>{trigger.*}</code>.</p>
     </div>
     <div class="dialog-actions dk-dialog__foot"><button class="dk-button dk-button--primary dialog-close" type="button">Close</button></div>
   </dialog>
@@ -782,7 +780,7 @@
     </form>
   </dialog>
   <dialog id="poll-replay-confirm-dialog" aria-labelledby="poll-replay-confirm-title" class="dk-dialog">
-    <form method="dialog"><div class="dialog-head dk-dialog__head"><h2 id="poll-replay-confirm-title">Replay this item?</h2></div><div class="dialog-body dk-dialog__body"><p>The item goes through its workflows again as a new run. Actions may send messages or change external data a second time.</p></div><div class="dialog-actions dk-dialog__foot"><button class="dk-button dk-button--secondary" value="cancel">Cancel</button><button class="dk-button dk-button--primary" value="confirm">Replay</button></div></form>
+    <form method="dialog"><div class="dialog-head dk-dialog__head"><h2 id="poll-replay-confirm-title">Replay this item?</h2></div><div class="dialog-body dk-dialog__body"><p>Its workflows run again. They may send messages or change data a second time.</p></div><div class="dialog-actions dk-dialog__foot"><button class="dk-button dk-button--secondary" value="cancel">Cancel</button><button class="dk-button dk-button--primary" value="confirm">Replay</button></div></form>
   </dialog>
   <dialog id="trigger-confirm-dialog" aria-label="Delete trigger" class="dk-dialog">
     <form method="dialog" autocomplete="off">
@@ -798,7 +796,7 @@
       <button class="icon-button dialog-close" type="button" aria-label="Close"><i data-lucide="x"></i></button>
     </div>
     <div class="dialog-body dk-dialog__body">
-      <p class="sub">Copy it now. This value is never shown or stored again. Store it in the consumer's secret store.</p>
+      <p class="sub">Copy it now. It won't be shown again.</p>
       <div class="token-reveal">
         <code id="token-reveal-value" class="mono"></code>
         <button id="token-copy" class="dk-button dk-button--secondary" type="button">Copy</button>
@@ -853,7 +851,7 @@
           <h3>Slack event subscriptions</h3>
           <p>Set this Request URL in your Slack app's Event Subscriptions, subscribe to the <code>message.channels</code>, <code>message.groups</code>, <code>message.im</code>, <code>message.mpim</code> and <code>app_mention</code> events, then reinstall the app.</p>
           <code id="edit-slack-url" class="manage-url break-all"></code>
-          <label>Signing secret<input name="signing_secret" class="mono-input secret-input" type="password" autocomplete="new-password" placeholder="the app's Signing Secret (fa…)"><small class="field-hint">Required for events: Slack signs every delivery with it. Leave blank to keep the stored value. Bot posts never fire the trigger, so a workflow posting into the channel it listens on cannot loop.</small></label>
+          <label>Signing secret<input name="signing_secret" class="mono-input secret-input" type="password" autocomplete="new-password" placeholder="the app's Signing Secret (fa…)"><small class="field-hint">Leave blank to keep the stored value. Messages from bots don't start workflows.</small></label>
           <p class="field-hint">Use the <code>slack / message.received</code> trigger in a workflow; filter on <code>channel_id</code> or <code>type</code> (e.g. <code>app_mention</code>).</p>
         </section>
         <section id="edit-youtube-setup" class="manage-section" hidden>
@@ -866,7 +864,7 @@
         </section>
         <section id="edit-dropbox-setup" class="manage-section" hidden>
           <h3>Dropbox webhook</h3>
-          <p>Set this Webhook URI in your Dropbox app's settings (App Console → Webhooks). Dapier answers Dropbox's validation challenge.</p>
+          <p>Set this Webhook URI in your Dropbox app's settings (App Console → Webhooks). </p>
           <code id="edit-dropbox-url" class="manage-url break-all"></code>
           <label id="edit-root-path-field" hidden>Listing root<input name="root_path" class="mono-input" placeholder="/incoming"><small class="field-hint">The folder webhook resolution lists; empty lists the whole Dropbox.</small></label>
           <p class="field-hint">Dropbox signs every delivery with the app secret, so the secret stored for the dropbox OAuth client (<a href="/credentials">Credentials</a>, or <code>dapier oauth-clients set dropbox</code>) must match the App Console secret. Use the <code>dropbox / file.created</code> trigger (also <code>file.updated</code>, <code>file.deleted</code>) in a workflow.</p>
@@ -928,7 +926,7 @@
       <button class="icon-button dialog-close" type="button" aria-label="Close"><i data-lucide="x"></i></button>
     </div>
     <div class="dialog-body dk-dialog__body">
-      <p class="sub">Grant an identity and agent permission to use or reconnect this account.</p>
+      <p class="sub">Who can use or reconnect this account.</p>
       <div id="connection-grant-list" class="grant-list"></div>
       <form id="connection-grant-form" autocomplete="off">
         <h3 id="connection-grant-heading">Add grant</h3>
@@ -942,7 +940,7 @@
           <label><input type="checkbox" name="operations" value="livestream">Event livestreams</label>
           <label><input type="checkbox" name="operations" value="admin">Admin</label>
         </fieldset>
-        <small class="field-hint">Admin includes token use and reconnection for this connection.</small>
+        <small class="field-hint">Admin includes Use tokens and Reconnect.</small>
         <label>Expires <input name="expires_at" type="datetime-local"><small class="field-hint">Optional. Uses your local time.</small></label>
         <p id="connection-grant-error" class="form-error" role="alert"></p><p id="connection-grant-status" class="inline-status" role="status"></p>
       </form>
@@ -964,7 +962,7 @@
     <form method="dialog"><div class="dialog-head dk-dialog__head"><h2 id="token-remove-confirm-title">Remove API token</h2></div><div class="dialog-body dk-dialog__body"><p id="token-remove-confirm-message"></p></div><div class="dialog-actions dk-dialog__foot"><button class="dk-button dk-button--secondary" value="cancel">Cancel</button><button class="dk-button dk-button--danger" value="confirm">Remove token</button></div></form>
   </dialog>
 <dialog id="inbox-replay-confirm-dialog" aria-labelledby="inbox-replay-confirm-title" aria-describedby="inbox-replay-confirm-message" class="dk-dialog">
-    <form method="dialog"><div class="dialog-head dk-dialog__head"><h2 id="inbox-replay-confirm-title">Replay inbox event</h2></div><div class="dialog-body dk-dialog__body"><p id="inbox-replay-confirm-message">This re-injects the recorded event with a fresh id. Workflow actions may send messages or change external data a second time.</p></div><div class="dialog-actions dk-dialog__foot"><button class="dk-button dk-button--secondary" value="cancel">Cancel</button><button class="dk-button dk-button--danger" value="confirm">Replay event</button></div></form>
+    <form method="dialog"><div class="dialog-head dk-dialog__head"><h2 id="inbox-replay-confirm-title">Replay inbox event</h2></div><div class="dialog-body dk-dialog__body"><p id="inbox-replay-confirm-message">Its workflows run again. They may send messages or change data a second time.</p></div><div class="dialog-actions dk-dialog__foot"><button class="dk-button dk-button--secondary" value="cancel">Cancel</button><button class="dk-button dk-button--danger" value="confirm">Replay event</button></div></form>
   </dialog>
   <dialog id="inbox-event-dialog" aria-labelledby="inbox-event-title" class="dk-dialog">
     <div class="dialog-head dk-dialog__head">
@@ -978,10 +976,13 @@
     </div>
   </dialog>
   <dialog id="replay-confirm-dialog" aria-labelledby="replay-confirm-title" aria-describedby="replay-confirm-message" class="dk-dialog">
-    <form method="dialog"><div class="dialog-head dk-dialog__head"><h2 id="replay-confirm-title">Replay run</h2></div><div class="dialog-body dk-dialog__body"><p id="replay-confirm-message">This runs the original trigger again. Workflow actions may send messages or change external data a second time.</p></div><div class="dialog-actions dk-dialog__foot"><button class="dk-button dk-button--secondary" value="cancel">Cancel</button><button id="replay-confirm-yes" class="dk-button dk-button--danger" value="confirm">Replay run</button></div></form>
+    <form method="dialog"><div class="dialog-head dk-dialog__head"><h2 id="replay-confirm-title">Replay run</h2></div><div class="dialog-body dk-dialog__body"><p id="replay-confirm-message">It may send messages or change data a second time.</p></div><div class="dialog-actions dk-dialog__foot"><button class="dk-button dk-button--secondary" value="cancel">Cancel</button><button id="replay-confirm-yes" class="dk-button dk-button--danger" value="confirm">Replay run</button></div></form>
   </dialog>
   <dialog id="versions-confirm-dialog" aria-labelledby="versions-confirm-title" aria-describedby="versions-confirm-message" class="dk-dialog">
     <form method="dialog"><div class="dialog-head dk-dialog__head"><h2 id="versions-confirm-title">Restore version</h2></div><div class="dialog-body dk-dialog__body"><p id="versions-confirm-message"></p></div><div class="dialog-actions dk-dialog__foot"><button class="dk-button dk-button--secondary" value="cancel">Cancel</button><button class="dk-button dk-button--danger" value="confirm">Restore version</button></div></form>
+  </dialog>
+  <dialog id="action-confirm-dialog" aria-labelledby="action-confirm-title" aria-describedby="action-confirm-message" class="dk-dialog">
+    <form method="dialog"><div class="dialog-head dk-dialog__head"><h2 id="action-confirm-title">Confirm</h2></div><div class="dialog-body dk-dialog__body"><p id="action-confirm-message"></p></div><div class="dialog-actions dk-dialog__foot"><button class="dk-button dk-button--secondary" value="cancel">Back</button><button id="action-confirm-yes" class="dk-button dk-button--primary" value="confirm">Confirm</button></div></form>
   </dialog>
   <dialog id="workflow-delete-confirm-dialog" aria-labelledby="workflow-delete-confirm-title" aria-describedby="workflow-delete-confirm-message" class="dk-dialog">
     <form method="dialog"><div class="dialog-head dk-dialog__head"><h2 id="workflow-delete-confirm-title">Delete workflow</h2></div><div class="dialog-body dk-dialog__body"><p id="workflow-delete-confirm-message"></p></div><div class="dialog-actions dk-dialog__foot"><button class="dk-button dk-button--secondary" value="cancel">Cancel</button><button class="dk-button dk-button--danger" value="confirm">Delete permanently</button></div></form>
@@ -993,9 +994,8 @@
         <button class="icon-button dialog-close" type="button" aria-label="Close"><i data-lucide="x"></i></button>
       </div>
       <div class="dialog-body dk-dialog__body">
-        <p class="sub" id="workflow-tags-blurb"></p>
         <label>Tags<input id="workflow-tags-input" class="mono-input" type="text" placeholder="billing, ops, weekly-report" autocomplete="off"></label>
-        <p class="field-hint">Comma-separated labels; they live in the workflow YAML and are saved live like any other change. Leave empty to remove all tags.</p>
+        <p class="field-hint">Separate tags with commas. Leave empty to remove them all.</p>
         <p id="workflow-tags-error" class="form-error" role="alert" hidden></p>
       </div>
       <div class="dialog-actions dk-dialog__foot">
@@ -1011,9 +1011,8 @@
         <button class="icon-button dialog-close" type="button" aria-label="Close"><i data-lucide="x"></i></button>
       </div>
       <div class="dialog-body dk-dialog__body">
-        <p class="sub" id="workflow-folder-blurb"></p>
         <label>Folder<input id="workflow-folder-input" type="text" placeholder="Invoices" autocomplete="off"></label>
-        <p class="field-hint">Flat Zapier-style folders: one per workflow, a plain name (no slashes). It lives in the workflow YAML and is saved live like any other change. Leave empty to remove the folder.</p>
+        <p class="field-hint">One folder per workflow, no slashes. Leave empty to remove it.</p>
         <p id="workflow-folder-error" class="form-error" role="alert" hidden></p>
       </div>
       <div class="dialog-actions dk-dialog__foot">

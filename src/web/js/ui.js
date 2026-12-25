@@ -13,7 +13,7 @@ export function showLogin() {
 }
 
 export function showForbidden(message = 'Your account is not an operator for this console.') {
-  $$('dialog[open]').forEach((dialog) => dialog.close());
+  closeDialogs();
   $('#app').hidden = true;
   $('#startup-loading').hidden = true;
   $('#startup-error').hidden = true;
@@ -29,13 +29,101 @@ export function showApp() {
 }
 
 export function showStartupError(message) {
-  $$('dialog[open]').forEach((dialog) => dialog.close());
+  closeDialogs();
   $('#app').hidden = true;
   $('#startup-loading').hidden = true;
   $('#startup-error-message').textContent = message || 'The console could not reach its API. Check your connection and try again.';
   $('#startup-error').hidden = false;
   $('#startup-retry').focus();
 }
+
+/* One dialog at a time. Opening a dialog from inside another replaces it,
+   and closing the second brings the first back where it was, so a confirm or
+   a drill-in never stacks two panels. Every console dialog opens through
+   here; closeDialogs() leaves the whole chain (navigation, sign-out). */
+const returnTo = new Map(); // dialog -> what it replaced
+const replaced = new WeakSet(); // closed by a replacement, not by the operator
+
+export function showDialog(dialog) {
+  if (dialog.open) return;
+  const parent = $$('dialog[open]').filter((open) => !open.classList.contains('dk-loading')).pop();
+  if (parent) {
+    const scrolled = [parent, ...$$('*', parent)].filter((element) => element.scrollTop)
+      .map((element) => [element, element.scrollTop]);
+    // Opening a dialog that is already behind this one goes back to it.
+    const behind = [];
+    for (let step = parent; step && step !== dialog; step = returnTo.get(step)?.parent) behind.push(step);
+    if (returnTo.get(behind.at(-1))?.parent === dialog) behind.forEach((step) => returnTo.delete(step));
+    else returnTo.set(dialog, { parent, focus: document.activeElement, scrolled });
+    replaced.add(parent);
+    parent.close();
+  }
+  dialog.showModal();
+}
+
+export function closeDialogs() {
+  returnTo.clear();
+  $$('dialog[open]').forEach((dialog) => dialog.close());
+}
+
+/* Capture phase: this runs before any dialog's own close listener, which
+   must not hear about a replacement (the dialog is coming back). */
+document.addEventListener('close', (event) => {
+  const dialog = event.target;
+  if (replaced.delete(dialog)) { event.stopImmediatePropagation(); return; }
+  const back = returnTo.get(dialog);
+  returnTo.delete(dialog);
+  if (!back || dialog.open || back.parent.open || !back.parent.isConnected || $('dialog[open]')) return;
+  back.parent.showModal();
+  back.scrolled.forEach(([element, top]) => { element.scrollTop = top; });
+  if (back.focus?.isConnected) back.focus.focus({ preventScroll: true });
+}, true);
+
+/* The console's one yes/no question. Resolves true on confirm. */
+export function confirmAction({ title, message, confirm }) {
+  const dialog = $('#action-confirm-dialog');
+  $('#action-confirm-title').textContent = title;
+  $('#action-confirm-message').textContent = message;
+  $('#action-confirm-yes').textContent = confirm;
+  dialog.returnValue = '';
+  showDialog(dialog);
+  return new Promise((resolve) => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true }));
+}
+
+/* The console's one loading state for a page or panel: the same rows of
+   dakit .dk-skeleton blocks, below the toolbar, until the first data is in.
+   A refresh keeps the loaded rows on screen instead. */
+const SKELETON_ROW = '<div class="list-skeleton__row" aria-hidden="true"><span class="dk-skeleton"></span><span class="dk-skeleton"></span><span class="dk-skeleton"></span></div>';
+
+export function setSkeleton(target, on, label = 'Loading…') {
+  if (!target) return;
+  let skeleton = $(':scope > .list-skeleton', target);
+  if (!skeleton) {
+    if (!on) { target.dataset.pending = 'false'; target.setAttribute('aria-busy', 'false'); return; }
+    skeleton = document.createElement('div');
+    skeleton.className = 'list-skeleton';
+    skeleton.setAttribute('role', 'status');
+    skeleton.innerHTML = `<span class="visually-hidden"></span>${SKELETON_ROW.repeat(6)}`;
+    target.append(skeleton);
+  }
+  skeleton.firstElementChild.textContent = label;
+  skeleton.hidden = !on;
+  target.dataset.pending = String(on);
+  target.setAttribute('aria-busy', String(on));
+}
+
+/* A row with one destination opens it from anywhere on the row: the element
+   marked data-row-primary keeps the name, focus and keyboard; clicks on the
+   rest of the row are passed to it. Other controls keep their own cells. */
+document.addEventListener('click', (event) => {
+  if (event.defaultPrevented || event.button !== 0) return;
+  const row = event.target.closest('tr, li');
+  const primary = row && $('[data-row-primary]', row);
+  if (!primary || event.target.closest('a, button, input, label, select, textarea, summary, [popover], .select-col, .action-cell, .row-actions')) return;
+  if (String(window.getSelection?.() || '')) return; // selecting text is not a click
+  const { ctrlKey, metaKey, shiftKey } = event;
+  primary.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey, metaKey, shiftKey }));
+});
 
 /* Load before open (dakit docs/dialog-loading.md): a dialog that needs
    server data never opens half-loaded. The trigger goes busy while
@@ -50,7 +138,12 @@ export function openWhenReady(trigger, what, load, render, options = {}) {
   const menu = trigger && trigger.closest('.row-menu[popover]');
   if (menu) trigger = document.querySelector(`[popovertarget="${menu.id}"]`) || trigger;
   const target = trigger || document.createElement('span');
-  return globalThis.dakitDialogs.openWhenReady(target, load, render, {
+  return globalThis.dakitDialogs.openWhenReady(target, load, async (data, signal) => {
+    const dialog = await render(data, signal);
+    // From inside another dialog: replace it instead of stacking on it.
+    if (dialog instanceof HTMLDialogElement && !signal.aborted && $('dialog[open]:not(.dk-loading)')) showDialog(dialog);
+    return dialog;
+  }, {
     label: `Loading ${what}…`,
     errorMessage: (error) => `Couldn't load the ${what}: ${error.message}`,
     ...options,

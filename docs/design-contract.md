@@ -60,6 +60,20 @@ a direction dapier deliberately left on 2026-10-02 when it joined the family.)
 - **Status**: dot+word pairs in token colors; triplet badges only where status
   changes a decision; machine values (ids, timestamps) in IBM Plex Mono.
 
+- **Dialogs**: one at a time. Open every dialog with `showDialog` (`ui.js`),
+  never `showModal()`: from inside another dialog it replaces it, and closing
+  brings the first back at the same scroll and focus. A yes/no question is
+  `confirmAction`, never the browser's `confirm()`. The kit's short
+  `dk-loading` overlay is the one thing that may sit over a dialog.
+- **Loading**: one skeleton, `setSkeleton`, below the toolbar until the first
+  data is in; a refresh keeps the loaded rows. No "Loading…" lines that push
+  content down. Home shows once, when all its reads have settled.
+- **Rows**: a row with one destination opens it from anywhere. Mark the name
+  control `data-row-primary`; put other controls in `.action-cell`,
+  `.row-actions` or `.select-col`.
+- **Copy**: a hint says what to type or what happens, in a sentence. No
+  implementation names (EventBridge, YAML, event ids) in the console.
+
 ## Deliberate departures (recorded, not drift)
 
 - Machine values (workflow ids, timestamps, "Updated") stay mono — dapier's

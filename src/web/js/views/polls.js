@@ -13,7 +13,7 @@
    Item detail + Replay reuse /api/admin/triggers/inbox/<id>[/replay]
    (dapier runs events show|replay). */
 import { state } from '../state.js';
-import { $, $$, icons, notice, openWhenReady, collectionCreate } from '../ui.js';
+import { $, $$, icons, notice, openWhenReady, collectionCreate, showDialog, setSkeleton } from '../ui.js';
 import { api } from '../api.js';
 import { escapeHtml, formatTimestamp, dataBlock, timeTitle } from '../format.js';
 import { workflowName } from '../workflow-names.js';
@@ -142,6 +142,7 @@ function pollRow(poll) {
     nameClass: 'poll-open',
     nameAttrs: `data-poll="${escapeHtml(poll.poll_id)}"`,
     nameTitle: `Open ${poll.poll_id}`,
+    rowOpens: true,
     status: statusWord(kind, text),
     lines: [
       { html: `<span>${escapeHtml(SOURCE_LABELS[poll.source || 'http'] || poll.source)}</span> <span class="mono">${escapeHtml(pollTarget(poll))}</span>`, title: watches(poll) },
@@ -205,9 +206,12 @@ function render() {
   icons();
 }
 
+let everLoaded = false;
+
 export async function fetchPolls() {
   if (fetching) return;
   fetching = true;
+  if (!everLoaded) setSkeleton($('[data-workflow-panel="polls"]'), true, 'Loading polls…');
   try {
     const [pollData, activity] = await Promise.all([
       api('/api/admin/poll-triggers'),
@@ -219,8 +223,10 @@ export async function fetchPolls() {
     notice(error.message, true);
   } finally {
     fetching = false;
+    everLoaded = true;
   }
   render();
+  setSkeleton($('[data-workflow-panel="polls"]'), false);
 }
 
 function pollsPanelShown() {
@@ -298,7 +304,7 @@ async function openPollDetail(name) {
   const recent = items.filter((item) => item.poll === name).slice(0, 5);
   renderPollDetail(poll, recent);
   const dialog = $('#poll-detail-dialog');
-  if (!dialog.open) dialog.showModal();
+  if (!dialog.open) showDialog(dialog);
 }
 
 async function refreshDetail(name) {
@@ -359,7 +365,7 @@ function openReset(name) {
   $('#poll-reset-date-hint').textContent = dated
     ? 'Items newer than this date run again on the next check, including ones that already ran.'
     : 'Not available: this poll does not track its position by date.';
-  $('#poll-reset-dialog').showModal();
+  showDialog($('#poll-reset-dialog'));
 }
 
 $('#poll-reset-form').addEventListener('change', (event) => {
@@ -432,7 +438,7 @@ function renderItem(event, cached, inboxId) {
 function confirmReplay() {
   const dialog = $('#poll-replay-confirm-dialog');
   dialog.returnValue = '';
-  dialog.showModal();
+  showDialog(dialog);
   return new Promise((resolve) => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true }));
 }
 
@@ -463,6 +469,26 @@ function pollOptions(poll) {
   return JSON.stringify(options, null, 2);
 }
 
+/* Each source shows its own fields and its own example, nothing else's. */
+const HTTP_OPTIONS = '{"headers": {…}, "list_path": "data.items", "id_path": "id"}';
+const SOURCE_OPTIONS = {
+  s3: '{"bucket": "…", "prefix": "…"}', 'google-sheets': '{"spreadsheet_id": "…", "worksheet": "…"}',
+  'google-drive': '{"folder_id": "…"}', 'google-calendar': '{"calendar_id": "…"}',
+  zoom: '{"for_email": "me"}', dropbox: '{"path": "/Invoices"}', youtube: '{"channel_id": "UC…"}',
+  slack: '{"channel_id": "C…"}', gmail: '{"query": "from:…", "include_links": true}',
+};
+
+function syncPollSource() {
+  const form = $('#poll-form');
+  const source = form.source.value;
+  $('#poll-url-field').hidden = Boolean(source);
+  $('#poll-method-field').hidden = Boolean(source);
+  const example = source ? SOURCE_OPTIONS[source.split('.')[0]] : HTTP_OPTIONS;
+  $('#poll-options-hint').hidden = !example;
+  $('#poll-options-example').textContent = example || '';
+}
+$('#poll-form').source.addEventListener('change', syncPollSource);
+
 function openPollDialog(poll) {
   const form = $('#poll-form');
   form.reset();
@@ -478,7 +504,8 @@ function openPollDialog(poll) {
   form.description.value = poll ? (poll.description || '') : '';
   form.enabled.checked = poll ? Boolean(poll.enabled) : true;
   form.options.value = poll ? pollOptions(poll) : '{}';
-  $('#poll-dialog').showModal();
+  syncPollSource();
+  showDialog($('#poll-dialog'));
   if (!poll) form.name.focus();
 }
 
@@ -555,9 +582,9 @@ function pullSample(pollId, trigger) {
 function confirmDelete(name) {
   const dialog = $('#trigger-confirm-dialog');
   $('#trigger-confirm-title').textContent = `Delete poll trigger ${name}?`;
-  $('#trigger-confirm-message').textContent = 'Its EventBridge rule is removed and the source is no longer checked. Workflows that start from it stop receiving items.';
+  $('#trigger-confirm-message').textContent = 'The source is no longer checked, so workflows that start from it stop running.';
   dialog.returnValue = '';
-  dialog.showModal();
+  showDialog(dialog);
   return new Promise((resolve) => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true }));
 }
 
@@ -591,12 +618,6 @@ document.addEventListener('click', (event) => {
     if (action === 'edit') return openPollDialog(findPoll(name));
     if (action === 'delete') return void deletePoll(actionButton);
   }
-  /* A workflow link inside a poll dialog opens the designer: close the
-     dialogs first so the canvas is not under a modal. */
-  if (event.target.closest('.poll-workflow')) {
-    ['#poll-item-dialog', '#poll-detail-dialog'].forEach((id) => { if ($(id).open) $(id).close(); });
-    return;
-  }
   if (event.target.closest('a, .workflow-run-link')) return;
   const chip = event.target.closest('[data-poll-outcome]');
   if (chip) {
@@ -621,6 +642,10 @@ document.addEventListener('keydown', (event) => {
   event.preventDefault();
   void openItem(row.dataset.inbox, row);
 });
+
+$('#poll-outcome-chips').innerHTML = filterSegments(OUTCOME_FILTERS, filter, 'poll-outcome');
+/* Rows name their workflows: repaint once the names are in. */
+document.addEventListener('dapier:workflows-loaded', () => { if (everLoaded) render(); });
 
 /* Entering the Polls tab (tab link, back/forward) fetches fresh state. */
 document.addEventListener('click', (event) => {

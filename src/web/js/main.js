@@ -1,6 +1,6 @@
 import { renderCosts } from './views/costs.js';
 /* Console bootstrap: global event wiring and the first fetch. */
-import { $, $$, icons, notice, hardenSecretInputs, showForbidden, showStartupError } from './ui.js';
+import { $, $$, icons, notice, hardenSecretInputs, showForbidden, showStartupError, showDialog, closeDialogs } from './ui.js';
 import { api } from './api.js';
 import { setView, viewFromPath } from './router.js';
 import { refresh, openRowFor, openWorkflow, openVersions, restoreVersion } from './views/overview.js';
@@ -132,9 +132,9 @@ document.addEventListener('click', async (event) => {
   if (!button || !button.dataset.run || button.disabled) return;
   const dialog = $('#replay-confirm-dialog');
   const workflow = $('#run-title').textContent || 'this workflow';
-  $('#replay-confirm-message').textContent = `Replay ${workflow} run ${button.dataset.run}? This re-injects its original trigger. Workflow actions may send messages or change external data a second time.`;
+  $('#replay-confirm-message').textContent = `${workflow} runs again from its original trigger. It may send messages or change data a second time.`;
   dialog.returnValue = '';
-  dialog.showModal();
+  showDialog(dialog);
   const confirmed = await new Promise((resolve) => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true }));
   if (!confirmed) return;
   button.disabled = true;
@@ -227,6 +227,12 @@ window.addEventListener('popstate', async () => {
 /* Edit-in-designer and New workflow open the designer inside the console;
    the plain hrefs (edit, empty states) stay as the fallback for full-page
    loads. */
+document.addEventListener('click', (event) => {
+  /* A workflow link inside a dialog goes to the designer: leave every
+     dialog first so the canvas is not under one. */
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+  if (event.target.closest('dialog .workflow-edit')) closeDialogs();
+}, true);
 function designerClick(event) {
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
   const target = event.target.closest('#workflow-edit, [data-new-workflow]');

@@ -109,6 +109,7 @@ input:not([class*="dk-"]):focus-visible, select:not([class*="dk-"]):focus-visibl
    manager never sees a password field (see hardenSecretInputs in app.js). */
 .masked-input { -webkit-text-security: disc; }
 .field-hint { display: block; margin-top: var(--dk-space-1); font-size: var(--dk-text-sm); color: var(--dk-text-muted); }
+.field-hint code { white-space: normal; overflow-wrap: anywhere; }
 .break-all { display: block; overflow-wrap: anywhere; user-select: all; }
 .form-error { margin: 0; min-height: 1em; color: var(--dk-danger-text); font-size: var(--dk-text-body); }
 
@@ -1429,9 +1430,24 @@ body:has(#agent-task-details:popover-open) .agent-details-toggle::after,
 }
 
 /* Keep pending views navigable without presenting unloaded data as empty. */
-.view[data-pending="true"] > :not(.section-loading):not(.page-tools) { display: none; }
-section[data-pending="true"]:not(.view) > :not(.section-head):not(.section-loading) { visibility: hidden; }
-.section-loading { padding: var(--dk-space-3) 0; }
+/* A first load (or its failure) replaces everything but the toolbar. */
+.view[data-pending="true"] > :not(.list-skeleton):not(.page-tools),
+[data-workflow-panel][data-pending="true"] > :not(.list-skeleton),
+.dk-split__scroll[data-pending="true"] > :not(.list-skeleton),
+.view[data-pending="error"] > :not(.section-error):not(.page-tools) { display: none; }
+section[data-pending="true"]:not(.view) > :not(.section-head):not(.list-skeleton),
+section[data-pending="error"]:not(.view) > :not(.section-head):not(.section-error) { display: none; }
+.section-error { padding: var(--dk-space-3) 0; }
+/* The one loading state: quiet rows in the place the list will take. */
+.view > .list-skeleton, [data-workflow-panel] > .list-skeleton { border: 1px solid var(--dk-border-default); border-radius: var(--dk-radius-lg); }
+.list-skeleton__row { display: grid; grid-template-columns: 3fr 2fr 1fr; gap: var(--dk-space-6); align-items: center; min-height: var(--dk-size-control-lg); padding: var(--dk-pad-panel); border-bottom: 1px solid var(--dk-border-default); }
+.list-skeleton__row:last-child { border-bottom: 0; }
+.cell-skeleton { width: 6rem; }
+/* A row with one destination is one target (ui.js, data-row-primary). */
+:is(tr, li):has([data-row-primary]) { cursor: pointer; }
+li:has([data-row-primary]):hover { background: var(--dk-bg-hover); }
+li.is-selected:has([data-row-primary]):hover { background: var(--dk-accent-soft); }
+:is(tr, li):has([data-row-primary]) :is(.select-col, .action-cell, .row-actions) { cursor: auto; }
 
 
 /* --- Schedules: the tab is the trigger family; these are its extras ----------- */

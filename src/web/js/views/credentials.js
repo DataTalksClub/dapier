@@ -1,5 +1,5 @@
 /* Credentials view: provider secrets used by workflow actions. */
-import { $, $$, notice, rowActions } from '../ui.js';
+import { $, $$, notice, rowActions, showDialog } from '../ui.js';
 import { api } from '../api.js';
 import { escapeHtml, statusLine, formatTimestamp } from '../format.js';
 import { refresh } from './overview.js';
@@ -84,7 +84,7 @@ function openCredential(provider) {
     <label>${escapeHtml(field.label)}<input name="${escapeHtml(field.key)}" class="${field.public ? '' : 'secret-input'}" type="${field.public ? 'text' : 'password'}" autocomplete="new-password" ${field.optional ? '' : 'required'}></label>
   `).join('');
   $('#credential-error').textContent = '';
-  $('#credential-dialog').showModal();
+  showDialog($('#credential-dialog'));
   const first = $('#credential-fields input');
   if (first) first.focus();
 }

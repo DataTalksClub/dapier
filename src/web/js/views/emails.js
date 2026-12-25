@@ -11,7 +11,7 @@
    auto-pick), each pane scrolls on its own, and phones show one pane at a
    time with Back returning to the row it came from. */
 import { state } from '../state.js';
-import { $, $$, icons, notice, whenMenusClosed } from '../ui.js';
+import { $, $$, icons, notice, whenMenusClosed, setSkeleton } from '../ui.js';
 import { api } from '../api.js';
 import { escapeHtml, statusLine, formatTimestamp, timeTitle } from '../format.js';
 import { refresh } from './overview.js';
@@ -233,7 +233,8 @@ function renderMail() {
   $('#email-mail-empty').hidden = !loaded || events.length > 0 || Boolean(mail.error);
   $('#email-mail-empty').innerHTML = emptyMessage();
   const note = $('#email-mail-note');
-  note.textContent = mail.error || (loaded ? '' : 'Loading received email…');
+  note.textContent = mail.error;
+  setSkeleton($('#email-mail-scroll'), !loaded && !mail.error, 'Loading received email…');
   note.classList.toggle('form-error', Boolean(mail.error));
   note.hidden = !note.textContent;
   $('#email-mail-footer').hidden = !mail.next;
@@ -378,9 +379,11 @@ function renderRead() {
   const event = (detail && detail.inbox_id === openInboxId) ? detail : listedEvent(openInboxId);
   $('#email-read-title').textContent = event ? mailTitle(event) : 'Message';
   if (!event) {
-    panel.innerHTML = '<p class="sub" role="status">Loading the message…</p>';
+    panel.replaceChildren();
+    setSkeleton(panel, true, 'Loading the message…');
     return;
   }
+  setSkeleton(panel, false);
   panel.innerHTML = readHtml(event);
   wireEmailFrame(panel, event);
   icons();
@@ -543,8 +546,8 @@ function senderChip(route) {
 function addressItem({ label, kind = '', copy = '', handlers, route = '' }) {
   const off = handlers.filter((handler) => handler.status && handler.status !== 'enabled').length;
   const chips = [];
-  if (kind) chips.push(`<span class="dk-badge badge-muted">${escapeHtml(kind)}</span>`);
-  else chips.push(`<span class="dk-badge badge-muted">${escapeHtml(senderChip(route))}</span>`);
+  if (kind) chips.push(`<span class="muted-cell">${escapeHtml(kind)}</span>`);
+  else chips.push(`<span class="muted-cell">${escapeHtml(senderChip(route))}</span>`);
   return sourceRow({
     attrs: `data-email-select="${escapeHtml(route)}"`,
     selected: Boolean(route) && selectedKey === route,
@@ -805,4 +808,5 @@ window.addEventListener('popstate', () => {
   if (state.view === 'emails') void fetchMail();
 });
 
+$('#email-filter-chips').innerHTML = filterSegments(CHIPS, mail.filter, 'email-filter');
 document.addEventListener('dapier:workflows-loaded', () => { if (mail.events) renderMail(); renderEmails(config); });

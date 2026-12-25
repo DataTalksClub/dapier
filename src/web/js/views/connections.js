@@ -1,7 +1,7 @@
 /* Connections view: a register of services, each with its own add button,
    and a list of services not connected yet. */
 import { state } from '../state.js';
-import { $, $$, notice, serviceMark, whenMenusClosed, openWhenReady } from '../ui.js';
+import { $, $$, notice, serviceMark, whenMenusClosed, openWhenReady, showDialog } from '../ui.js';
 import { api } from '../api.js';
 import { escapeHtml, formatTimestamp, statusLine } from '../format.js';
 import { refresh } from './overview.js';
@@ -315,19 +315,19 @@ const TOKEN_PROVIDER_META = {
   llm: { heading: 'New LLM connection', blurb: 'Authentication and the selected model are tested before saving.', label: 'API key', placeholder: '', connectionId: 'llm' },
   slack: {
     heading: 'New Slack connection',
-    blurb: 'Paste a bot (xoxb-…) or user (xoxp-…) token from your Slack app settings. This creates an account for agent access; the shared Slack Service credential for workflow actions is configured separately under Credentials. To listen for messages, open Manage afterwards and wire up event subscriptions.',
+    blurb: 'Paste a bot (xoxb-…) or user (xoxp-…) token from your Slack app settings. To start workflows from messages, set up event subscriptions in Manage afterwards.',
     label: 'Slack token',
     placeholder: 'xoxb-… or xoxp-…',
   },
   telegram: {
     heading: 'New Telegram connection',
-    blurb: 'Paste a bot token from @BotFather (the digits:secret string). It is verified against Telegram and stored as the connection\'s secret; bots drive Telegram triggers and sendMessage actions.',
+    blurb: 'Paste a bot token from @BotFather.',
     label: 'Bot token',
     placeholder: '123456:ABC-DEF…',
   },
   cmp: {
     heading: 'New CMP connection',
-    blurb: 'Paste a CMP API token. Verification checks production course-list access; CMP does not expose the token owner identity.',
+    blurb: 'Paste a CMP API token.',
     label: 'CMP API token',
     placeholder: 'CMP API token',
     connectionId: 'cmp-production',
@@ -626,7 +626,7 @@ function openReuseDialog(serviceId, candidates) {
     dialog.close();
     void startNewOAuthConnection(meta);
   };
-  dialog.showModal();
+  showDialog(dialog);
 }
 
 async function addServiceToConnection(serviceId, connection) {
@@ -793,7 +793,7 @@ function openTokenDialog(provider) {
   form.token.required = provider !== 'llm';
   renderLLMFields(form, provider === 'llm' ? {} : null);
   $('#connection-error').textContent = '';
-  $('#connection-dialog').showModal();
+  showDialog($('#connection-dialog'));
   if (provider === 'llm') form.querySelector('[name=llm_auth_type]').focus();
   else form.token.focus();
 }
@@ -848,8 +848,8 @@ export function openEditConnection(connectionId, serviceId = '') {
   $('#edit-token-field').firstChild.textContent = zoomWebhook ? 'Replace webhook Secret Token' : 'Replace token';
   form.token.placeholder = zoomWebhook ? 'Secret Token from Zoom Marketplace' : 'xoxb-… or 123456:ABC-…';
   $('#edit-token-field .field-hint').textContent = zoomWebhook
-    ? 'Leave blank to keep the stored secret. Replacing it requires Zoom to validate the callback again.'
-    : 'Leave blank to keep the stored token. It is re-verified on save.';
+    ? 'Leave blank to keep the stored secret. After replacing it, validate the callback in Zoom again.'
+    : 'Leave blank to keep the stored token.';
   const cliRef = (connection.refs || [])[0];
   $('#edit-connection-cli').hidden = !cliRef;
   $('#edit-connection-cli').innerHTML = cliRef
@@ -900,7 +900,7 @@ export function openEditConnection(connectionId, serviceId = '') {
   $('#edit-connection-save').disabled = true;
   $('#edit-connection-error').textContent = '';
   $('#edit-connection-test-result').hidden = true;
-  $('#edit-connection-dialog').showModal();
+  showDialog($('#edit-connection-dialog'));
 }
 
 const revokeLabel = (zoomWebhook) => (zoomWebhook ? 'Disable webhook' : 'Revoke tokens');
@@ -1069,7 +1069,7 @@ function identityHead(connection, opts) {
   const title = rowTitle(connection);
   const id = escapeHtml(connection.connection_id);
   return `<div class="service-account-identity">
-      <button class="connection-name connection-edit" data-connection="${id}" type="button" title="Manage ${escapeHtml(title)}">${escapeHtml(title)}</button>
+      <button class="connection-name connection-edit" data-row-primary data-connection="${id}" type="button" title="Manage ${escapeHtml(title)}">${escapeHtml(title)}</button>
       ${detailsCard(connection, opts)}
     </div>`;
 }
@@ -1172,7 +1172,7 @@ function confirmRevoke(title, message, confirmLabel = 'Revoke') {
   dialog.returnValue = '';
   return new Promise((resolve) => {
     dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true });
-    dialog.showModal();
+    showDialog(dialog);
   });
 }
 
@@ -1527,7 +1527,7 @@ export async function openAccessGrants(connectionId, prefill = null) {
   $('#connection-access-title').textContent = `Access · ${connection ? accountLabel(connection) : connectionId}`;
   await loadGrants(connectionId);
   if ($('#edit-connection-dialog').open) $('#edit-connection-dialog').close();
-  $('#connection-access-dialog').showModal();
+  showDialog($('#connection-access-dialog'));
   if (prefill) {
     const form = $('#connection-grant-form');
     renderGrantTokenChoices(prefill.subject);
@@ -1662,7 +1662,7 @@ function openImportDialog() {
   form.provider.value = 'google';
   $('#import-connection-error').textContent = '';
   syncImportFields();
-  $('#import-connection-dialog').showModal();
+  showDialog($('#import-connection-dialog'));
   form.connection_id.focus();
 }
 

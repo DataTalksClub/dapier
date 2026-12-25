@@ -1,5 +1,5 @@
 /* OAuth clients view: shared per-provider client configuration. */
-import { $, $$, notice, rowActions } from '../ui.js';
+import { $, $$, notice, rowActions, showDialog } from '../ui.js';
 import { api } from '../api.js';
 import { escapeHtml, statusLine } from '../format.js';
 import { refresh } from './overview.js';
@@ -33,7 +33,7 @@ function openOAuthClient(provider) {
   form.dataset.provider = provider;
   $('#oauth-client-title').textContent = provider === 'google' ? 'Google OAuth client' : 'Dropbox OAuth client';
   $('#oauth-client-error').textContent = '';
-  $('#oauth-client-dialog').showModal();
+  showDialog($('#oauth-client-dialog'));
   form.client_id.focus();
 }
 
