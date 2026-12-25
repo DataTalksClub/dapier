@@ -1,0 +1,32 @@
+id: website-slack-direct-addition
+description: Record a confirmed Slack direct addition on the website manual review request.
+enabled: true
+notify:
+  - dev@dtcdev.click
+trigger:
+  connector: webhook
+  event: request.received
+  filters:
+    hook:
+      equals: website-slack-direct-addition
+actions:
+  - id: website-authorization
+    type: storage_get
+    key: website_direct_addition_token
+    secret: true
+  - id: record-added
+    type: http_request
+    method: POST
+    url: https://datatalks.club/api/slack/direct-addition
+    auth_type: bearer
+    auth_token: '{steps.website-authorization.output.value}'
+    content_type: application/json
+    body: '{body}'
+    timeout_seconds: 10
+    autoretry:
+      attempts: 3
+      initial_seconds: 2
+      max_seconds: 10
+retry:
+  attempts: 4
+  backoff_seconds: 60
