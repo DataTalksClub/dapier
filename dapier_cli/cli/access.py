@@ -9,10 +9,10 @@ def register(sub):
     cred_p = sub.add_parser("credentials", help="Provider credentials used by workflows")
     cred_sub = cred_p.add_subparsers(dest="command", required=True)
     cred_sub.add_parser("list", help="List stored credentials' key names (never values)")
-    cred_set_p = cred_sub.add_parser("set", help="Store a credential (Slack bot token, Typefully or OpenRouter API key, or AWS keys as JSON)")
+    cred_set_p = cred_sub.add_parser("set", help="Store a provider credential (including a Meta system-user token)")
     cred_set_p.add_argument("provider")
     cred_set_p.add_argument("--file", required=True,
-                            help="File with the secret value, or - for stdin")
+                            help="File with the secret value, or - for stdin. Meta also accepts JSON with token and optional app_secret.")
     grants_p = sub.add_parser("grants", help="Agent access grants per connection")
     grants_sub = grants_p.add_subparsers(dest="command", required=True)
     grants_list_p = grants_sub.add_parser("list", help="List grants")

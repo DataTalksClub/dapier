@@ -17,6 +17,7 @@ thin wrappers that add their own authentication and dispatch.
 import os
 
 from ..connectors import registry
+from ..connections.credentials import CREDENTIAL_SPECS
 from ..connections import records as connections
 
 
@@ -82,11 +83,14 @@ PSEUDO_CONNECTION_PROVIDERS = {"typefully": "typefully", "aws": "aws",
 
 
 def _pseudo_connection(connection_id):
-    provider = PSEUDO_CONNECTION_PROVIDERS.get(str(connection_id or "").strip().lower())
+    connection_id = str(connection_id or "").strip().lower()
+    provider = PSEUDO_CONNECTION_PROVIDERS.get(connection_id)
+    if CREDENTIAL_SPECS.get(connection_id, {}).get("pseudo_connection"):
+        provider = connection_id
     if not provider:
         return None
     return {
-        "connection_id": str(connection_id).strip().lower(),
+        "connection_id": connection_id,
         "provider": provider,
         "status": connections.STATUS_CONNECTED,
     }

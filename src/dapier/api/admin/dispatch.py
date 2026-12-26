@@ -323,12 +323,15 @@ def route(event, method, path):
 
 
 def _route_google(event, method, path, operator_payload, operator_subject):
-    """Console aliases use the same Google operation handlers as the CLI."""
-    if not re.match(r"^/api/admin/(gmail|gdrive|calendar|gdocs|gsc|google-ads|dropbox)/", path):
-        return None
+    """Console aliases share operator operation handlers with the CLI."""
     console_event = {**event, "_console_google_payload": operator_payload,
                      "_console_google_subject": operator_subject}
     agent_path = path.replace("/api/admin/", "/api/agent/", 1)
+    plugin_response = agent.route_plugin(console_event, method, agent_path)
+    if plugin_response is not None:
+        return plugin_response
+    if not re.match(r"^/api/admin/(gmail|gdrive|calendar|gdocs|gsc|google-ads|dropbox)/", path):
+        return None
     for router in (agent.gmail.route_gmail, agent.gdrive.route_gdrive,
                    agent.calendar.route_calendar, agent.gdocs.route_gdocs,
                    agent.gsc.route_gsc, agent.google_ads.route_google_ads,

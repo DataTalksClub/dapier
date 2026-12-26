@@ -7,6 +7,7 @@ from botocore.exceptions import ClientError
 
 CREDENTIAL_SPECS = {
     "typefully": {"credential_id": "typefully", "fields": ("api_key",)},
+    "meta": {"credential_id": "meta", "fields": ("token", "app_secret"), "pseudo_connection": True},
     "taskdeck": {"credential_id": "taskdeck", "fields": ("token",)},
     "slack": {"credential_id": "slack", "fields": ("token",)},
     "aws": {"credential_id": "aws", "fields": ("role_arn",)},
@@ -188,6 +189,16 @@ def api_save_credential(provider, body):
             ):
                 return 400, {"error": "buckets must be a list of S3 bucket names"}
             secret_value["buckets"] = buckets
+    elif provider == "meta":
+        token = body.get("token")
+        if not isinstance(token, str) or not re.fullmatch(r"[!-~]{20,4096}", token.strip()):
+            return 400, {"error": "Enter a valid Meta access token"}
+        secret_value = {"token": token.strip()}
+        if "app_secret" in body:
+            app_secret = body["app_secret"]
+            if not isinstance(app_secret, str) or not re.fullmatch(r"[0-9a-fA-F]{32}", app_secret.strip()):
+                return 400, {"error": "Enter a valid Meta app secret"}
+            secret_value["app_secret"] = app_secret.strip()
     elif provider == "typefully":
         api_key = body.get("api_key")
         if not isinstance(api_key, str) or not re.fullmatch(r"[!-~]{20,2048}", api_key.strip()):

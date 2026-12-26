@@ -6,6 +6,7 @@ here so callers and tests reach them through this package namespace; the
 shared request plumbing late-binds through it too (see common._LateBinding).
 """
 
+import json
 import re
 from urllib.parse import unquote
 
@@ -34,6 +35,7 @@ from ...engine import usage  # noqa: F401
 from ...auth import api_tokens, authz, session  # noqa: F401
 from ...auth.dtc_auth import verify_id_token, verify_issuer_token  # noqa: F401
 from ...connections import tokens  # noqa: F401
+from ...connectors import registry
 
 # require_operator and authenticate call these through common's namespace;
 # route them through the package so tests patching agent.<name> reach every
@@ -73,7 +75,33 @@ def route(event, method, path):
         return http._operator_error_500(event, exc, traceback_text=traceback.format_exc())
 
 
+def route_plugin(event, method, path):
+    provider, separator, operation = path.removeprefix("/api/agent/").partition("/")
+    run = registry.OPERATOR_APIS.get(provider)
+    if not separator or run is None:
+        return None
+    action = f"{provider}.{operation}" if re.fullmatch(r"[a-z-]+", operation) else provider
+    subject, error = require_operator(event, action)
+    if error:
+        return error
+    try:
+        params = json.loads(event.get("body") or "{}") if method == "POST" else (
+            event.get("queryStringParameters") or {}
+        )
+    except (TypeError, ValueError):
+        return _json_response(400, {"error": "Expected a JSON object"})
+    if not isinstance(params, dict):
+        return _json_response(400, {"error": "Expected a JSON object"})
+    status, payload = run(method, operation, params)
+    if 200 <= status < 300:
+        audit.emit(provider, action, subject, outcome="ok")
+    return _json_response(status, payload)
+
+
 def _route(event, method, path):
+    plugin_response = route_plugin(event, method, path)
+    if plugin_response is not None:
+        return plugin_response
     typed = typefully.route_typefully(event, method, path)
     if typed is not None:
         return typed

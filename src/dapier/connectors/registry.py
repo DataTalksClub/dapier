@@ -150,6 +150,7 @@ CONNECTORS: dict = {}
 LOGIC: dict = {}
 DISCOVERIES: dict = {}
 CONNECTION_TESTS: dict = {}
+OPERATOR_APIS: dict = {}
 
 
 # A connection's provider key and the discovery sources it can reach, fed
@@ -189,6 +190,15 @@ def register_discovery(discovery):
 def register_connection_test(test):
     CONNECTION_TESTS[test.connector] = test
     return test
+
+
+def register_operator_api(provider, run):
+    """Register a provider's authenticated operations.
+
+    The API layer owns operator authorization and audit. The runner receives
+    (method, operation, params) and returns (HTTP status, response object).
+    """
+    OPERATOR_APIS[provider] = run
 
 
 def discoveries():

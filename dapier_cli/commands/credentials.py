@@ -8,6 +8,7 @@ __all__ = ["credentials_list", "credentials_set"]
 
 
 CREDENTIAL_FIELDS = {"typefully": ["api_key"], "taskdeck": ["token"], "slack": ["token"],
+                     "meta": ["token"],
                      "aws": ["role_arn"],
                      "openrouter": ["api_key"]}
 
@@ -26,7 +27,7 @@ def credentials_set(api_url, provider, path, debug=False):
     try:
         with (sys.stdin if path == "-" else open(path, encoding="utf-8")) as handle:
             value = handle.read().strip()
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         print(f"Cannot read {path}: {exc}")
         return 2
     if not value:
@@ -42,6 +43,14 @@ def credentials_set(api_url, provider, path, debug=False):
         if not isinstance(body, dict) or not str(body.get("role_arn") or "").strip():
             print("The aws credential must be a JSON object with a role_arn key "
                   "(plus optional external_id, region, buckets).")
+            return 2
+    elif provider == "meta" and value.startswith("{"):
+        try:
+            body = json.loads(value)
+        except ValueError:
+            body = None
+        if not isinstance(body, dict) or "token" not in body or body.keys() - {"token", "app_secret"}:
+            print("The Meta credential file must contain a token or a JSON object with token and optional app_secret.")
             return 2
     elif len(fields) == 1:
         body = {fields[0]: value}

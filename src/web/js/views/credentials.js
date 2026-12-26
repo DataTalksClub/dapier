@@ -3,10 +3,15 @@ import { $, $$, notice, rowActions, showDialog } from '../ui.js';
 import { api } from '../api.js';
 import { escapeHtml, statusLine, formatTimestamp } from '../format.js';
 import { refresh } from './overview.js';
+import { openMetaTools } from './google-tools.js';
 
 /* The fields each provider stores; the API validates the values. */
 const PROVIDERS = {
   typefully: { name: 'Typefully', fields: [{ key: 'api_key', label: 'API key' }] },
+  meta: { name: 'Meta Ads', fields: [
+    { key: 'token', label: 'System-user access token' },
+    { key: 'app_secret', label: 'App secret (optional)', optional: true },
+  ] },
   taskdeck: { name: 'Taskdeck status', fields: [{ key: 'token', label: 'Bearer token' }] },
   slack: { name: 'Slack bot', fields: [{ key: 'token', label: 'Bot token' }] },
   aws: { name: 'AWS', fields: [] },
@@ -14,7 +19,7 @@ const PROVIDERS = {
 };
 
 /* Credential-backed providers with a health check (pseudo connections). */
-const TESTABLE = new Set(['aws', 'openrouter', 'typefully']);
+const TESTABLE = new Set(['aws', 'openrouter', 'typefully', 'meta']);
 
 function providerName(provider) {
   if (PROVIDERS[provider]) return PROVIDERS[provider].name;
@@ -35,16 +40,19 @@ function renderCredentials(credentials) {
     const test = TESTABLE.has(credential.provider)
       ? `<button class="${credential.provider === 'openrouter' ? 'dk-button dk-button--secondary dk-button--sm' : 'row-menu-item'} credential-test" data-provider="${provider}" type="button">Test</button>`
       : '';
+    const tools = credential.provider === 'meta' && credential.configured
+      ? '<button class="row-menu-item meta-tools" type="button">Meta Ads tools</button>' : '';
     return `<tr>
       <td class="cell-title"><span class="cell-name">${escapeHtml(name)}</span><div class="sub credential-test-result" role="status" hidden></div></td>
       <td class="mono muted-cell nowrap" data-label="Updated"${credential.updated_at ? '' : ' data-empty'}>${credential.updated_at ? formatTimestamp(credential.updated_at) : 'N/A'}</td>
       <td data-empty></td>
       <td data-label="Status">${statusLine(status)}</td>
-      <td class="action-cell">${credential.provider === 'openrouter' ? `<div class="row-actions">${edit}${test}</div>` : rowActions(edit, [test], { id: `credential-menu-${provider}`, label: escapeHtml(name) })}</td>
+      <td class="action-cell">${credential.provider === 'openrouter' ? `<div class="row-actions">${edit}${test}</div>` : rowActions(edit, [test, tools], { id: `credential-menu-${provider}`, label: escapeHtml(name) })}</td>
     </tr>`;
   }).join('');
   $$('.credential-edit').forEach((button) => button.addEventListener('click', () => openCredential(button.dataset.provider)));
   $$('.credential-test').forEach((button) => button.addEventListener('click', () => testCredential(button)));
+  $('.meta-tools')?.addEventListener('click', openMetaTools);
 }
 
 async function testCredential(button) {

@@ -1,4 +1,4 @@
-/* Console client for the shared Google operator APIs. */
+/* Console dialog for shared operator APIs. */
 import { api } from '../api.js';
 import { escapeHtml } from '../format.js';
 
@@ -62,6 +62,20 @@ const OPERATIONS = {
     ['Generate keyword ideas', 'POST', 'ideas', {customer_id: '', keywords: ['data engineering course'], page_size: 100}],
     ['Read historical keyword metrics', 'POST', 'metrics', {customer_id: '', keywords: ['data engineering course']}],
   ],
+  meta: [
+    ['Verify token and show identity', 'GET', 'whoami', {}],
+    ['List ad accounts', 'GET', 'accounts', {limit: 25}],
+    ['List datasets and pixels', 'GET', 'datasets', {ad_account_id: '', limit: 25}],
+    ['List campaigns', 'GET', 'campaigns', {ad_account_id: '', limit: 25}],
+    ['List ad sets', 'GET', 'adsets', {ad_account_id: '', limit: 25}],
+    ['List ads', 'GET', 'ads', {ad_account_id: '', limit: 25}],
+    ['List custom audiences', 'GET', 'audiences', {ad_account_id: '', limit: 25}],
+    ['Create custom audience', 'POST', 'audiences', {ad_account_id: '', name: '', customer_file_source: 'USER_PROVIDED_ONLY'}],
+    ['Upload audience email hashes', 'POST', 'audience-upload', {audience_id: ''}],
+    ['Create paused campaign', 'POST', 'campaigns', {ad_account_id: '', name: '', objective: 'OUTCOME_TRAFFIC', special_ad_categories: []}],
+    ['Create paused ad set', 'POST', 'adsets', {ad_account_id: '', name: '', campaign_id: '', billing_event: 'IMPRESSIONS', optimization_goal: 'LINK_CLICKS', targeting: {}}],
+    ['Create paused ad', 'POST', 'ads', {ad_account_id: '', name: '', adset_id: '', creative: {creative_id: ''}}],
+  ],
 };
 
 const SERVICE_LABELS = {
@@ -86,24 +100,33 @@ function bytes64(bytes) {
 }
 
 export function openGoogleTools(connection, serviceId) {
+  openTools(connection, serviceId, {title: 'Google tools', labels: SERVICE_LABELS});
+}
+
+export function openMetaTools() {
+  openTools({connection_id: 'meta'}, 'meta', {title: 'Meta Ads', labels: {meta: 'Meta Ads'}});
+}
+
+function openTools(connection, serviceId, {title, labels}) {
+  const isMeta = serviceId === 'meta';
   document.getElementById('google-tools-dialog')?.remove();
   const dialog = document.createElement('dialog');
   dialog.id = 'google-tools-dialog';
   dialog.className = 'dk-dialog';
   dialog.setAttribute('aria-labelledby', 'google-tools-title');
-  dialog.innerHTML = `<div class="dialog-head dk-dialog__head"><h2 id="google-tools-title">Google tools</h2></div>
+  dialog.innerHTML = `<div class="dialog-head dk-dialog__head"><h2 id="google-tools-title">${title}</h2></div>
     <div class="dialog-body dk-dialog__body">
-      <p>${escapeHtml(connection.verified_account_id || connection.connection_id)}</p>
-      <label>Service<select name="service">${Object.entries(SERVICE_LABELS).map(([id, label]) =>
+      ${isMeta ? '' : `<p>${escapeHtml(connection.verified_account_id || connection.connection_id)}</p>`}
+      <label ${isMeta ? 'hidden' : ''}>Service<select name="service">${Object.entries(labels).map(([id, label]) =>
         `<option value="${id}">${label}</option>`).join('')}</select></label>
       <label>Operation<select name="operation"></select></label>
       <div data-ids></div>
       <label>Parameters (JSON)<textarea name="parameters" rows="9" spellcheck="false"></textarea></label>
-      <label data-files>Files<input name="files" type="file" multiple></label>
+      <label data-files>${isMeta ? 'File with one SHA-256 email hash per line' : 'Files'}<input name="files" type="file" ${isMeta ? '' : 'multiple'}></label>
       <p class="sub" data-hint></p>
       <p class="form-error" role="alert"></p><pre data-result></pre>
     </div>
-    <div class="dialog-actions dk-dialog__foot"><button class="dk-button dk-button--secondary" data-close>Close</button><button class="dk-button dk-button--secondary" data-preview>Preview</button><button class="dk-button dk-button--primary" data-run>Fetch</button></div>`;
+    <div class="dialog-actions dk-dialog__foot"><button class="dk-button dk-button--secondary" data-close>Close</button>${isMeta ? '' : '<button class="dk-button dk-button--secondary" data-preview>Preview</button>'}<button class="dk-button dk-button--primary" data-run>Fetch</button></div>`;
   document.body.append(dialog);
   const find = (selector) => dialog.querySelector(selector);
   const service = find('[name=service]');
@@ -122,7 +145,8 @@ export function openGoogleTools(connection, serviceId) {
       `<label>${escapeHtml(m[1].replaceAll('_', ' '))}<input data-key="${m[1]}" required></label>`).join('');
     find('[name=files]').value = '';
     find('[data-files]').hidden = !(service.value === 'gmail' && ['send', 'reply', 'reply/cross-account', 'drafts', 'drafts/{draft_id}'].includes(path) && method !== 'GET')
-      && !(service.value === 'gdrive' && ['POST', 'PATCH'].includes(method) && ['files', 'files/{file_id}'].includes(path));
+      && !(service.value === 'gdrive' && ['POST', 'PATCH'].includes(method) && ['files', 'files/{file_id}'].includes(path))
+      && !(isMeta && path === 'audience-upload');
     run.textContent = method === 'GET' || path === 'freebusy' || (['gsc', 'google-ads'].includes(service.value) && path !== 'sitemaps/submit') ? 'Fetch' : 'Apply';
     result.textContent = '';
     error.textContent = '';
@@ -130,7 +154,8 @@ export function openGoogleTools(connection, serviceId) {
   function chooseService() {
     operation.innerHTML = OPERATIONS[service.value].map(([label], i) => `<option value="${i}">${escapeHtml(label)}</option>`).join('');
     find('[data-hint]').textContent = SERVICE_HINTS[service.value]
-      || 'List responses may include next_page_token. Pass it as page_token to continue.';
+      || (isMeta ? 'Pass the after cursor to continue a listing. Ad objects are created paused.'
+        : 'List responses may include next_page_token. Pass it as page_token to continue.');
     chooseOperation();
   }
   async function request() {
@@ -142,10 +167,13 @@ export function openGoogleTools(connection, serviceId) {
     }
     const fields = JSON.parse(parameters.value);
     if (!fields || typeof fields !== 'object' || Array.isArray(fields)) throw new Error('Parameters must be a JSON object.');
-    const body = {...fields, account: connection.connection_id};
+    const body = isMeta ? fields : {...fields, account: connection.connection_id};
     if (!find('[data-files]').hidden) {
       const files = Array.from(find('[name=files]').files);
-      if (service.value === 'gmail' && files.length) {
+      if (isMeta) {
+        if (files.length !== 1) throw new Error('Choose a file of email hashes.');
+        body.hashes = (await files[0].text()).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      } else if (service.value === 'gmail' && files.length) {
         body.attachments = await Promise.all(files.map(async (f) => ({filename: f.name, mime_type: f.type,
           content_b64: bytes64(new Uint8Array(await f.arrayBuffer()))})));
       } else if (service.value === 'gdrive' && files.length) {
@@ -204,7 +232,7 @@ export function openGoogleTools(connection, serviceId) {
   }
   service.addEventListener('change', chooseService);
   operation.addEventListener('change', chooseOperation);
-  find('[data-preview]').addEventListener('click', () => execute(true));
+  find('[data-preview]')?.addEventListener('click', () => execute(true));
   run.addEventListener('click', () => execute(false));
   find('[data-close]').addEventListener('click', () => dialog.close());
   dialog.addEventListener('close', () => dialog.remove());
