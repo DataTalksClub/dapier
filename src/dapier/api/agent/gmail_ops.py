@@ -252,7 +252,12 @@ def accounts(account=None):
 
 
 def _metadata_path(message_id):
-    return f"/users/me/messages/{quote(str(message_id), safe='')}?format=metadata"
+    params = urlencode({
+        "format": "metadata",
+        "metadataHeaders": [name.title() for name in _HEADER_NAMES],
+        "fields": "id,threadId,labelIds,snippet,internalDate,payload(headers)",
+    }, doseq=True)
+    return f"/users/me/messages/{quote(str(message_id), safe='')}?{params}"
 
 
 def _batch_call(token, ids):

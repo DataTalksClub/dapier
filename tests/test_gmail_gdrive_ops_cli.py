@@ -15,7 +15,7 @@ import email.policy
 import io
 import json
 import re
-from urllib.parse import unquote_plus
+from urllib.parse import parse_qs, unquote_plus, urlsplit
 
 import pytest
 
@@ -219,10 +219,14 @@ def test_gmail_list_batches_metadata_reads_and_preserves_page_order(google_world
     # Both metadata reads rode one batch call, not two round trips.
     assert len(gmail_provider.batch_calls) == 1
     assert gmail_provider.batch_calls[0]["token"] == "token-google-a"
-    assert gmail_provider.batch_calls[0]["urls"] == [
-        "/gmail/v1/users/me/messages/m1?format=metadata",
-        "/gmail/v1/users/me/messages/m2?format=metadata",
-    ]
+    urls = [urlsplit(url) for url in gmail_provider.batch_calls[0]["urls"]]
+    assert [url.path for url in urls] == [
+        "/gmail/v1/users/me/messages/m1", "/gmail/v1/users/me/messages/m2"]
+    for url in urls:
+        params = parse_qs(url.query)
+        assert params["format"] == ["metadata"]
+        assert params["fields"] == ["id,threadId,labelIds,snippet,internalDate,payload(headers)"]
+        assert [name.lower() for name in params["metadataHeaders"]] == list(gmail_ops._HEADER_NAMES)
 
 
 def test_gmail_list_chunks_large_pages_into_batches(google_world, gmail_provider):
@@ -273,7 +277,7 @@ def test_gmail_batch_failed_parts_fall_back_to_plain_reads(google_world, gmail_p
     assert [message["id"] for message in result["messages"]] == ["m1", "m2"]
     # The failed part was re-read individually through the plain seam.
     plain = [call for call in gmail_provider.calls
-             if call["url"].endswith("/users/me/messages/m2?format=metadata")
+             if "/users/me/messages/m2?format=metadata&" in call["url"]
              and call["url"].startswith("https://")]
     assert len(plain) == 1
 
@@ -745,6 +749,25 @@ def test_route_gmail_requires_operator_and_audits(google_world, gmail_provider, 
     resp = gmail_api.route_gmail({}, "GET", "/api/agent/gmail/messages")
     assert resp["statusCode"] == 403
     assert gmail_api.route_gmail({}, "GET", "/api/agent/gmail/other") is None
+
+
+def test_route_gmail_search_logs_timing_and_size(google_world, gmail_provider, monkeypatch, capsys):
+    _operator_gate(monkeypatch, gmail_api, "gmail.list_messages")
+    gmail_provider.on("GET", "/users/me/messages?", {"messages": []})
+    response = gmail_api.route_gmail(
+        {"requestContext": {"requestId": "request-1"},
+         "queryStringParameters": {"account": ACCOUNT_A, "q": "private query"}},
+        "GET", "/api/agent/gmail/messages")
+
+    record = json.loads(capsys.readouterr().out)
+    assert record == {
+        "event": "gmail.search",
+        "request_id": "request-1",
+        "status": 200,
+        "duration_ms": record["duration_ms"],
+        "response_bytes": len(response["body"].encode("utf-8")),
+    }
+    assert response["headers"]["server-timing"] == f"dapier;dur={record['duration_ms']}"
 
 
 def test_route_gmail_send_and_reply_dispatch(google_world, gmail_provider, monkeypatch):

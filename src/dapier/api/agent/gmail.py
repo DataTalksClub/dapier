@@ -8,6 +8,7 @@ accounts serve Gmail.
 """
 
 import json
+import time
 
 from . import gmail_ops
 from .common import _LateBinding, _json_response
@@ -51,22 +52,36 @@ def accounts_api(event):
 
 
 def list_messages_api(event):
+    started = time.monotonic()
     subject, error = require_operator(event, "gmail.list_messages")
     if error:
         return error
     query = event.get("queryStringParameters") or {}
+    search = query.get("q") or query.get("query")
     try:
         payload = gmail_ops.list_messages(
             _account(event),
-            query=query.get("q") or query.get("query"),
+            query=search,
             label_ids=[label for label in (query.get("label") or "").split(",") if label],
             max_results=int(query.get("max") or query.get("limit") or 0) or gmail_ops.DEFAULT_PAGE_SIZE,
             page_token=query.get("page_token"),
         )
     except (gmail_ops.GmailOpsError, GoogleAccountError, ValueError) as exc:
-        return _error(exc)
-    _audit(payload.get("account") or "gmail", "gmail.list_messages", subject)
-    return _json_response(200, payload)
+        response = _error(exc)
+    else:
+        _audit(payload.get("account") or "gmail", "gmail.list_messages", subject)
+        response = _json_response(200, payload)
+    if search:
+        duration_ms = round((time.monotonic() - started) * 1000, 1)
+        response["headers"]["server-timing"] = f"dapier;dur={duration_ms}"
+        print(json.dumps({
+            "event": "gmail.search",
+            "request_id": (event.get("requestContext") or {}).get("requestId"),
+            "status": response["statusCode"],
+            "duration_ms": duration_ms,
+            "response_bytes": len(response["body"].encode("utf-8")),
+        }))
+    return response
 
 
 def get_message_api(event, message_id):
