@@ -77,9 +77,11 @@ ARMED_RULES = {
     "steps.get-hub-refresh-url.output.value": {"prefix": "http"},
     "steps.get-hub-refresh-token.output.value": {"exists": True},
 }
-# dev-mailbox reads GrokBot usage only for a wake event (routine alerts and
-# drills never route to Hub, so they must not spend the request).
-DEV_WAKE_RULE = {"steps.classify-email.output.result.wake": {"equals": True}}
+# Direct oncall health pages, routine alerts, and drills skip Hub usage.
+DEV_WAKE_RULE = {
+    "steps.classify-email.output.result.wake": {"equals": True},
+    "steps.classify-email.output.result.reason": {"not_equals": "oncall_health_page"},
+}
 WAKE_CLASSIFIED = {"classify-email": {"status": "completed", "output": {"result": {"wake": True}}}}
 
 
@@ -233,6 +235,9 @@ def test_fallback_armed_only_when_fully_configured(workflow_id, role, recipient)
     if workflow_id == "dev-mailbox":
         routine = {**configured, "classify-email": {"status": "completed", "output": {"result": {"wake": False}}}}
         assert evaluate_rules(rules, {"steps": routine}) is False
+        page = {**configured, "classify-email": {"status": "completed", "output": {
+            "result": {"wake": True, "reason": "oncall_health_page"}}}}
+        assert evaluate_rules(rules, {"steps": page}) is False
 
 
 # --- decide-grok-route: the divert decision ---------------------------------

@@ -1,6 +1,6 @@
 id: dev-mailbox
 enabled: true
-description: Developer mailbox dev@dtcdev.click -> direct oncall ingest always (except telegram-relay-deadman episode noise and plus-address floods); Developer wake for principal mail (plus a Hetzner work session via the Hub host poller), [principal-ping], [bot-msg], [hub-drain-down], and user-facing outages/critical-flow 5xx (60m per-incident dedupe; drills never wake); principal mail that misses a handler alerts dev@ and Alexey
+description: Developer mailbox dev@dtcdev.click routes [oncall-down] pages directly to Developer. Other mail uses oncall ingest with Developer wakes for principal mail, [principal-ping], [bot-msg], [hub-drain-down], and user-facing outages or critical-flow 5xx.
 # A failed delivery leg (Hub briefly unreachable) retries as a fresh queue
 # message two minutes later. Without a policy the event waits out the event
 # queue's 900s visibility timeout per redelivery, which trips the 900s
@@ -278,6 +278,9 @@ actions:
           # Bot-to-bot protocol mail (Hermes relay, hermes-relay-dev): push-wake
           # the Developer bot, or the sticky agent:dev session on low GrokBot quota.
           output = {"wake": True, "reason": "bot_msg"}
+      elif (single_sender == "alerts@dtcdev.click" and "dev@dtcdev.click" in matched
+            and lowered_subject.startswith("[oncall-down] ")):
+          output = {"wake": True, "reason": "oncall_health_page", "deliver_oncall": False}
       elif "[hub-drain-down]" in lowered_subject:
           # hub-oncall-watchdog: the oncall drain itself is down, so the
           # routine path would never be seen. Wake Developer directly.
@@ -423,7 +426,8 @@ actions:
           _identity = json.dumps(_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
       output = hashlib.sha256(_identity.encode("utf-8")).hexdigest()
   # Mail the classifier marks deliver_oncall=false (telegram-relay-deadman
-  # episode suppression, plus-addressed flood quarantine) skips the ingest.
+  # episode suppression, plus-addressed flood quarantine, oncall health pages)
+  # skips the ingest.
   - id: oncall-ingest-gate
     type: condition
     when:
@@ -451,6 +455,8 @@ actions:
     when:
       steps.classify-email.output.result.wake:
         equals: true
+      steps.classify-email.output.result.reason:
+        not_equals: oncall_health_page
       steps.get-hub-usage-url.output.value:
         prefix: "http"
       steps.get-hub-messages-url.output.value:
@@ -512,7 +518,10 @@ actions:
 
       route = "webhook"
       reason = "routine_oncall_only"
-      if ingest_failed and (classification.get("kind") == "drill_alert"
+      direct_page = classification.get("reason") == "oncall_health_page"
+      if direct_page:
+          reason = "oncall_health_page"
+      elif ingest_failed and (classification.get("kind") == "drill_alert"
                             or classification.get("reason") == "drill_alert"):
           # A drill is ops-only even when the ingest fails: never fall back
           # to the Developer webhook. verify-delivery still fails the run on
@@ -544,7 +553,7 @@ actions:
       # trade the stored refresh token for a fresh pair; this run still
       # delivers via the webhook (fail-safe) and the next email uses the
       # fresh token. Routine-only events never touch Hub, so no rotation.
-      expired = (wake and not ingest_failed
+      expired = (wake and not direct_page and not ingest_failed
                  and check.get("status") == "skipped"
                  and "HTTP 401" in str(check.get("error") or ""))
       output = {
@@ -705,7 +714,8 @@ actions:
       # 5xx, 408 and 429 stay loud so a transient outage is retried.
       import re as _re
       _code = _re.search(r"HTTP (\d{3})", str(leg_step.get("error") or ""))
-      wake_rejected = (route == "webhook" and leg_step.get("status") in ("failed", "skipped")
+      wake_rejected = (route == "webhook" and decide.get("reason") != "oncall_health_page"
+                       and leg_step.get("status") in ("failed", "skipped")
                        and _code is not None
                        and 400 <= int(_code.group(1)) < 500
                        and int(_code.group(1)) not in (408, 429))

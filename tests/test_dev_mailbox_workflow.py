@@ -847,6 +847,19 @@ def test_dev_classifier_wakes_developer_when_the_hub_drain_is_down():
         "wake": True, "reason": "hub_drain_down"}
 
 
+@pytest.mark.parametrize("event", ["DOWN", "ESCALATION", "RECOVERED"])
+def test_oncall_health_page_bypasses_the_drain_and_hub_wake(event):
+    data = {"route": "dev", "sender": {"addresses": ["alerts@dtcdev.click"]},
+            "recipients": {"matched": ["dev@dtcdev.click"]}}
+    subject = f"[oncall-down] {event} — Hetzner oncall inbox"
+    classification = _classify(subject, data=data)
+    assert classification == {"wake": True, "reason": "oncall_health_page", "deliver_oncall": False}
+    assert _decide(classification) == {"route": "webhook", "reason": "oncall_health_page",
+                                       "recipient": "", "refresh_needed": False}
+    assert not _classify(subject, data={**data, "sender": {"addresses": ["other@example.com"]}})["wake"]
+    assert not _classify(subject, text="[DRILL]", data=data)["wake"]
+
+
 def _dev_payload(classification):
     _, wf = _load("dev-mailbox")
     action = next(a for a in wf["actions"] if a.get("id") == "dev-payload")
