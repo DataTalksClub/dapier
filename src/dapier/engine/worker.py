@@ -209,10 +209,10 @@ def _loaded(value):
 
 
 def _is_pending(workflow_id, action_id, event, action_type=None, retry_attempt=None):
-    import boto3
+    from .. import store
     from botocore.exceptions import ClientError
 
-    table = boto3.resource("dynamodb").Table(os.environ["EXECUTIONS_TABLE"])
+    table = store.table("EXECUTIONS_TABLE")
     now = int(time.time())
     item = {
         "execution_id": _execution_id(workflow_id, action_id, event),
@@ -273,7 +273,7 @@ def _mark_completed(workflow_id, action_id, event, output=None, duration_ms=None
     stopped the chain — quiet, but visible in run history). A step that failed
     under ``on_error: continue|run`` also closes out here, as ``failed``: the
     step is handled, so the run goes on instead of failing."""
-    import boto3
+    from .. import store
 
     sets = ["#status = :status", "finished_at = :finished", "expires_at = :expires"]
     names = {"#status": "status"}
@@ -289,7 +289,7 @@ def _mark_completed(workflow_id, action_id, event, output=None, duration_ms=None
     if duration_ms is not None:
         sets.append("duration_ms = :duration")
         values[":duration"] = int(duration_ms)
-    boto3.resource("dynamodb").Table(os.environ["EXECUTIONS_TABLE"]).update_item(
+    store.table("EXECUTIONS_TABLE").update_item(
         Key={"execution_id": _execution_id(workflow_id, action_id, event)},
         UpdateExpression="SET " + ", ".join(sets),
         ExpressionAttributeNames=names,
@@ -305,7 +305,7 @@ def _mark_completed(workflow_id, action_id, event, output=None, duration_ms=None
 
 
 def _release_action(workflow_id, action_id, event, exc=None, duration_ms=None):
-    import boto3
+    from .. import store
 
     now = int(time.time())
     message = (str(exc) or exc.__class__.__name__) if exc is not None else "Action failed"
@@ -324,7 +324,7 @@ def _release_action(workflow_id, action_id, event, exc=None, duration_ms=None):
     if duration_ms is not None:
         sets.append("duration_ms = :duration")
         values[":duration"] = int(duration_ms)
-    boto3.resource("dynamodb").Table(os.environ["EXECUTIONS_TABLE"]).update_item(
+    store.table("EXECUTIONS_TABLE").update_item(
         Key={"execution_id": _execution_id(workflow_id, action_id, event)},
         UpdateExpression="SET " + ", ".join(sets),
         ExpressionAttributeNames=names,
@@ -451,9 +451,9 @@ def _run_steps(run_id):
     query over the same index api/runs.py groups runs by."""
     from boto3.dynamodb.conditions import Key
 
-    import boto3
+    from .. import store
 
-    return boto3.resource("dynamodb").Table(os.environ["EXECUTIONS_TABLE"]).query(
+    return store.table("EXECUTIONS_TABLE").query(
         IndexName="runs-by-run-id",
         KeyConditionExpression=Key("run_id").eq(str(run_id)),
     ).get("Items", [])
@@ -467,11 +467,11 @@ def _cancel_paused_step(workflow_id, action_id, event):
     being ``delayed``, so a resume landing on one side and an operator cancel
     on the other cannot double-write a step: exactly one of them wins."""
     if os.environ.get("EXECUTIONS_TABLE"):
-        import boto3
+        from .. import store
         from botocore.exceptions import ClientError
 
         try:
-            boto3.resource("dynamodb").Table(os.environ["EXECUTIONS_TABLE"]).update_item(
+            store.table("EXECUTIONS_TABLE").update_item(
                 Key={"execution_id": _execution_id(workflow_id, action_id, event)},
                 UpdateExpression=("SET #status = :status, finished_at = :finished, "
                                   "expires_at = :expires"),
@@ -518,9 +518,9 @@ def _close_paused_step(workflow_id, action_id, event, *, count_usage=False):
     merely carried the pause out of their branches.
     """
     if os.environ.get("EXECUTIONS_TABLE"):
-        import boto3
+        from .. import store
 
-        boto3.resource("dynamodb").Table(os.environ["EXECUTIONS_TABLE"]).update_item(
+        store.table("EXECUTIONS_TABLE").update_item(
             Key={"execution_id": _execution_id(workflow_id, action_id, event)},
             UpdateExpression=("SET #status = :status, finished_at = :finished, "
                               "expires_at = :expires"),
@@ -554,7 +554,7 @@ def _mark_reused(workflow_id, event, *, action_id, action_type=None, output=None
     """
     if not os.environ.get("EXECUTIONS_TABLE") or not str(action_id or "").strip():
         return
-    import boto3
+    from .. import store
 
     now = int(time.time())
     item = {
@@ -582,7 +582,7 @@ def _mark_reused(workflow_id, event, *, action_id, action_type=None, output=None
         item["action_type"] = str(action_type)
     if output is not None:
         item["output"] = _stored(output, limit=STEP_OUTPUT_LIMIT)
-    boto3.resource("dynamodb").Table(os.environ["EXECUTIONS_TABLE"]).put_item(Item=item)
+    store.table("EXECUTIONS_TABLE").put_item(Item=item)
 
 
 def _resume_run(resume, *, queue=None):
@@ -770,8 +770,8 @@ def _pending_or_completed(workflow_id, action_id, event, action_type=None,
                           retry_attempt=retry_attempt)
     if pending:
         return True
-    import boto3
-    saved = boto3.resource("dynamodb").Table(os.environ["EXECUTIONS_TABLE"]).get_item(
+    from .. import store
+    saved = store.table("EXECUTIONS_TABLE").get_item(
         Key={"execution_id": _execution_id(workflow_id, action_id, event)}, ConsistentRead=True,
     ).get("Item") or {}
     if saved.get("status") not in ("completed", "filtered"):
@@ -864,9 +864,9 @@ def _schedule_retry(exc, event, attempt, *, queue=None):
 def _annotate_retry(workflow_id, action_id, event, attempt):
     """Mark the failed step with the attempt the retry will run, so history
     shows the pending retry even before it fires."""
-    import boto3
+    from .. import store
 
-    boto3.resource("dynamodb").Table(os.environ["EXECUTIONS_TABLE"]).update_item(
+    store.table("EXECUTIONS_TABLE").update_item(
         Key={"execution_id": _execution_id(workflow_id, action_id, event)},
         UpdateExpression="SET retry_attempt = :attempt",
         ExpressionAttributeValues={":attempt": int(attempt)},
@@ -946,7 +946,7 @@ def _report_unmatched_zoom(event):
     })
     if os.environ.get("EXECUTIONS_TABLE"):
         try:
-            import boto3
+            from .. import store
 
             now = int(time.time())
             stamp = now_iso()
@@ -969,7 +969,7 @@ def _report_unmatched_zoom(event):
             }
             if event.get("occurred_at"):
                 item["occurred_at"] = event["occurred_at"]
-            boto3.resource("dynamodb").Table(os.environ["EXECUTIONS_TABLE"]).put_item(
+            store.table("EXECUTIONS_TABLE").put_item(
                 Item=item,
             )
         except Exception:

@@ -171,13 +171,9 @@ def _check_agent_binding(event, agent):
 
 
 def _tables():
-    import boto3
+    from ... import store
 
-    resource = boto3.resource("dynamodb")
-    return (
-        resource.Table(os.environ["CONNECTIONS_TABLE"]),
-        resource.Table(os.environ["GRANTS_TABLE"]),
-    )
+    return store.table("CONNECTIONS_TABLE"), store.table("GRANTS_TABLE")
 
 
 def require_operator(event, action):

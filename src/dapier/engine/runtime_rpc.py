@@ -55,9 +55,9 @@ def dispatch(event):
             raise ValueError('Provider has no connection test')
         return test.run(connection)
     if operation == 'connection-token':
-        import boto3
+        from .. import store
         from ..connections import records, tokens
-        table = boto3.resource('dynamodb').Table(os.environ['CONNECTIONS_TABLE'])
+        table = store.table('CONNECTIONS_TABLE')
         connection = records.get_connection(table, event['connection_id'])
         if not connection or connection.get('provider') != 'llm':
             raise ValueError('LLM connection not found')

@@ -47,12 +47,11 @@ def bare_address(value):
 def _table(table_ref):
     if table_ref is not None:
         return table_ref
-    name = os.environ.get(TABLE_ENV)
-    if not name:
+    if not os.environ.get(TABLE_ENV):
         raise FromError("the sender list is not configured")
-    import boto3
+    from .. import store
 
-    return boto3.resource("dynamodb").Table(name)
+    return store.table(TABLE_ENV)
 
 
 def _addresses(item):

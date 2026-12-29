@@ -18,8 +18,8 @@ ANTHROPIC_RATES = {
 
 
 def _table():
-    import boto3
-    return boto3.resource('dynamodb').Table(os.environ['PAID_API_USAGE_TABLE'])
+    from . import store
+    return store.table('PAID_API_USAGE_TABLE')
 
 
 def _number(value):

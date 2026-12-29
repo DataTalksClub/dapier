@@ -36,7 +36,7 @@ def test_console_and_agent_store_the_same_verified_scoped_connection(monkeypatch
     stored = {}
     secrets = {}
     monkeypatch.setenv('CONNECTIONS_TABLE', 'connections')
-    monkeypatch.setattr(admin.boto3, 'resource', lambda _: type('Dynamo', (), {'Table': lambda self, name: stored})())
+    monkeypatch.setattr('boto3.resource', lambda _: type('Dynamo', (), {'Table': lambda self, name: stored})())
     monkeypatch.setattr(records, 'get_connection', lambda table, key: stored.get(key))
     monkeypatch.setattr(records, 'put_connection', lambda table, item: stored.update({item['connection_id']: item}))
     monkeypatch.setattr(credentials, 'put_credential', lambda key, value, **kwargs: secrets.update({key: value}))

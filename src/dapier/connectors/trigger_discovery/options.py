@@ -27,11 +27,11 @@ def _through_package(name):
 
 def connection_by_id(connection_id):
     """The stored connection record for an explicit id, or 404."""
-    import boto3
+    from ... import store
 
     from ...connections import records as connections
 
-    table = boto3.resource("dynamodb").Table(os.environ["CONNECTIONS_TABLE"])
+    table = store.table("CONNECTIONS_TABLE")
     connection = connections.get_connection(table, str(connection_id or "").strip())
     if not connection:
         raise DiscoveryNotFound(f"no connection named '{connection_id}'")
@@ -60,7 +60,7 @@ def connected_connection(provider, connection_id=None):
             raise DiscoveryUpstream(
                 f"connection '{connection_id}' is not connected; connect it first")
         return connection
-    import boto3
+    from ... import store
 
     # No provider (an options listing that does not know its provider) and
     # no connections store configured (bare test/edge deploys) mean nothing
@@ -68,7 +68,7 @@ def connected_connection(provider, connection_id=None):
     if not provider or not os.environ.get("CONNECTIONS_TABLE"):
         raise DiscoveryNotFound(
             f"no connected {provider} connection to discover from; connect one first")
-    table = boto3.resource("dynamodb").Table(os.environ["CONNECTIONS_TABLE"])
+    table = store.table("CONNECTIONS_TABLE")
     for connection in connections.list_connections(table):
         if (connection.get("provider") == provider
                 and connection.get("status") == connections.STATUS_CONNECTED):

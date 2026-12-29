@@ -2,7 +2,6 @@
 import hashlib
 import hmac
 import json
-import os
 import urllib.request
 from functools import lru_cache
 
@@ -37,9 +36,9 @@ class _SafeFormat(dict):
 
 def _connected_connection(connection_id):
     """Load a connected connection record for use by an action."""
-    import boto3
+    from ... import store
 
-    table = boto3.resource("dynamodb").Table(os.environ["CONNECTIONS_TABLE"])
+    table = store.table("CONNECTIONS_TABLE")
     try:
         connection = connections.find_connection(table, connection_id)
     except LookupError as exc:

@@ -13,6 +13,7 @@ import os
 import time
 from datetime import datetime, timedelta, timezone
 
+from .. import store
 from . import email_from, email_triggers
 
 logger = logging.getLogger(__name__)
@@ -69,8 +70,7 @@ def signal(event, *, table_ref=None, cloudwatch=None, now=None):
     if _operator_notice(event, senders):
         return 0
 
-    table = table_ref if table_ref is not None else boto3.resource("dynamodb").Table(
-        os.environ["CURSORS_TABLE"])
+    table = table_ref if table_ref is not None else store.table("CURSORS_TABLE")
     cloudwatch = cloudwatch if cloudwatch is not None else boto3.client("cloudwatch")
     now = int(time.time()) if now is None else int(now)
     emitted = 0
@@ -110,14 +110,13 @@ def alarm_details(changed_at=None, *, table_ref=None):
     or arbitrary event data in the alert. Read the existing inbox so alerts
     also explain refusals recorded before this notifier was deployed.
     """
-    import boto3
+    from .. import store
     from . import inbox
 
     until = (datetime.fromisoformat(changed_at.replace("Z", "+00:00"))
              if changed_at else datetime.now(timezone.utc)).astimezone(timezone.utc)
     since = until - timedelta(seconds=WINDOW_SECONDS)
-    table = table_ref if table_ref is not None else boto3.resource("dynamodb").Table(
-        os.environ[inbox.TABLE_ENV])
+    table = table_ref if table_ref is not None else store.table(inbox.TABLE_ENV)
     owners = {}
     for row in email_triggers.managed_routes():
         if row["status"] == "enabled":

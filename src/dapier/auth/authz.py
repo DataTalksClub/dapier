@@ -82,9 +82,9 @@ def grantee(subject, agent):
 
 
 def grants_table():
-    import boto3
+    from .. import store
 
-    return boto3.resource("dynamodb").Table(os.environ["GRANTS_TABLE"])
+    return store.table("GRANTS_TABLE")
 
 
 def check_grant(table, *, subject, agent, connection_id, operation):

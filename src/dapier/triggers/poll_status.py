@@ -53,12 +53,11 @@ def scope_id(poll_id):
 def _table(table_ref=None):
     if table_ref is not None:
         return table_ref
-    name = os.environ.get(TABLE_ENV)
-    if not name:
+    if not os.environ.get(TABLE_ENV):
         return None
-    import boto3
+    from .. import store
 
-    return boto3.resource("dynamodb").Table(name)
+    return store.table(TABLE_ENV)
 
 
 def record(poll_id, *, found=0, error=None, reason="schedule", table_ref=None, now=None):

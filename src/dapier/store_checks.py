@@ -9,13 +9,12 @@ matching fallback is dead code and its removal is safe — these counts are
 the evidence those removals run on. Read-only Scans; the API route
 (/api/agent/store-check) is operator-gated.
 """
-import os
 
-import boto3
+from . import store
 
 
 def _table(env):
-    return boto3.resource("dynamodb").Table(os.environ[env])
+    return store.table(env)
 
 
 def _scan(table, projection, *, names=None):

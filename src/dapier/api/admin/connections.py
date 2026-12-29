@@ -2,8 +2,8 @@
 credentials, the save/list flows, grants, and the maintenance ops
 (import, token revoke, delete, token issue, discovery, test)."""
 from ... import audit as audit_log
+from ... import store
 from ...auth import authz
-import boto3
 from ...connections import records as connection_model
 from ...connections import credentials
 from .. import discovery as discovery_api
@@ -11,7 +11,6 @@ from ... import http
 from ...connections import importing
 import json
 from ...connections.providers import oauth_clients
-import os
 from .. import overview
 from ...auth import session
 from ...connections import zoom
@@ -99,7 +98,7 @@ def save_connection(event):
     except connection_model.ConnectionError as exc:
         return http._json_response(400, {"error": str(exc)})
 
-    connections_table = boto3.resource("dynamodb").Table(os.environ["CONNECTIONS_TABLE"])
+    connections_table = store.table("CONNECTIONS_TABLE")
     previous = connection_model.get_connection(connections_table, fields["connection_id"])
     operator = session._session_subject(event)
 
@@ -142,7 +141,7 @@ def list_connections(event):
     ``used_in`` map saying which workflows and hook triggers reference
     each one."""
     query = event.get("queryStringParameters") or {}
-    connections_table = boto3.resource("dynamodb").Table(os.environ["CONNECTIONS_TABLE"])
+    connections_table = store.table("CONNECTIONS_TABLE")
     status, payload = connection_model.api_list_connections(
         connections_table, limit=query.get("limit"),
         next_token=query.get("next") or None,
@@ -168,7 +167,7 @@ def save_grant(event, operator):
         return http._json_response(400, {"error": "Invalid request"})
     status, payload = authz.api_save_grant(
         authz.grants_table(), body, operator=operator,
-        connections_table=boto3.resource("dynamodb").Table(os.environ["CONNECTIONS_TABLE"]),
+        connections_table=store.table("CONNECTIONS_TABLE"),
     )
     if status == 200:
         session._audit_event(payload["connection_id"], audit_log.GRANT, operator,
@@ -189,7 +188,7 @@ def delete_grant(event, operator):
 
 def _connection(connection_id):
     return connection_model.get_connection(
-        boto3.resource("dynamodb").Table(os.environ["CONNECTIONS_TABLE"]),
+        store.table("CONNECTIONS_TABLE"),
         connection_id,
     )
 
@@ -203,7 +202,7 @@ def import_connection(event, operator):
         body = http._request_json(event)
     except (ValueError, json.JSONDecodeError):
         return http._json_response(400, {"error": "Invalid request"})
-    connections_table = boto3.resource("dynamodb").Table(os.environ["CONNECTIONS_TABLE"])
+    connections_table = store.table("CONNECTIONS_TABLE")
     status, payload = importing.import_core(body, operator_subject=operator, connections_table=connections_table)
     return http._json_response(status, payload)
 
@@ -214,7 +213,7 @@ def revoke_connection_tokens(connection_id, operator):
     if not connection:
         return http._json_response(404, {"error": "Connection not found"})
     updated = token_lifecycle.revoke_connection(connection)
-    boto3.resource("dynamodb").Table(os.environ["CONNECTIONS_TABLE"]).put_item(Item=updated)
+    store.table("CONNECTIONS_TABLE").put_item(Item=updated)
     session._audit_event(connection_id, audit_log.REVOKE, operator, outcome="ok")
     return http._json_response(200, {"connection_id": connection_id, "status": updated["status"]})
 
@@ -225,7 +224,7 @@ def delete_connection(event, connection_id, operator):
     still referencing it; ``?force=1`` accepts breaking those."""
     query = event.get("queryStringParameters") or {}
     status, payload = connection_model.api_delete_connection(
-        boto3.resource("dynamodb").Table(os.environ["CONNECTIONS_TABLE"]),
+        store.table("CONNECTIONS_TABLE"),
         connection_id,
         grants_table_ref=authz.grants_table(),
         force=query.get("force") in ("1", "true", "yes"),

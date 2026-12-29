@@ -146,7 +146,7 @@ def test_console_and_cli_save_share_verified_connection_path(monkeypatch):
     from src.dapier.api import agent
     stored, secrets = {}, {}
     monkeypatch.setenv('CONNECTIONS_TABLE', 'connections')
-    monkeypatch.setattr(admin.boto3, 'resource', lambda _: Mock(Table=lambda name: stored))
+    monkeypatch.setattr('boto3.resource', lambda _: Mock(Table=lambda name: stored))
     monkeypatch.setattr(plugin.records, 'get_connection', lambda table, key: stored.get(key))
     monkeypatch.setattr(plugin.records, 'put_connection', lambda table, item: stored.update({item['connection_id']: item}))
     monkeypatch.setattr(plugin.credentials, 'put_credential', lambda key, value, **kwargs: secrets.update({key: value}))

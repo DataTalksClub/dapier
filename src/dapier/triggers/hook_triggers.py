@@ -436,12 +436,11 @@ def build_item(body, operator, kind, previous=None):
 def get_table(table_ref=None):
     if table_ref is not None:
         return table_ref
-    name = os.environ.get(TABLE_ENV)
-    if not name:
+    if not os.environ.get(TABLE_ENV):
         raise TriggerError("hook triggers are not configured")
-    import boto3
+    from .. import store
 
-    return boto3.resource("dynamodb").Table(name)
+    return store.table(TABLE_ENV)
 
 
 def load_items(table_ref=None):
@@ -542,12 +541,11 @@ def _connected_connection(connection_id, connections_table, provider):
     if connections_table is not None:
         table = connections_table
     else:
-        name = os.environ.get("CONNECTIONS_TABLE")
-        if not name:
+        if not os.environ.get("CONNECTIONS_TABLE"):
             raise TriggerError("connections are not configured")
-        import boto3
+        from .. import store
 
-        table = boto3.resource("dynamodb").Table(name)
+        table = store.table("CONNECTIONS_TABLE")
     from ..connections import records as connection_records
     try:
         connection = connection_records.find_connection(table, connection_id)

@@ -32,9 +32,9 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-import boto3
 from boto3.dynamodb.conditions import Attr, Key
 
+from .. import store
 from ..clock import parse_ts
 from ..paging import decode_token, encode_token
 from ..engine.history import redact
@@ -162,7 +162,7 @@ SEARCH_BLOB_CAP = 20000
 
 
 def _table():
-    return boto3.resource("dynamodb").Table(os.environ["EXECUTIONS_TABLE"])
+    return store.table("EXECUTIONS_TABLE")
 
 
 def _int(value):
@@ -515,7 +515,7 @@ def _workflow_items(workflow_id, max_pages=None, table=None):
 
 def _step_payloads(steps):
     """Read input/output by primary key, including old steps without run_id."""
-    db = boto3.resource("dynamodb")
+    db = store.database()
     name = os.environ["EXECUTIONS_TABLE"]
     payloads = {}
     for start in range(0, len(steps), 100):

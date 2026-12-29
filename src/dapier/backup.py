@@ -44,6 +44,8 @@ from tempfile import TemporaryFile
 
 import boto3
 
+from . import store
+
 
 def _dynamodb():
     return boto3.client("dynamodb")
@@ -184,7 +186,7 @@ def _claim_email(day):
     from botocore.exceptions import ClientError
 
     try:
-        boto3.resource("dynamodb").Table(os.environ["EXECUTIONS_TABLE"]).put_item(
+        store.table("EXECUTIONS_TABLE").put_item(
             Item={"execution_id": f"backup-failure-notice:{day}",
                   "kind": "backup-failure-notice", "status": "notified",
                   "expires_at": int(datetime.now(timezone.utc).timestamp()) + 90 * 86400},
@@ -198,7 +200,7 @@ def _claim_email(day):
 
 
 def _release_email(day):
-    boto3.resource("dynamodb").Table(os.environ["EXECUTIONS_TABLE"]).delete_item(
+    store.table("EXECUTIONS_TABLE").delete_item(
         Key={"execution_id": f"backup-failure-notice:{day}"})
 
 

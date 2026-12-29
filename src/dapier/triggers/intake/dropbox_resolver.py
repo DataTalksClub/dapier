@@ -25,6 +25,7 @@ import time
 
 import boto3
 
+from ... import store
 from ...clock import now_iso
 from ...connections import tokens
 from ...connections import records as connections
@@ -146,7 +147,7 @@ class CursorStore:
 
 def find_connection(account_id, *, table=None):
     """Return the connected Dropbox connection bound to ``account_id``."""
-    table = table or boto3.resource("dynamodb").Table(os.environ["CONNECTIONS_TABLE"])
+    table = table or store.table("CONNECTIONS_TABLE")
     kwargs = {
         "FilterExpression": "#provider = :provider AND #verified = :account",
         "ExpressionAttributeNames": {"#provider": "provider", "#verified": "verified_account_id"},
@@ -166,7 +167,7 @@ def find_connection(account_id, *, table=None):
     return None
 
 
-def process_entry(store, publish, account_id, entry):
+def process_entry(cursors, publish, account_id, entry):
     """Emit zero or one file envelope for ``entry`` and update file state.
 
     ``publish`` takes ``(event_type, data, event_id)``. Deleting always
@@ -187,10 +188,10 @@ def process_entry(store, publish, account_id, entry):
     if tag != "file":
         return
     rev = entry.get("rev", "")
-    previous = store.get_file(path_lower)
+    previous = cursors.get_file(path_lower)
     if previous and previous.get("rev") == rev:
         return
-    store.put_file(path_lower, entry.get("id"), rev)
+    cursors.put_file(path_lower, entry.get("id"), rev)
     publish(
         "file.created" if previous is None else "file.updated",
         {
@@ -215,8 +216,8 @@ def resolve_account(account_id, *, correlation_id, occurred_at=None,
         logger.warning("no connected Dropbox connection for account %s", account_id)
         return
     access_token, _info = tokens.get_access_token(connection, transport=transport)
-    store = CursorStore(
-        cursor_table or boto3.resource("dynamodb").Table(os.environ["CURSORS_TABLE"]),
+    cursors = CursorStore(
+        cursor_table or store.table("CURSORS_TABLE"),
         account_id,
     )
     publish = publish or _publish
@@ -233,21 +234,21 @@ def resolve_account(account_id, *, correlation_id, occurred_at=None,
     def fresh_page():
         return list_folder(access_token, root_path, transport=transport)
 
-    cursor = store.get_cursor()
+    cursor = cursors.get_cursor()
     try:
         page = list_continue(access_token, cursor, transport=transport) if cursor else fresh_page()
     except CursorReset:
         page = fresh_page()
     while True:
         for entry in page.get("entries") or []:
-            process_entry(store, emit, account_id, entry)
+            process_entry(cursors, emit, account_id, entry)
         if not page.get("has_more"):
             break
         try:
             page = list_continue(access_token, page["cursor"], transport=transport)
         except CursorReset:
             page = fresh_page()
-    store.put_cursor(page["cursor"])
+    cursors.put_cursor(page["cursor"])
 
 
 def _publish(event_type, data, *, event_id, occurred_at, correlation_id):

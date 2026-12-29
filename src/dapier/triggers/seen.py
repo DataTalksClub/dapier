@@ -53,12 +53,11 @@ def scope_id(scope):
 def get_table(table_ref=None):
     if table_ref is not None:
         return table_ref
-    name = os.environ.get(TABLE_ENV)
-    if not name:
+    if not os.environ.get(TABLE_ENV):
         raise StoreError("the seen store needs the cursors table")
-    import boto3
+    from .. import store
 
-    return boto3.resource("dynamodb").Table(name)
+    return store.table(TABLE_ENV)
 
 
 def prune(entries, *, now=None, max_entries=MAX_ENTRIES):

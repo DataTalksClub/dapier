@@ -284,12 +284,11 @@ _LIST_BODY_KEYS = ("text", "html", "body")
 
 
 def _table():
-    name = os.environ.get(TABLE_ENV)
-    if not name:
+    if not os.environ.get(TABLE_ENV):
         raise InboxError("the trigger inbox is not configured")
-    import boto3
+    from .. import store
 
-    return boto3.resource("dynamodb").Table(name)
+    return store.table(TABLE_ENV)
 
 
 def record(event, *, table_ref=None):

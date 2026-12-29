@@ -25,13 +25,18 @@ def use(factory):
     _factory = factory
 
 
-def table(setting):
-    """The table named by the environment variable ``setting``."""
-    name = os.environ[setting]
+def database():
+    """The store itself, for the reads that span several tables or keys."""
     if _kind() == "dynamodb":
         import boto3
 
-        return boto3.resource("dynamodb").Table(name)
+        return boto3.resource("dynamodb")
     if _factory is None:
         raise RuntimeError("The PostgreSQL store is selected but not installed")
-    return _factory.Table(name)
+    return _factory
+
+
+def table(setting):
+    """The table named by the environment variable ``setting``."""
+    name = os.environ[setting]
+    return database().Table(name)

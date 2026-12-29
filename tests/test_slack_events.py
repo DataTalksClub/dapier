@@ -193,7 +193,7 @@ def test_console_and_agent_apis_share_signing_secret(monkeypatch):
     table, stored = Table(), {}
     slack_secrets(monkeypatch, stored)
     monkeypatch.setenv("CONNECTIONS_TABLE", "connections")
-    monkeypatch.setattr(admin_routes.boto3, "resource", lambda _: type(
+    monkeypatch.setattr("boto3.resource", lambda _: type(
         "Resource", (), {"Table": lambda self, name: table})())
     monkeypatch.setattr(admin_routes.session, "_session_subject", lambda _: "operator")
     monkeypatch.setattr(admin_routes.session, "_audit_event", lambda *args, **kwargs: None)
@@ -308,7 +308,7 @@ def test_console_and_agent_token_saves_write_the_same_domain_effects(monkeypatch
     table, stored = Table(), {}
     slack_secrets(monkeypatch, stored)
     monkeypatch.setenv("CONNECTIONS_TABLE", "connections")
-    monkeypatch.setattr(admin_routes.boto3, "resource", lambda _: type(
+    monkeypatch.setattr("boto3.resource", lambda _: type(
         "Resource", (), {"Table": lambda self, name: table})())
     monkeypatch.setattr(admin_routes.session, "_session_subject", lambda _: "operator")
     console_audit, import_audit = [], []

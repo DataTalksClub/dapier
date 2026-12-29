@@ -30,14 +30,13 @@ from datetime import datetime, timezone
 
 def _table():
     """The digest-state table named by ``DIGESTS_TABLE``."""
-    name = str(os.environ.get("DIGESTS_TABLE") or "").strip()
-    if not name:
+    if not os.environ.get("DIGESTS_TABLE"):
         raise ValueError(
             "the digest step needs the DIGESTS_TABLE environment variable "
             "(the DynamoDB table that holds accumulated digest items)")
-    import boto3
+    from ... import store
 
-    return boto3.resource("dynamodb").Table(name)
+    return store.table("DIGESTS_TABLE")
 
 
 # Partition for ``shared: true`` digests: not a legal workflow id (ids are

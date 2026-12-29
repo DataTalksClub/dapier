@@ -29,9 +29,9 @@ QUOTA_WORKFLOW_ID = "task-quota"
 
 
 def _table():
-    import boto3
+    from .. import store
 
-    return boto3.resource("dynamodb").Table(os.environ["TASK_USAGE_TABLE"])
+    return store.table("TASK_USAGE_TABLE")
 
 
 def _month_key(year, month):

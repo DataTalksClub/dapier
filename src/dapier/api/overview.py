@@ -1,10 +1,8 @@
 """The operator overview: workflows, executions, connections, credentials."""
 import os
 
-import boto3
-
 from ..auth import api_tokens, visibility
-from .. import http
+from .. import http, store
 from ..triggers import connection_usage, email_from, email_triggers, published_workflows
 from ..engine import usage
 from . import runs
@@ -100,8 +98,7 @@ def _action_views(actions):
     ]
 
 def _scan(table_name, limit=50):
-    table = boto3.resource("dynamodb").Table(table_name)
-    return table.scan(Limit=limit).get("Items", [])
+    return store.database().Table(table_name).scan(Limit=limit).get("Items", [])
 
 def _credential_status(provider):
     spec = CREDENTIAL_SPECS[provider]

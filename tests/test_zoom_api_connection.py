@@ -29,7 +29,7 @@ def clean_oauth_client_cache():
 
 def _admin(monkeypatch, table):
     monkeypatch.setenv("CONNECTIONS_TABLE", "connections")
-    monkeypatch.setattr(admin_routes.boto3, "resource", lambda _: type(
+    monkeypatch.setattr("boto3.resource", lambda _: type(
         "Resource", (), {"Table": lambda self, name: table})())
     monkeypatch.setattr(admin_routes.session, "_session_subject", lambda _: "operator")
     monkeypatch.setattr(admin_routes.session, "_audit_event", lambda *args, **kwargs: None)

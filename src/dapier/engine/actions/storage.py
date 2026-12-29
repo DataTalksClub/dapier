@@ -32,14 +32,13 @@ FIND_MAX_LIMIT = 50
 
 def _table():
     """The workflow-state table named by ``STORAGE_TABLE``."""
-    name = str(os.environ.get("STORAGE_TABLE") or "").strip()
-    if not name:
+    if not os.environ.get("STORAGE_TABLE"):
         raise ValueError(
             "the storage actions need the STORAGE_TABLE environment variable "
             "(the DynamoDB table that holds per-workflow key-value state)")
-    import boto3
+    from ... import store
 
-    return boto3.resource("dynamodb").Table(name)
+    return store.table("STORAGE_TABLE")
 
 
 def _scope(workflow_id):

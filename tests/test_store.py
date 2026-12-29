@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import boto3
 import pytest
 
@@ -64,3 +66,19 @@ def test_the_shared_oauth_client_follows_the_store(monkeypatch):
         assert oauth_clients.get("google") == ("pg", "oauth-client#google")
     finally:
         oauth_clients.invalidate_cache()
+
+
+def test_no_module_opens_a_dynamodb_table_itself():
+    root = Path(__file__).parent.parent
+    files = [*(root / "src").rglob("*.py"), *(root / "plugins").rglob("*.py")]
+    # The backup docstring shows a restore script that runs outside the application.
+    allowed = {root / "src/dapier/store.py", root / "src/dapier/backup.py"}
+    assert [str(path.relative_to(root)) for path in files
+            if "tests" not in path.parts and path not in allowed and "boto3.resource(" in path.read_text(encoding="utf-8")] == []
+
+
+def test_the_store_itself_serves_reads_that_span_keys(monkeypatch):
+    assert store.database().label == "dynamodb"
+    monkeypatch.setenv("DAPIER_STORE", "postgres")
+    with pytest.raises(RuntimeError, match="not installed"):
+        store.database()

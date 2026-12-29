@@ -344,7 +344,7 @@ def test_cli_zoom_import_uses_agent_connection_api(monkeypatch, tmp_path, capsys
 def test_console_and_agent_apis_share_zoom_setup(monkeypatch):
     table, secrets = setup(monkeypatch)
     monkeypatch.setenv("CONNECTIONS_TABLE", "connections")
-    monkeypatch.setattr(admin_routes.boto3, "resource", lambda _: type(
+    monkeypatch.setattr("boto3.resource", lambda _: type(
         "Resource", (), {"Table": lambda self, name: table})())
     monkeypatch.setattr(admin_routes.session, "_session_subject", lambda _: "operator")
     monkeypatch.setattr(admin_routes.session, "_audit_event", lambda *args, **kwargs: None)

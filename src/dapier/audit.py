@@ -37,9 +37,9 @@ DEVICE_LOGIN = "device-login"
 
 
 def audit_table():
-    import boto3
+    from . import store
 
-    return boto3.resource("dynamodb").Table(os.environ["AUDIT_TABLE"])
+    return store.table("AUDIT_TABLE")
 
 
 def record(table, *, connection_id, action, actor_subject, outcome,

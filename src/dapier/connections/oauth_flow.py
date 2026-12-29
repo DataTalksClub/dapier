@@ -6,10 +6,8 @@ import os
 import time
 import urllib.parse
 
-import boto3
-
 from .. import audit as audit_log
-from .. import http
+from .. import http, store
 from ..auth import session
 from ..auth.session import OAUTH_COOKIE
 from ..clock import now_iso
@@ -23,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 def _connection(connection_id):
     return connection_model.get_connection(
-        boto3.resource("dynamodb").Table(os.environ["CONNECTIONS_TABLE"]),
+        store.table("CONNECTIONS_TABLE"),
         connection_id,
     )
 
@@ -62,7 +60,7 @@ def _claim_oauth_state(jti):
     """Consume an OAuth state ID exactly once. Returns False on replay."""
     from botocore.exceptions import ClientError
 
-    table = boto3.resource("dynamodb").Table(os.environ["EXECUTIONS_TABLE"])
+    table = store.table("EXECUTIONS_TABLE")
     try:
         table.put_item(
             Item={
@@ -146,7 +144,7 @@ def _record_consent_attempt(connection_id, attempt, outcome, **detail):
     record = {"attempt": attempt, "outcome": outcome, "at": now_iso(),
               **{key: value for key, value in detail.items() if value is not None}}
     try:
-        boto3.resource("dynamodb").Table(os.environ["CONNECTIONS_TABLE"]).update_item(
+        store.table("CONNECTIONS_TABLE").update_item(
             Key={"connection_id": connection_id},
             UpdateExpression="SET last_consent = :record",
             ConditionExpression="attribute_exists(connection_id)",
@@ -278,7 +276,7 @@ def oauth_callback(event):
         session._audit_event(connection["connection_id"], audit_log.CALLBACK, operator,
                      outcome="error", error=str(exc))
         return finish("wrong_account")
-    boto3.resource("dynamodb").Table(os.environ["CONNECTIONS_TABLE"]).put_item(Item=updated)
+    store.table("CONNECTIONS_TABLE").put_item(Item=updated)
     if missing:
         session._audit_event(connection["connection_id"], audit_log.CALLBACK, operator,
                              outcome="error", error="missing scopes")

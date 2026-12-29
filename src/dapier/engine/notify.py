@@ -146,12 +146,12 @@ def _ingress_subject(event):
 
 def _claim_notice(subject, run_id, event, error, kind="failure-notice"):
     """Claim the one notification for this run; False when already claimed."""
-    import boto3
+    from .. import store
     from botocore.exceptions import ClientError
 
     now = int(time.time())
     try:
-        boto3.resource("dynamodb").Table(os.environ["EXECUTIONS_TABLE"]).put_item(
+        store.table("EXECUTIONS_TABLE").put_item(
             Item={
                 "execution_id": f"{subject}:{kind}:{event.get('id', '')}",
                 "run_id": f"{run_id}#notice",
@@ -173,10 +173,10 @@ def _claim_notice(subject, run_id, event, error, kind="failure-notice"):
 
 def _release_notice(subject, event, kind="failure-notice"):
     """Drop a claim so a later attempt can send after a failed SES call."""
-    import boto3
+    from .. import store
 
     try:
-        boto3.resource("dynamodb").Table(os.environ["EXECUTIONS_TABLE"]).delete_item(
+        store.table("EXECUTIONS_TABLE").delete_item(
             Key={"execution_id": f"{subject}:{kind}:{event.get('id', '')}"},
         )
     except Exception:

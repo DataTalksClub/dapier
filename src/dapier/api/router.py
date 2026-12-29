@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs
 
+from .. import store
 from ..secrets import value as secret_value
 import boto3
 
@@ -732,7 +733,7 @@ def handler(event, _context):
             return _response(404, {"error": "not found"})
         if len(body) > MAX_HOOK_BODY_BYTES:
             return _response(413, {"error": "body too large"})
-        table = boto3.resource("dynamodb").Table(os.environ["CONNECTIONS_TABLE"])
+        table = store.table("CONNECTIONS_TABLE")
         status, payload = zoom_webhooks.handle(
             connection_id, event.get("headers"), body,
             connections_table=table, publish=_publish,
@@ -747,7 +748,7 @@ def handler(event, _context):
             return _response(404, {"error": "not found"})
         if len(body) > MAX_HOOK_BODY_BYTES:
             return _response(413, {"error": "body too large"})
-        table = boto3.resource("dynamodb").Table(os.environ["CONNECTIONS_TABLE"])
+        table = store.table("CONNECTIONS_TABLE")
         status, payload = slack_events.handle(
             connection_id, event.get("headers"), body,
             connections_table=table, publish=_publish,

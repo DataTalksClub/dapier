@@ -7,7 +7,6 @@ message, create a channel, set a channel's topic or purpose, and upload a
 file into a channel (files.uploadV2)."""
 import json
 import mimetypes
-import os
 import re
 from urllib.parse import urlencode
 
@@ -39,9 +38,9 @@ _CHANNEL_NAME_BAD_CHARS = re.compile(r"[^a-z0-9_-]")
 
 def _connection_credential_id(connection_id):
     """The credential id the named Slack connection stores its token under."""
-    import boto3
+    from src.dapier import store
 
-    item = boto3.resource("dynamodb").Table(os.environ["CONNECTIONS_TABLE"]).get_item(
+    item = store.table("CONNECTIONS_TABLE").get_item(
         Key={"connection_id": connection_id},
     ).get("Item") or {}
     return item.get("credential_id")

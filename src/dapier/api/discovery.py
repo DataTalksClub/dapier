@@ -22,9 +22,9 @@ from ..connections import records as connections
 
 
 def _connections_table():
-    import boto3
+    from .. import store
 
-    return boto3.resource("dynamodb").Table(os.environ["CONNECTIONS_TABLE"])
+    return store.table("CONNECTIONS_TABLE")
 
 
 def _connection(connection_id, connections_table=None):
