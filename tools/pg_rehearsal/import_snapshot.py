@@ -2,7 +2,7 @@
 
 import argparse
 import base64
-from collections import defaultdict
+from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from datetime import datetime
@@ -11,6 +11,8 @@ import hashlib
 import json
 import multiprocessing
 from multiprocessing.connection import wait
+import os
+from pathlib import Path
 import re
 import sys
 import time
@@ -272,15 +274,15 @@ class ShardPool:
             process.join()
             process.close()
 
-    def batches(self, source, parts, writing):
+    def batches(self, source, parts, writing, checkpoint=False):
         jobs = iter(parts)
-        active = set()
+        active = {}
 
         def dispatch(pipe):
             part = next(jobs, None)
             if part is not None:
                 pipe.send((source, part, writing))
-                active.add(pipe)
+                active[pipe] = (part["dataFileS3Key"], 0)
 
         for _, pipe in self.workers:
             dispatch(pipe)
@@ -289,9 +291,13 @@ class ShardPool:
                 kind, data = pipe.recv()
                 if kind == "error":
                     raise ImportRejected(data)
+                if checkpoint and kind == "batch":
+                    shard, index = active[pipe]
+                    data = ((shard, index), data)
+                    active[pipe] = (shard, index + 1)
                 yield kind, data
                 if kind == "done":
-                    active.remove(pipe)
+                    del active[pipe]
                     dispatch(pipe)
 
 
@@ -310,23 +316,35 @@ def expected_hashes(entries):
     return {bucket: digest.digest() for bucket, digest in hashes.items()}
 
 
-def readback(conn, partition, source):
+def digest_rows(rows):
+    started = time.monotonic()
     hashes = defaultdict(hashlib.sha256)
-    count = escaped_count = 0
-    query = sql.SQL("""COPY (
-        SELECT pk, sk, item, nul_escaped FROM {}
-        WHERE source = {} ORDER BY pk, sk
-    ) TO STDOUT""").format(partition, sql.Literal(source))
-    with conn.cursor().copy(query) as copy:
-        copy.set_types(["text", "text", "jsonb", "bool"])
-        for pk, sk, item, escaped in copy.rows():
-            if escaped:
-                item = strings(item, decode)
-            bucket, digest = fingerprint_entry(decode(pk), decode(sk), canonical(item))
-            add_digest(hashes, bucket, digest)
-            count += 1
-            escaped_count += escaped
-    return count, escaped_count, {bucket: digest.digest() for bucket, digest in hashes.items()}
+    count = escaped_count = size = 0
+    for pk, sk, item_text, escaped in rows:
+        size += len(item_text.encode())
+        item = json.loads(item_text)
+        if escaped:
+            item = strings(item, decode)
+        bucket, digest = fingerprint_entry(decode(pk), decode(sk), canonical(item))
+        add_digest(hashes, bucket, digest)
+        count += 1
+        escaped_count += escaped
+    return (count, escaped_count, {bucket: digest.digest() for bucket, digest in hashes.items()},
+            size, time.monotonic() - started)
+
+
+def readback(conn, partition, source, paged=False):
+    query = sql.SQL("""SELECT pk, sk, item::text, nul_escaped FROM {}
+        WHERE source = {} ORDER BY pk, sk""").format(partition, sql.Literal(source))
+    if paged:
+        # A server-side cursor bounds each statement by rows fetched.
+        with conn.cursor(name="snapshot_readback") as cursor:
+            cursor.itersize = 256 if source == "TriggerInboxTable" else 1024
+            cursor.execute(query)
+            return digest_rows(cursor)
+    with conn.cursor().copy(sql.SQL("COPY ({}) TO STDOUT").format(query)) as copy:
+        copy.set_types(["text", "text", "text", "bool"])
+        return digest_rows(copy.rows())
 
 
 def load_source(conn, schema, source, count, batches, fresh):
@@ -351,12 +369,13 @@ def load_source(conn, schema, source, count, batches, fresh):
     require(len(entries) == count, "source-count")
     expected = expected_hashes(entries)
     del entries
-    rows_out, escaped_out, actual = readback(conn, partition, source)
+    rows_out, escaped_out, actual, read_bytes, read_seconds = readback(conn, partition, source)
     require(count == rows_out and escaped_count == escaped_out and expected == actual, "target-mismatch")
-    return source, count, rows_out, len(actual), escaped_count, time.monotonic() - started, bytes_in, compressed_bytes
+    return (source, count, rows_out, len(actual), escaped_count, time.monotonic() - started,
+            bytes_in, compressed_bytes, read_bytes, read_seconds)
 
 
-def load(conn, descriptions, batches, schema="dapier_v1", progress=None):
+def load(conn, descriptions, batches, schema="dapier_v1", progress=None, defer_indexes=True):
     require(conn.info.dbname == "dapier_rehearsal", "wrong-database")
     items = sql.Identifier(schema, "items")
     indexes = sql.Identifier(schema, "snapshot_indexes")
@@ -371,7 +390,7 @@ def load(conn, descriptions, batches, schema="dapier_v1", progress=None):
             ).format(items), (excluded,)).fetchone()[0]
             require(not extra_sensitive, "excluded-partition-not-empty")
         fresh = not conn.execute(sql.SQL("SELECT EXISTS (SELECT FROM {})").format(items)).fetchone()[0]
-        if fresh:
+        if fresh and defer_indexes:
             conn.execute(sql.SQL("CALL {}(false)").format(indexes))
         for source, description in descriptions.items():
             try:
@@ -383,10 +402,219 @@ def load(conn, descriptions, batches, schema="dapier_v1", progress=None):
             reports.append(result)
             if progress is not None:
                 progress(result)
-        if fresh:
+        if fresh and defer_indexes:
             conn.execute(sql.SQL("CALL {}(true)").format(indexes))
         conn.execute(sql.SQL("ANALYZE {}").format(items))
     return reports
+
+
+WAL_LSN = "SELECT (pg_current_wal_lsn() - '0/0'::pg_lsn)::bigint"
+WAL_LIMIT = 200_000_000
+WAL_RESERVE = 40_000_000
+TARGET_BATCH_BYTES = 4 * 1024 * 1024
+
+
+class WalPacer:
+    def __init__(self, measure, clock=time.monotonic, sleep=time.sleep, limit=WAL_LIMIT):
+        self.measure = measure
+        self.clock = clock
+        self.sleep = sleep
+        self.limit = limit
+        self.samples = deque()
+        self.peak_window = 0
+
+    def sample(self):
+        lsn = self.measure()
+        now = self.clock()
+        self.samples.append((now, lsn))
+        # Keep the last sample at or before the window, a conservative bound.
+        while len(self.samples) > 1 and self.samples[1][0] <= now - 60:
+            self.samples.popleft()
+        started, oldest = self.samples[0]
+        self.peak_window = max(self.peak_window, lsn - oldest)
+        return lsn, now - started, lsn - oldest
+
+    def before_write(self):
+        while True:
+            lsn, age, growth = self.sample()
+            if age >= 60 and growth < self.limit - WAL_RESERVE:
+                return lsn
+            self.sleep(2)
+
+    def after_write(self, previous):
+        lsn, _, growth = self.sample()
+        require(lsn - previous < WAL_RESERVE and growth < self.limit, "wal-budget-exceeded")
+
+
+def start_baseline(conn, schema, descriptions):
+    baseline = sql.Identifier(schema, "snapshot_baseline")
+    checkpoints = sql.Identifier(schema, "snapshot_batches")
+    items = sql.Identifier(schema, "items")
+    timestamp = next(iter(descriptions.values()))["ExportTime"]
+    identities = {source: desc["ExportArn"] for source, desc in descriptions.items()}
+    conn.execute(sql.SQL("""
+        CREATE TABLE IF NOT EXISTS {} (
+            singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+            snapshot_time timestamptz NOT NULL,
+            export_identities jsonb NOT NULL,
+            state text NOT NULL CHECK (state IN ('loading', 'verified'))
+        )
+    """).format(baseline))
+    conn.execute(sql.SQL("""
+        CREATE TABLE IF NOT EXISTS {} (
+            source text NOT NULL, shard text NOT NULL, batch integer NOT NULL,
+            digest bytea NOT NULL, PRIMARY KEY (source, shard, batch)
+        )
+    """).format(checkpoints))
+    conn.execute(sql.SQL("LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE").format(items))
+    existing = conn.execute(sql.SQL(
+        "SELECT snapshot_time, export_identities FROM {}"
+    ).format(baseline)).fetchone()
+    if existing is None:
+        require(not conn.execute(sql.SQL("SELECT EXISTS (SELECT FROM {})").format(items)).fetchone()[0],
+                "target-items-without-baseline")
+        conn.execute(sql.SQL("""
+            INSERT INTO {} (snapshot_time, export_identities, state) VALUES (%s, %s::jsonb, 'loading')
+        """).format(baseline), (timestamp, canonical(identities)))
+    else:
+        require(existing == (timestamp, identities), "baseline-identity-mismatch")
+        conn.execute(sql.SQL(
+            "UPDATE {} SET state = 'loading' WHERE state = 'verified'"
+        ).format(baseline))
+
+
+def commit_batches(conn, partition, checkpoints, source, buffered, pacer):
+    if not buffered:
+        return
+    before = pacer.before_write()
+    with conn.transaction():
+        with conn.cursor().copy(sql.SQL(
+            "COPY {} (source,pk,sk,item,nul_escaped) FROM STDIN"
+        ).format(partition)) as copy:
+            for _, _, _, payload in buffered:
+                copy.write(payload)
+        with conn.cursor() as cursor:
+            cursor.executemany(sql.SQL(
+                "INSERT INTO {} (source, shard, batch, digest) VALUES (%s, %s, %s, %s)"
+            ).format(checkpoints), [(source, shard, batch, digest) for shard, batch, digest, _ in buffered])
+    pacer.after_write(before)
+
+
+def resume_source(conn, schema, source, count, batches, pacer):
+    started = time.monotonic()
+    partition = sql.Identifier(schema, source.lower())
+    checkpoints = sql.Identifier(schema, "snapshot_batches")
+    saved = {(shard, batch): digest for shard, batch, digest in conn.execute(sql.SQL(
+        "SELECT shard, batch, digest FROM {} WHERE source = %s"
+    ).format(checkpoints), (source,))}
+    buffered, entries = [], []
+    buffered_size = escaped_count = bytes_in = compressed_bytes = 0
+    for kind, data in batches:
+        if kind == "done":
+            compressed_bytes += data
+            continue
+        key, (digests, payload, escaped, size) = data
+        entries.extend(digests)
+        escaped_count += escaped
+        bytes_in += size
+        digest = hashlib.sha256(payload).digest()
+        if key in saved:
+            require(saved.pop(key) == digest, "checkpoint-digest-mismatch")
+            continue
+        require(len(payload) <= TARGET_BATCH_BYTES, "batch-payload-too-large")
+        if buffered_size + len(payload) > TARGET_BATCH_BYTES:
+            commit_batches(conn, partition, checkpoints, source, buffered, pacer)
+            buffered, buffered_size = [], 0
+        buffered.append((*key, digest, payload))
+        buffered_size += len(payload)
+    require(len(entries) == count and not saved, "checkpoint-or-source-count")
+    hashes = expected_hashes(entries)
+    commit_batches(conn, partition, checkpoints, source, buffered, pacer)
+    return hashes, escaped_count, bytes_in, compressed_bytes, time.monotonic() - started
+
+
+def load_paced(conn, descriptions, batches, pacer, schema="dapier_v1", progress=None):
+    require(conn.info.dbname == "dapier_rehearsal", "wrong-database")
+    items = sql.Identifier(schema, "items")
+    baseline = sql.Identifier(schema, "snapshot_baseline")
+    lock = conn.execute("SELECT hashtextextended(current_database() || ':' || %s, 0)",
+                        (schema,)).fetchone()[0]
+    require(conn.execute("SELECT pg_try_advisory_lock(%s)", (lock,)).fetchone()[0],
+            "another-importer-running")
+    try:
+        before = pacer.before_write()
+        with conn.transaction():
+            start_baseline(conn, schema, descriptions)
+        pacer.after_write(before)
+
+        expected = {}
+        for source, description in descriptions.items():
+            expected[source] = resume_source(conn, schema, source, description["ItemCount"],
+                                             batches(source), pacer)
+            if progress is not None:
+                progress("Checkpointed pending verification", source, description["ItemCount"])
+
+        reports = []
+        with conn.transaction():
+            conn.execute(sql.SQL("LOCK TABLE {} IN SHARE MODE").format(items))
+            if descriptions.keys() == SOURCES:
+                excluded = sorted(KEYS.keys() - SOURCES)
+                require(not conn.execute(sql.SQL(
+                    "SELECT EXISTS (SELECT FROM {} WHERE source = ANY(%s))"
+                ).format(items), (excluded,)).fetchone()[0], "excluded-partition-not-empty")
+            for source, description in descriptions.items():
+                hashes, escaped, size, compressed, write_seconds = expected[source]
+                count, escaped_out, actual, read_bytes, read_seconds = readback(
+                    conn, sql.Identifier(schema, source.lower()), source, paged=True)
+                require(count == description["ItemCount"] and escaped == escaped_out
+                        and hashes == actual, "target-mismatch")
+                reports.append((source, count, count, len(actual), escaped,
+                                write_seconds + read_seconds, size, compressed, read_bytes, read_seconds))
+                if progress is not None:
+                    progress("Verified pending baseline commit", source, count)
+            before = pacer.before_write()
+            conn.execute(sql.SQL("UPDATE {} SET state = 'verified'").format(baseline))
+        pacer.after_write(before)
+        return reports
+    finally:
+        if not conn.closed:
+            conn.execute("SELECT pg_advisory_unlock(%s)", (lock,))
+
+
+def relation_bytes(conn, schema):
+    return conn.execute("""
+        SELECT coalesce(sum(pg_total_relation_size(c.oid)), 0)::bigint
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = %s AND c.relkind = 'r'
+    """, (schema,)).fetchone()[0]
+
+
+def benchmark(conn, descriptions, batches, progress):
+    schema = "dapier_wal_benchmark"
+    require(conn.info.dbname == "dapier_rehearsal" and staging_connection(conn),
+            "benchmark-staging-only")
+    require(not conn.execute("SELECT EXISTS (SELECT FROM pg_namespace WHERE nspname = %s)",
+                             (schema,)).fetchone()[0], "benchmark-schema-already-exists")
+    before_wal = conn.execute(WAL_LSN).fetchone()[0]
+    ddl = Path(__file__).with_name("schema.sql").read_text().replace("dapier_v1", schema)
+    conn.execute(ddl)
+    try:
+        before_disk = relation_bytes(conn, schema)
+        reports = load(conn, descriptions, batches, schema=schema, progress=progress,
+                       defer_indexes=False)
+        wal = conn.execute(WAL_LSN).fetchone()[0] - before_wal
+        disk = relation_bytes(conn, schema)
+    finally:
+        conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+    require(not conn.execute("SELECT EXISTS (SELECT FROM pg_namespace WHERE nspname = %s)",
+                             (schema,)).fetchone()[0], "benchmark-schema-cleanup")
+    print("benchmark_cluster_wal_bytes", wal, "scratch_relation_bytes", disk,
+          "scratch_growth_bytes", disk - before_disk, "scratch_schema_removed", 1)
+    return reports
+
+
+def staging_connection(conn):
+    return conn.info.host == "127.0.0.1" and conn.info.port == 55605
 
 
 def main():
@@ -394,8 +622,16 @@ def main():
     parser.add_argument("--region", choices=[REGION], default=REGION)
     parser.add_argument("--table-prefix", choices=["dapier-"], default="dapier-")
     parser.add_argument("--workers", type=int, choices=range(1, 5), default=4)
+    parser.add_argument("--wal-limit-mb", type=int, choices=(160, 200), default=200,
+                        help="rolling WAL limit in decimal MB for paced loads")
     parser.add_argument("--status", action="store_true", help="check export completion only")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--benchmark", action="store_true", help="measure a full load in a disposable staging schema")
+    mode.add_argument("--paced", action="store_true", help="resume a WAL-paced target baseline")
     args = parser.parse_args()
+    if args.paced:
+        require(os.environ.get("PGHOST") and os.environ.get("PGPORT")
+                and os.environ["PGPORT"] != "55605", "paced-target-environment-required")
     started = time.monotonic()
     ddb = boto3.client("dynamodb", region_name=args.region)
     descriptions = exports(ddb, sys.stdin, args.table_prefix)
@@ -415,17 +651,46 @@ def main():
     with ShardPool(args.workers) as pool, psycopg.connect(
         dbname="dapier_rehearsal", autocommit=True
     ) as conn:
+        require(args.paced or staging_connection(conn), "use-paced-mode-outside-staging")
+
         def progress(report):
             print("Verified pending commit", report[0], report[2], f"{report[5]:.2f}s",
                   file=sys.stderr, flush=True)
 
         # Verify the large sources early to keep visible progress meaningful.
         descriptions = dict(sorted(descriptions.items(), key=lambda pair: -pair[1]["ItemCount"]))
-        reports = load(conn, descriptions, lambda source, writing: pool.batches(
-            source, manifests_by_source[source], writing), progress=progress)
-    print("source rows_in rows_out matched_hash_ranges nul_escaped_rows seconds")
-    for source, rows_in, rows_out, ranges, escaped, seconds, _, _ in reports:
-        print(source, rows_in, rows_out, ranges, escaped, f"{seconds:.2f}")
+
+        def batches(source, writing):
+            return pool.batches(source, manifests_by_source[source], writing)
+
+        if args.benchmark:
+            reports = benchmark(conn, descriptions, batches, progress)
+        elif args.paced:
+            conn.execute("SET lock_timeout = '10s'")
+            conn.execute("SET statement_timeout = '15min'")
+            conn.execute("SET synchronous_commit = on")
+            wal_start = conn.execute(WAL_LSN).fetchone()[0]
+            pacer = WalPacer(lambda: conn.execute(WAL_LSN).fetchone()[0],
+                             limit=args.wal_limit_mb * 1_000_000)
+
+            def paced_progress(phase, source, count):
+                print(phase, source, count, file=sys.stderr, flush=True)
+
+            print("Establishing the WAL observation window", file=sys.stderr, flush=True)
+            reports = load_paced(conn, descriptions, lambda source: pool.batches(
+                source, manifests_by_source[source], True, checkpoint=True), pacer, progress=paced_progress)
+            print("cluster_wal_bytes", conn.execute(WAL_LSN).fetchone()[0] - wal_start,
+                  "sampled_wal_window_upper_bound_bytes", pacer.peak_window)
+        else:
+            reports = load(conn, descriptions, batches, progress=progress)
+    print("source rows_in rows_out matched_hash_ranges nul_escaped_rows seconds readback_MB_per_s")
+    for source, rows_in, rows_out, ranges, escaped, seconds, _, _, read_bytes, read_seconds in reports:
+        print(source, rows_in, rows_out, ranges, escaped, f"{seconds:.2f}",
+              f"{read_bytes / read_seconds / 1e6:.2f}")
+    read_bytes = sum(report[8] for report in reports)
+    read_seconds = sum(report[9] for report in reports)
+    print("readback_json_bytes", read_bytes, "readback_seconds", f"{read_seconds:.2f}",
+          "readback_MB_per_s", f"{read_bytes / read_seconds / 1e6:.2f}")
     print("uncompressed_bytes", sum(report[6] for report in reports),
           "compressed_bytes", sum(report[7] for report in reports),
           "wall_seconds", f"{time.monotonic() - started:.2f}")

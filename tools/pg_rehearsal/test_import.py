@@ -1,4 +1,5 @@
 import base64
+from datetime import datetime, timezone
 import gzip
 import hashlib
 import io
@@ -10,8 +11,9 @@ psycopg = pytest.importorskip("psycopg")
 
 from tools.pg_rehearsal.import_snapshot import (
     CheckedReader, ImportRejected, canonical, checksum_matches, decode, encode, has_nul,
-    load, prepare, records, shard_batches, strings,
+    load, load_paced, prepare, records, shard_batches, strings, WalPacer,
 )
+from tools.pg_rehearsal import import_snapshot
 
 
 SOURCE = "ExecutionsTable"
@@ -155,3 +157,82 @@ def test_extra_target_detected(database):
     assert database.execute("""
         SELECT count(*) FROM rehearsal_import_test.items
     """).fetchone()[0] == 2
+
+
+def test_wal_pacer_uses_a_rolling_cluster_lsn_window():
+    time_now = 0
+    wal = 0
+
+    def sleep(seconds):
+        nonlocal time_now
+        time_now += seconds
+
+    pacer = WalPacer(lambda: wal, lambda: time_now, sleep)
+    assert pacer.before_write() == 0
+    assert time_now == 60
+    for _ in range(5):
+        before = pacer.before_write()
+        wal += 33_000_000
+        pacer.after_write(before)
+    assert pacer.peak_window == 165_000_000
+    before = pacer.before_write()
+    assert time_now >= 120
+    wal += 41_000_000
+    with pytest.raises(ImportRejected, match="wal-budget-exceeded"):
+        pacer.after_write(before)
+
+
+class Unpaced:
+    def before_write(self):
+        return None
+
+    def after_write(self, previous):
+        pass
+
+
+def test_paced_commit_resume_and_verify(database, monkeypatch):
+    sizes = [len(prepare(SOURCE, item, True)[1]) for item in EXAMPLES]
+    monkeypatch.setattr(import_snapshot, "TARGET_BATCH_BYTES", max(sizes))
+    description = {
+        "ItemCount": len(EXAMPLES), "ExportArn": "synthetic-export",
+        "ExportTime": datetime(2026, 12, 29, tzinfo=timezone.utc),
+    }
+
+    def batches(source, interrupt=False, items=EXAMPLES):
+        for index, item in enumerate(items):
+            reader, part = shard([item])
+            for kind, data in shard_batches(reader, part, source, True):
+                yield kind, ((f"synthetic-shard-{index}", 0), data)
+            if index == 1 and interrupt:
+                raise ImportRejected("synthetic-interruption")
+            yield "done", reader.bytes_read
+
+    def run(batches_fn):
+        return load_paced(database, {SOURCE: description}, batches_fn, Unpaced(), schema=SCHEMA)
+
+    def state():
+        return database.execute("SELECT state FROM rehearsal_import_test.snapshot_baseline").fetchone()[0]
+
+    with pytest.raises(ImportRejected, match="synthetic-interruption"):
+        run(lambda source: batches(source, interrupt=True))
+    assert state() == "loading"
+    assert database.execute("SELECT count(*) FROM rehearsal_import_test.items").fetchone()[0] == 1
+
+    changed = [{**EXAMPLES[0], "null": {"BOOL": False}}, EXAMPLES[1]]
+    with pytest.raises(ImportRejected, match="checkpoint-digest-mismatch"):
+        run(lambda source: batches(source, items=changed))
+    assert state() == "loading"
+    assert run(batches)[0][:5] == (SOURCE, 2, 2, 2, 1)
+    assert state() == "verified"
+    assert run(batches)[0][:5] == (SOURCE, 2, 2, 2, 1)
+    assert database.execute("SELECT count(*) FROM rehearsal_import_test.snapshot_batches").fetchone()[0] == 2
+
+    description["ExportArn"] = "different-export"
+    with pytest.raises(ImportRejected, match="baseline-identity-mismatch"):
+        run(batches)
+    assert state() == "verified"
+    description["ExportArn"] = "synthetic-export"
+    database.execute("UPDATE rehearsal_import_test.items SET item = item - 'null' WHERE nul_escaped")
+    with pytest.raises(ImportRejected, match="target-mismatch"):
+        run(batches)
+    assert state() == "loading"
