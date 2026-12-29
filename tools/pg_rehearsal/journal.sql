@@ -36,7 +36,7 @@ CREATE TABLE dapier_v1.reverse_journal (
     CHECK (old_image IS NOT NULL OR new_image IS NOT NULL)
 );
 
-CREATE FUNCTION dapier_v1.lock_reverse_journal() RETURNS trigger
+CREATE OR REPLACE FUNCTION dapier_v1.lock_reverse_journal() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 BEGIN
     IF current_setting('dapier.reverse_journal', true) IS DISTINCT FROM 'off' THEN
@@ -46,13 +46,19 @@ BEGIN
         -- Acquire before mutating rows. Position allocation and commit are
         -- serialized until the transaction ends, even for disjoint item keys.
         PERFORM pg_advisory_xact_lock(529005, 1);
+    ELSIF NOT pg_has_role(current_user, (SELECT relowner FROM pg_class
+            WHERE oid = 'dapier_v1.items'::regclass), 'MEMBER') THEN
+        -- Any login may change the setting. Only the owner's copy tools may use it.
+        RAISE EXCEPTION 'only the table owner can switch the reverse journal off'
+            USING ERRCODE = 'insufficient_privilege';
     END IF;
     RETURN NULL;
 END;
 $$;
 
-CREATE FUNCTION dapier_v1.record_reverse_journal() RETURNS trigger
-LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+-- Runs as its owner: services write rows but have no access to the journal itself.
+CREATE OR REPLACE FUNCTION dapier_v1.record_reverse_journal() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF current_setting('dapier.reverse_journal', true) = 'off' THEN
         RETURN NULL;

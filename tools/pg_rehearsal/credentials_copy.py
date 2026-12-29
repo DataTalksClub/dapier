@@ -183,6 +183,9 @@ def _write_copy(connect, tables, codec):
     with connect() as conn, conn.transaction():
         if conn.info.dbname != DB_NAME or conn.info.hostaddr != "127.0.0.1" or conn.info.port != 55605:
             raise ValueError()
+        # DynamoDB already holds these rows. Recording them would make a rollback
+        # replay the copy itself.
+        conn.execute("SET LOCAL dapier.reverse_journal = 'off'")
         conn.execute("LOCK TABLE dapier_v1.items IN SHARE ROW EXCLUSIVE MODE")
         conn.execute("DELETE FROM dapier_v1.items WHERE source = ANY(%s)", (list(SOURCES),))
         for source, items in tables.items():

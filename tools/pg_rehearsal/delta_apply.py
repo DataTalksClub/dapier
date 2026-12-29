@@ -32,6 +32,9 @@ def apply_delta(conn, sources, changes, expected, *, start, end, schema="dapier_
     baseline = sql.Identifier(schema, "snapshot_baseline")
     report = {}
     with conn.transaction():
+        # DynamoDB already holds these rows. Recording them would make a rollback
+        # replay the copy itself.
+        conn.execute("SET LOCAL dapier.reverse_journal = 'off'")
         conn.execute(sql.SQL("LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE").format(items))
         current = conn.execute(sql.SQL(
             "SELECT snapshot_time, state FROM {} FOR UPDATE"

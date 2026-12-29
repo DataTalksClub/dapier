@@ -70,8 +70,11 @@ worker's IAM policy into row policies:
 
 A forbidden `DELETE` affects no row instead of raising an error. Still to do: the
 same for the API, resolver, digest, health check, bridge and scheduler. Then run all
-worker fixtures under the restricted role, including the reverse journal, whose
-trigger writes with the caller's rights. No service may log in as the table owner.
+worker fixtures under the restricted role. No service may log in as the table owner.
+
+The reverse journal's trigger writes with its owner's rights, because a service has no
+access to the journal. Only the table owner can switch the journal off, which the copy
+tools do: rows that come from DynamoDB must not be replayed to it.
 
 ## 3. Worker identity in AWS
 
