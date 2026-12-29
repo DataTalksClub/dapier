@@ -1,0 +1,227 @@
+# Dapier on PostgreSQL: design and rehearsal contract
+
+Status: rehearsal design. AWS is authoritative. Nothing here is wired into the
+deployed application. Conventions follow the DataOps rehearsal
+(`tools/pg_rehearsal` in the dataops repository): one raw `items` table holding
+the DynamoDB AttributeValue envelope, typed views, full PITR exports at one
+common second, SHA-256 readback per key range, databases named `*_rehearsal`.
+
+## 1. Live inventory checked against the code (29 December 2026)
+
+| Entry point | Live source | Code |
+| --- | --- | --- |
+| HTTP API, console, hooks | HTTP API `dapier.dtcdev.click` → IngressFunction | `src/dapier/api/router.py` |
+| Queue worker | EventQueue, batch 1, partial batch failures, no concurrency cap | `engine/worker.py:handler` (`Records`) |
+| Schedules | EventBridge rules `dapier-schedule-*`, direct invoke `{trigger: schedule}` | same handler; rules written by `triggers/schedule_triggers.py:sync_rule` |
+| Polls | EventBridge rules `dapier-poll-*`, direct invoke `{trigger: poll}` | same handler; `triggers/poll_triggers.py:sync_rule` |
+| Synchronous RPC | API invokes the worker Lambda | `engine/runtime_rpc.py` (`dapier_rpc`) |
+| Dropbox resolver | DropboxQueue, batch 5 | `triggers/intake/dropbox_resolver.py` |
+| HTML renderer | RenderQueue, batch 1 → result back on EventQueue | image function |
+| Fixed jobs | backup 03:00, error digest 07:00, connection digest 07:30 UTC, refusal heartbeat 1 min, Telegram health 5 min, YouTube renewal 4 days | `backup.py`, `error_digest.py`, `connection_digest.py`, `email_refusals.py`, `telegram_health.py`, YouTube subscription |
+| Legacy mail intake | S3 `dapier-mail` → EmailIngressFunction, zero December invocations | `triggers/intake/email_ingress.py` |
+
+Dynamic rules at inspection: six enabled polls, two enabled schedules, one
+disabled schedule. They are rows in PollTriggersTable and ScheduleTriggersTable,
+so the scheduler reads those tables and the rules disappear.
+
+**Inbound mail bridge.** SNS topic `dapier-main-inbound-email-events`
+(us-east-1, main account) has exactly one confirmed subscription, the sandbox
+EventQueue. The live queue policy matches `template.yaml`: SNS may send only from
+that topic, and direct senders other than five Dapier roles are denied. The
+topic, subscription, queue and policy stay as they are.
+
+| Queue | Visibility | Receives before DLQ | Retention |
+| --- | --- | --- | --- |
+| EventQueue | 900 s | 5 | 4 days, DLQ also 4 days |
+| DropboxQueue | 600 s | 5 | 4 days |
+| RenderQueue | 300 s | 3 | 4 days |
+
+All 19 tables have PITR. None has a stream.
+
+**Sizing.** A fixed worker pool cannot copy Lambda's concurrency, so a bulk
+source could delay other work. The pool reserves slots per source, and a refusal
+is decided before the raw message is fetched and parsed. Measured load is kept in
+the private migration notes.
+
+## 2. State schema (`dapier_v1`)
+
+```
+items(source text, pk text, sk text, item jsonb, nul_escaped boolean, ttl_epoch numeric generated)
+  PRIMARY KEY (source, pk, sk), LIST partitioned by source, one partition per table
+```
+
+`source` is the CloudFormation logical ID (`ExecutionsTable`). Text keys use
+`COLLATE "C"` to keep DynamoDB's byte ordering. `sk` is `''` for tables without
+a sort key. `item` keeps the type tags (`{"S": ..}`, `{"N": "1.10"}`), so exact
+decimals, binary, sets, explicit NULL and absent attributes all survive.
+
+| Source | pk | sk | TTL attribute |
+| --- | --- | --- | --- |
+| ExecutionsTable | execution_id | | expires_at |
+| TriggerInboxTable | inbox_id | | expires_at |
+| CursorsTable | cursor_id | | expires_at |
+| AuditTable | audit_id | | expires_at |
+| HostTasksTable | task_id | | expires_at |
+| GrantsTable | connection_id | grantee | expires_at |
+| StorageTable | scope | key | expires |
+| DeviceSessionsTable | pk | | ttl |
+| DigestsTable | scope | key | |
+| TaskUsageTable | month | workflow_id | |
+| PaidApiUsageTable | month | request_key | |
+| ConnectionsTable | connection_id | | |
+| CredentialsTable | credential_id | | |
+| EmailFromTable | id | | |
+| HookTriggersTable | hook_id | | |
+| ScheduleTriggersTable | schedule_id | | |
+| PollTriggersTable | poll_id | | |
+| PublishedWorkflowsTable | workflow_id | | |
+| ApiTokensTable | token_hash | | |
+
+Secondary indexes are expression indexes on the partitions:
+executions `run_id` and `(workflow_id, started_at)`, inbox
+`(connector, received_at)`, host tasks `status`, plus partial `ttl_epoch`
+indexes. Like a DynamoDB GSI, a row without the attribute is not in the index.
+
+- **NUL characters.** `jsonb` rejects U+0000 and mail bodies can contain it.
+  An affected item is stored with `nul_escaped = true` after replacing U+E000
+  with U+E000 `E` and U+0000 with U+E000 `0` in every string. Decoding reverses
+  this exactly. Items without U+0000 are stored unchanged. The key columns always
+  escape U+E000, because a literal U+E000 followed by `0` would otherwise collide
+  with an encoded U+0000.
+- **TTL.** DynamoDB expiry is a delayed delete and the application already
+  checks expiry where it matters, so reads do not filter. A sweeper deletes
+  expired rows in small batches.
+- **Published workflows.** The worker scans this small table for every
+  event, which is a cheap local read in PostgreSQL. Caching is a later optimization, not part of the parity port.
+
+## 3. Behaviour that must survive
+
+The code reaches DynamoDB through the boto3 `Table` object in about 66 places.
+The port replaces that object with a PostgreSQL implementation of the same
+methods, which leaves workflow code unchanged and keeps the diff reviewable.
+Each call is one transaction holding a lock on the item key, which covers
+inserts as well as updates.
+
+| Rule | Where |
+| --- | --- |
+| Step lease: claim unless completed/filtered or the lease is live | `worker._is_pending` |
+| Inbox dedupe by event ID, insert only if absent | `inbox.record` |
+| Seen set: claim one map key without dropping its siblings | `seen.claim` |
+| Failure streak counts an event once, then auto-pauses | `failure_counts.record_failure` |
+| Digest append and atomic claim-and-clear | `actions/digests.py` |
+| Storage claim with compare-and-swap on a stale lease | `actions/storage.py:kv_claim` |
+| Workflow publish guarded by revision | `published_workflows` |
+| OAuth refresh guarded by credential version | `credentials.put_credential_if_version` |
+| Cancel a delayed run only while it is delayed | `runs`, `worker._close_paused_step` |
+
+Four gaps exist today and the port reproduces them on both backends. They are
+separate fixes to the live code.
+
+- `_close_paused_step` updates without a condition, so it can overwrite a cancel
+  that lands after the resume check.
+- `_mark_completed` has no lease token, so a stale worker can overwrite the
+  result of the worker that took over.
+- The failure streak remembers only the last event, so two events failing
+  alternately are counted more than once and can pause a workflow early.
+- Two callers that both read an expired seen entry can both claim it.
+
+Failed conditions raise the same `ConditionalCheckFailedException`.
+
+## 4. Queue contract
+
+The queue lives in the same database, so an enqueue commits with the state
+change that caused it. That makes the queue table the transactional outbox.
+
+```
+queue_config(queue pk, visibility_seconds, max_receives, dlq)
+queue_messages(id uuid pk, queue, body text, message_attributes jsonb,
+  system_attributes jsonb, dedupe_key, state ready|leased|done|dead,
+  visible_at, receive_count, lease_token uuid, lease_until,
+  enqueued_at, finished_at, last_error)
+queue_receipts(queue, dedupe_key, first_seen_at)  PRIMARY KEY (queue, dedupe_key)
+schedule_occurrences(rule, due_at, state, lease_token, lease_until, attempts, ...)
+  PRIMARY KEY (rule, due_at)
+
+queue_send(queue, body, message_attributes, delay_seconds, dedupe_key, system_attributes) → uuid, NULL when duplicate
+queue_claim(queue, max_messages, lease_seconds default queue visibility) → rows
+queue_ack(id, lease_token) → bool
+queue_nack(id, lease_token, delay_seconds default NULL, error) → bool
+queue_extend(id, lease_token, seconds) → bool
+queue_redrive(id) → bool
+occurrence_claim(rule, due_at, lease_seconds) → token or NULL
+occurrence_finish(rule, due_at, token, ok, error) → bool
+```
+
+- Delivery is at least once, as on SQS. Lease tokens fence ack, nack and
+  extend, so a worker that lost its lease cannot settle the message.
+- `nack` with a NULL delay keeps the message invisible until its lease ends.
+  That matches a Lambda partial batch failure today.
+- A message received `max_receives` times and still unsettled goes to `dead`
+  on the next claim sweep. Dead messages stay until an operator redrives them.
+  SQS drops them after 4 days, so this is deliberately stronger.
+- `body` is stored byte for byte as text. SNS signatures and event identities
+  depend on it.
+- `dedupe_key` belongs to the publisher: `sqs:<MessageId>` for the bridge,
+  NULL for a workflow retry or a resume, which are distinct messages. Event
+  dedupe stays where it is now, in the inbox and the step leases.
+- `message_attributes` keeps the SQS API shape (`StringValue`). The worker reads
+  the Lambda shape (`stringValue`), so the consumer converts it and also sets
+  `ApproximateReceiveCount`, `SenderId` and `eventSourceARN`.
+- Receipts outlive messages and are kept through the longest rollback window.
+
+**Bridge.** After cutover a small poller long-polls the existing EventQueue,
+writes each message with `queue_send(.., 'sqs:' || MessageId, ..)`, commits, and
+only then deletes it from SQS. A crash in between causes a redelivery that the
+receipt absorbs. It copies `SenderId`, `SentTimestamp` and the source queue ARN
+into `system_attributes`, because `email_provenance.has_valid_provenance`
+decides on exactly those. The poller accepts nothing over HTTP.
+
+**Scheduler.** One process reads the poll and schedule tables, computes due
+times in UTC and claims `(rule, due_at)`. Rate rules skip missed ticks. Cron
+rules run one catch-up for the latest missed tick inside an explicit window.
+A failed occurrence can be claimed again at once, so the scheduler must limit
+it to three attempts with backoff, as Lambda does for asynchronous invokes.
+A tick is queued in the direct-invoke shape (`{"trigger": "poll", ...}`), so the
+queue consumer must pass it to the handler as is, not wrapped in `Records`.
+
+## 5. Copy and change capture
+
+1. Baseline: full PITR exports of every table at the same second.
+2. Changes: enable `NEW_AND_OLD_IMAGES` streams **before** the baseline and
+   journal every record with its sequence number, including TTL removals.
+   This is a production table setting, so it needs approval for the full
+   rehearsal. PITR incremental exports have a 15 minute minimum window and
+   finish asynchronously, so they can pre-seed and cross-check but cannot
+   serve as the final delta inside a 2 to 5 minute fence.
+3. Fence: disable the EventQueue mapping and the dynamic rules, block API
+   writes, let in-flight invocations finish (up to 300 s), drain the journal to
+   the watermark, compare key census and digests, then open the new writer.
+4. Rollback: fence PostgreSQL, replay its journal to DynamoDB, compare, resume
+   the AWS consumers. Receipts prevent repeated effects.
+
+`journal.sql` and `journal_apply.py` implement steps 2 to 4 on synthetic stream
+records. Sequence numbers are ordered but not contiguous, so a gap cannot be seen
+in the numbers alone. The capture process must prove iterator continuity and list
+every shard. The reverse journal takes one global lock per writing transaction to
+keep its order equal to commit order. That serializes writers, so transactions
+must stay short and the journal is dropped when the rollback window closes.
+
+CredentialsTable, DeviceSessionsTable and ApiTokensTable hold live credentials.
+They are excluded from the rehearsal copy and are exercised with synthetic rows.
+They move once, inside the approved window.
+
+## 6. AWS dependencies that a database move does not remove
+
+- **Anthropic federation.** `ai_complete` mints `sts:GetWebIdentityToken` tokens
+  and the Anthropic rule pins the worker role ARN. Off Lambda the worker needs
+  a new identity before cutover.
+- **AWS actions.** The worker assumes one role, `dapier-mailchimp-backup` in the
+  main account. It needs a principal that role trusts.
+- **Team secrets.** Secrets are read from the DataOps table `dataops-v1-secrets`
+  and decrypted with KMS under an encryption context. This ties Dapier to the
+  DataOps track.
+- **Mail.** Sending stays on SES and needs scoped credentials.
+- **Buckets.** Raw mail in `dapier-main-387546586013-inbound-mail` (main
+  account, written by the SES receipt path, stays), DataOps email documents, staged attachments, render artifacts and Zoom transcripts.
+- **Alarms.** Thirteen CloudWatch alarms cover refusals, quiet mail, DLQs,
+  queue age and depth, and job errors. Each needs an equivalent.
