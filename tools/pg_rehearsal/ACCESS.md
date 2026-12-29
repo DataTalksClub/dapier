@@ -1,0 +1,187 @@
+# Dapier off Lambda: credential key, app wiring and worker identity
+
+A design with a staging rehearsal. Nothing here is applied: no key, certificate,
+IAM role or Anthropic rule has been created. Background is in [DESIGN.md](DESIGN.md)
+sections 5 and 6, the order of work in [CUTOVER.md](CUTOVER.md).
+
+## 1. The credential key
+
+`CredentialsTable.value` is encrypted before it reaches PostgreSQL
+(`credentials_copy.py`). The key must never be in PostgreSQL, its WAL or its backups.
+
+**Choice: a key file on the application host.** AWS KMS was the alternative. It
+would make every credential read depend on the account we are leaving, and the
+exit would need a second re-encryption.
+
+| Property | Rule |
+|---|---|
+| Creation | `python -m tools.pg_rehearsal.credential_store create <path> --name <id>` on the host. It prints a fingerprint, never the key, and never replaces a file |
+| Location | Private to the service user (mode 0400 or 0600), outside the repository, images, environment variables and the PostgreSQL host's backup set |
+| Loading | `load_codec` refuses links, other owners and files that group or others can read |
+| Escrow | One copy encrypted to the operators, stored away from the database backups. Compare fingerprints and open one restored backup with the escrow copy before cutover |
+| Start-up | `check` opens every stored credential. A service that fails it must not start |
+| Rotation | Add a key, make it active, re-encrypt with `rotate_value`, then remove the old key only when no retained backup needs it |
+
+A backup without the escrow copy cannot give back the credentials. Losing both the
+host and the escrow means reconnecting every provider by hand.
+
+**Why the start-up check matters.** `oauth_clients.stored_client` and the daily
+connection digest treat any storage error as "not configured". With a wrong key the
+application would look unconfigured and expiry warnings would stop, without an error.
+
+Processes that need the key today: API, worker, Dropbox resolver, connection digest
+and Telegram health check. The bridge, scheduler, renderer and backup job do not.
+
+## 2. Wiring the application
+
+About 35 modules call `boto3.resource("dynamodb")` themselves. The staging worker
+replaces that function, which is acceptable in a test and not in production.
+
+1. **One seam, no behaviour change.** Add one function in `src/dapier` that returns
+   the table resource, and make every module use it. It keeps returning boto3, so
+   this can ship on AWS long before the cutover.
+2. **A PostgreSQL backend behind the seam.** Move `pg_table.py` and
+   `CredentialDynamo` into `src/dapier`, selected by one setting. An unknown setting
+   or a missing key file stops the process.
+3. **Queue and scheduler.** Send through `queue_send` instead of SQS, and write
+   schedules to the scheduler table instead of EventBridge rules.
+4. **Entry points on the host.** API server, worker, bridge, scheduler, renderer,
+   and the daily jobs that are separate Lambdas today.
+
+Rehearsed on synthetic rows, with the application's own functions unchanged: provider
+credentials, OAuth clients, versioned token refresh, API tokens and device sessions
+all work on encrypted storage, and none of the secrets appears in the stored rows
+(`test_credential_store.py`).
+
+### Database permissions replace IAM
+
+Today IAM stops the worker from reading API tokens and from changing operator
+credentials. One shared database login would remove that. `access.sql` copies the
+worker's IAM policy into row policies:
+
+- It reads credentials, but writes only `oauth#*`, for token refresh.
+- It cannot see API tokens, device sessions, grants or the audit log.
+- It has no direct access to the partitions, where row policies would not apply.
+
+A forbidden `DELETE` affects no row instead of raising an error. Still to do: the
+same for the API, resolver, digest, health check, bridge and scheduler. Then run all
+worker fixtures under the restricted role, including the reverse journal, whose
+trigger writes with the caller's rights. No service may log in as the table owner.
+
+## 3. Worker identity in AWS
+
+The worker still needs AWS after the move: S3, SES, one role in another account, the
+team secrets table with KMS, and the token that logs it in to Anthropic.
+
+**Choice: IAM Roles Anywhere.** The host holds a certificate from our own small CA
+and exchanges it for short sessions of one dedicated role.
+
+| Option | Verdict |
+|---|---|
+| IAM Roles Anywhere | Short sessions, own CA allowed, revocable, no stored AWS key |
+| IAM user with an access key | Rejected: a permanent key on a host |
+| Our own OIDC issuer | Rejected: needs a public issuer and signing keys to look after |
+| Anthropic API key instead of a token | The plugin already supports it. Keep it as a fallback only, because it does not expire |
+
+### Setup, once approved
+
+1. **CA.** Create it offline. The host certificate has `CA: false`, digital signature
+   usage and SHA-256, lasts 90 days and is renewed monthly. Alarm at 14 days left.
+2. **Trust anchor and profile** in the sandbox account, sessions of 2 hours.
+3. **New role** for this worker only. Principal `rolesanywhere.amazonaws.com` with
+   `sts:AssumeRole`, `sts:TagSession` and `sts:SetSourceIdentity`, limited to the
+   trust anchor's ARN **and** the certificate's common name. AWS recommends these
+   conditions but does not require them. Without them any certificate from the CA
+   would match.
+4. **Host.** AWS's credential helper through `credential_process`, with the private
+   key readable by the service user only. Do not use its `serve` mode: any local
+   process could ask it for credentials.
+5. **Revocation.** Import a revocation list. There is no OCSP. Removing the role's
+   permissions is the fast stop.
+
+### Permissions
+
+Taken from `WorkerFunction` in `template.yaml`, without the DynamoDB tables and SQS
+queues that move to PostgreSQL.
+
+| Permission | Scope | Change from today |
+|---|---|---|
+| S3 read and write | Mail staging, render artifacts, DataOps email documents | none |
+| S3 read | Inbound mail bucket | none |
+| S3 write | Zoom transcripts | none |
+| `sts:AssumeRole` | The configured provider role in the main account | none |
+| `dynamodb:GetItem`, `kms:Decrypt` | Team secrets table, the four existing secret names | none |
+| `ses:SendEmail`, `ses:SendRawEmail` | Verified identities, `ses:FromAddress` limited to known senders | tighter, today `*` |
+| `sts:GetWebIdentityToken` | Audience Anthropic, RS256, at most 900 s | none |
+| `cloudwatch:PutMetricData` | Namespace `Dapier/Triggers` | tighter, until the alarms move |
+
+The bridge gets its own certificate and a role that can only receive and delete on
+the inbound queue. The API and daily jobs get their own as well.
+
+### What depends on the role name
+
+- **Anthropic.** The token's subject is the role ARN, so `plugins/llm` needs no code
+  change. Create a **second** rule for the new role and keep the Lambda rule until
+  the rollback window closes. The connection stores the rule ID, so it changes at
+  cutover and changes back on rollback.
+- **The role in the main account** must trust the new role as well. Keep its external
+  ID requirement.
+- **Bucket and KMS key policies** may name the Lambda role. Check them when AWS access
+  is open.
+- **Trusted mail publishers.** `EMAIL_PUBLISHER_ROLE_IDS` holds Lambda role IDs. The
+  PostgreSQL service supplies its own sender ID instead.
+
+### Session length
+
+Hub attachment links are promised for one hour, but a signed link dies with the
+session that signed it. botocore starts refreshing with 15 minutes left and only
+insists at 10, so a long-lived process could hand out links that last 10 minutes. It
+could also ask for a 900 second identity token from a session with less time left,
+which AWS refuses.
+
+The worker runs each job in a new process, so each job can get its own 2 hour session.
+Do not create AWS clients before the fork or share sessions between jobs. The cost is
+one extra AWS call per job that uses AWS, and one Anthropic exchange per job that uses
+the LLM connection.
+
+Do not restrict the role to the host's IP address: the links are opened from other
+machines and would stop working.
+
+### Synchronous calls from the API
+
+The API calls the worker Lambda for connection tests, token issue and LLM test steps.
+Off Lambda, these run in a small service next to the worker, with the worker's
+identity, on a local socket that only the API user can open. It keeps the same three
+operations and refuses the rest.
+
+### Risk that stays
+
+Python code steps run inside the worker process behind an allowlist, as on Lambda. A
+sandbox escape would reach the credential key and the AWS session. The database role
+limits what it can change. Moving code steps to a process without either is a later
+improvement.
+
+## 4. Proof before production
+
+1. A certificate with another name, an expired one and a revoked one are refused.
+2. The new role passes one allowed and one denied call per row of the table above.
+3. An Anthropic exchange works from the new role. The operator role is still refused.
+4. A Hub link signed at the end of a job opens 55 minutes later.
+5. The start-up check passes on a restored backup with the escrow copy of the key.
+6. All worker fixtures pass under the restricted database role.
+
+## 5. Decisions needed
+
+- Who holds the escrow copy of the credential key and the offline CA.
+- Approval to create the trust anchor, roles and second Anthropic rule.
+
+## Sources
+
+- [Roles Anywhere trust model](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/trust-model.html),
+  [sessions](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/authentication-create-session.html),
+  [credential helper](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html)
+- [GetWebIdentityToken](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetWebIdentityToken.html),
+  [token claims](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_outbound_token_claims.html)
+- [SES sending policies](https://docs.aws.amazon.com/ses/latest/dg/control-user-access.html)
+- [Anthropic federation with AWS](https://platform.claude.com/docs/en/manage-claude/wif-providers/aws),
+  [rules and limits](https://platform.claude.com/docs/en/manage-claude/wif-reference)

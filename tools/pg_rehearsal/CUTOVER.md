@@ -9,10 +9,11 @@ These block a real cutover. The rehearsal covers the data path and the tools.
 
 - The application still talks to DynamoDB, SQS and EventBridge. The PostgreSQL
   adapters are rehearsal code.
-- Workers off Lambda need an AWS identity, an Anthropic login for that identity,
-  the synchronous RPC path and the render worker.
-- The credential encryption key needs a home outside PostgreSQL and its backups.
+- Workers off Lambda need an AWS identity, an Anthropic rule for it, the synchronous
+  RPC path and the render worker. The design is in [ACCESS.md](ACCESS.md).
+- The credential key and its escrow copy do not exist yet (ACCESS.md, section 1).
   `credentials_copy.py` refuses a live client until this is settled.
+- Database permissions are rehearsed for the worker only (`access.sql`).
 - `freeze.py` has only planned against live AWS. It has never frozen production.
 
 ## Before the window
