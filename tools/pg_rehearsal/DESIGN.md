@@ -221,6 +221,8 @@ They move once, inside the approved window.
   and decrypted with KMS under an encryption context. This ties Dapier to the
   DataOps track.
 - **Mail.** Sending stays on SES and needs scoped credentials.
+- **Files stay on S3.** No bucket or object moves in this migration. Workers outside
+  Lambda need an AWS identity with access to the existing buckets.
 - **Buckets.** Raw mail in `dapier-main-387546586013-inbound-mail` (main
   account, written by the SES receipt path, stays), DataOps email documents, staged attachments, render artifacts and Zoom transcripts.
 - **Alarms.** Thirteen CloudWatch alarms cover refusals, quiet mail, DLQs,
