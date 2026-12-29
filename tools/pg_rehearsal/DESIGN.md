@@ -184,27 +184,40 @@ it to three attempts with backoff, as Lambda does for asynchronous invokes.
 A tick is queued in the direct-invoke shape (`{"trigger": "poll", ...}`), so the
 queue consumer must pass it to the handler as is, not wrapped in `Records`.
 
-## 5. Copy and change capture
+## 5. Copy and final delta
 
-1. Baseline: full PITR exports of every table at the same second.
-2. Changes: enable `NEW_AND_OLD_IMAGES` streams **before** the baseline and
-   journal every record with its sequence number, including TTL removals.
-   This is a production table setting, so it needs approval for the full
-   rehearsal. PITR incremental exports have a 15 minute minimum window and
-   finish asynchronously, so they can pre-seed and cross-check but cannot
-   serve as the final delta inside a 2 to 5 minute fence.
-3. Fence: disable the EventQueue mapping and the dynamic rules, block API
-   writes, let in-flight invocations finish (up to 300 s), drain the journal to
-   the watermark, compare key census and digests, then open the new writer.
-4. Rollback: fence PostgreSQL, replay its journal to DynamoDB, compare, resume
-   the AWS consumers. Receipts prevent repeated effects.
+DynamoDB Streams are not used. The final delta is a **point-in-time re-export at
+the freeze second**. It needs only PITR, which every table already has.
 
-`journal.sql` and `journal_apply.py` implement steps 2 to 4 on synthetic stream
-records. Sequence numbers are ordered but not contiguous, so a gap cannot be seen
-in the numbers alone. The capture process must prove iterator continuity and list
-every shard. The reverse journal takes one global lock per writing transaction to
-keep its order equal to commit order. That serializes writers, so transactions
-must stay short and the journal is dropped when the rollback window closes.
+1. Baseline: full PITR exports of every table at the same second, loaded and
+   verified before the window. Incremental exports of up to 24 hours each can
+   move the baseline forward, so the last window stays small.
+2. Freeze: disable the EventQueue mapping and the dynamic rules, block API
+   writes and let in-flight invocations finish (up to 300 s). The queue keeps
+   incoming mail for its 4 day retention. The freeze second T is after the last
+   write.
+3. Final delta: once PITR can restore T (it trails by about 5 minutes), request
+   an incremental export from the baseline to T and a full export at T.
+   Incremental windows are at least 15 minutes, so the baseline must be older
+   than that. Both exports run at the same time.
+4. Apply and prove: `delta_apply.py` upserts and deletes from the incremental
+   export, then compares every row digest with the full export. Data and the new
+   baseline time commit together, or nothing does.
+5. Open the PostgreSQL writer only after a match. Otherwise lift the freeze and
+   stay on AWS, which has lost nothing.
+6. Rollback after opening: fence PostgreSQL, replay its reverse journal to
+   DynamoDB, compare, resume the AWS consumers. Receipts prevent repeated effects.
+
+The cost of having no stream is a longer freeze: drain, PITR lag, export time and
+verification, instead of 2 to 5 minutes. A write that slips past the freeze after
+T would be missed by both exports, so the freeze must be proven by a second look
+at the table write metrics before opening.
+
+The reverse journal in `journal.sql` is a PostgreSQL trigger and does not depend
+on Streams. It takes one global lock per writing transaction to keep its order
+equal to commit order. That serializes writers, so transactions must stay short
+and the journal is dropped when the rollback window closes. The forward half of
+`journal_apply.py` is unused on this path.
 
 CredentialsTable, DeviceSessionsTable and ApiTokensTable hold live credentials.
 They are excluded from the rehearsal copy and are exercised with synthetic rows.
