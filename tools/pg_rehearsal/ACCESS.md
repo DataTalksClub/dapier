@@ -34,14 +34,15 @@ and Telegram health check. The bridge, scheduler, renderer and backup job do not
 
 ## 2. Wiring the application
 
-About 35 modules call `boto3.resource("dynamodb")` themselves. The staging worker
-replaces that function, which is acceptable in a test and not in production.
+About 35 modules called `boto3.resource("dynamodb")` themselves. The staging worker
+replaced that function, which is acceptable in a test and not in production.
 
 1. **One seam, no behaviour change.** Add one function in `src/dapier` that returns
    the table resource, and make every module use it. It keeps returning boto3, so
    this can ship on AWS long before the cutover. The function is `store.table()` in
-   `src/dapier/store.py`. The credential, API token and device session tables use it;
-   the other modules still call boto3 themselves.
+   `src/dapier/store.py`. Every module in `src/dapier` and `plugins` uses it, and a
+   test fails if one opens a table itself. Two things stay on AWS clients: the backup
+   job's table scan, and DataOps' own secrets table.
 2. **A PostgreSQL backend behind the seam.** Move `pg_table.py` and
    `CredentialDynamo` into `src/dapier`, selected by one setting. An unknown setting
    or a missing key file stops the process.
@@ -171,7 +172,36 @@ and does not fall back to Lambda if it fails.
 Before production: remove the staging network block and use the real AWS session. The
 API's own request limit must be longer than the slowest call it waits for.
 
+### Rendering
+
+The renderer runs Chromium without its own sandbox on HTML from outside emails. On
+Lambda a virtual machine surrounds it. On a host the work is split in two:
+
+- **Render box** (`render_box.py`, `render.Dockerfile`): a container with no network,
+  no credentials, no database and a read-only disk. It gets HTML and page options over
+  a local socket and returns the document. One request at a time, 120 s at most.
+- **Render worker** (`render_service.py`): claims RenderQueue, reads and writes the
+  files, sends the completion. It never opens the HTML in a browser and needs no access
+  to Docker. Its database role can call four functions (`render.sql`) and read no table.
+  Its AWS role needs only the render artifacts bucket.
+
+The completion and the acknowledgement commit together. After three failures a job goes
+to the dead-letter queue, as today.
+
+**Job IDs.** Dapier's contain colons. The renderer has refused those since
+banner-generator `b9b53cb` (5 November 2026), so a newly built image fails every Dapier
+job. The worker gives the renderer a hash and keeps the real ID in the file metadata and
+the completion.
+
+Before production: replace the staging adapter with a real S3 session, and compare
+documents from the new image with those from the live one, whose source is not in the
+repository's history.
+
 ### Risk that stays
+
+The render box is reused, so a document that breaks out of Chromium could see later
+documents. Lambda reuses its environments in the same way. JavaScript is off.
+
 
 Python code steps run inside the worker process behind an allowlist, as on Lambda. A
 sandbox escape would reach the credential key and the AWS session. The database role

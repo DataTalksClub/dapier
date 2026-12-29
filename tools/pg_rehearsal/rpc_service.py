@@ -12,12 +12,10 @@ import os
 from pathlib import Path
 import select
 import signal
-import socket
-import stat
-import struct
 import time
 
 from src.dapier.engine import rpc_socket
+from src.dapier.engine.rpc_socket import listen, peer_uid
 from src.dapier.engine.runtime_rpc import OPERATIONS
 from src.dapier.http import _json_default
 
@@ -26,39 +24,6 @@ from .worker_service import QUEUE_ARN, SENDER_ID, connect, install_aws, isolate_
 
 FAILED = {"rpc_error": "Worker could not complete the connection operation"}
 UNKNOWN = {"rpc_error": "Unknown worker operation"}
-
-
-def peer_uid(connection):
-    credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
-    return struct.unpack("3i", credentials)[1]
-
-
-def listen(path):
-    """Bind for the owner and group only. Replace a dead socket, never a live one."""
-    path = str(path)
-    try:
-        existing = os.lstat(path)
-    except FileNotFoundError:
-        pass
-    else:
-        if not stat.S_ISSOCK(existing.st_mode):
-            raise RuntimeError("The socket path exists and is not a socket")
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-            probe.settimeout(1)
-            try:
-                probe.connect(path)
-            except ConnectionRefusedError:
-                os.unlink(path)
-            else:
-                raise RuntimeError("Another worker RPC service is running")
-    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    mask = os.umask(0o117)
-    try:
-        listener.bind(path)
-    finally:
-        os.umask(mask)
-    listener.listen(16)
-    return listener
 
 
 def answer(connection, adapter, codec):

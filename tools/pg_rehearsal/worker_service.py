@@ -241,10 +241,20 @@ class Job:
 
 
 class Supervisor:
+    LEASE = LEASE_SECONDS
+    ACK = "SELECT dapier_v1.queue_ack(%s,%s)"
+    NACK = "SELECT dapier_v1.queue_nack(%s,%s,%s,%s)"
+    HEALTH = """
+        SELECT EXTRACT(EPOCH FROM clock_timestamp() - min(enqueued_at)
+                 FILTER (WHERE state IN ('ready', 'leased') AND visible_at <= statement_timestamp())),
+               count(*) FILTER (WHERE state = 'dead')
+        FROM dapier_v1.queue_messages WHERE queue = 'EventQueue'
+    """
+
     def __init__(self, *, health_file, jobs=4, source_slots=None, timeout=300, grace=30,
                  adapter=None, interval=0.1, queue_arn=QUEUE_ARN, sender_id=SENDER_ID, codec=None):
         max_slots = max(1, jobs - 1)
-        if jobs < 1 or not 0 < timeout <= 300 or not 0 <= grace < LEASE_SECONDS or interval <= 0:
+        if jobs < 1 or not 0 < timeout <= 300 or not 0 <= grace < self.LEASE or interval <= 0:
             raise ValueError("Invalid job count, timeout, grace or interval")
         self.slots = {source: max_slots for source in SOURCES}
         if source_slots:
@@ -271,16 +281,22 @@ class Supervisor:
         if self.stopping is None:
             self.stopping = time.monotonic() + self.grace
 
+    def _messages(self, cursor, slots):
+        return cursor.execute(
+            "SELECT message.*, dapier_v1.event_queue_source(message.dedupe_key) AS source "
+            "FROM dapier_v1.event_queue_claim(%s,%s) AS message",
+            (self.jobs - len(self.active), Jsonb(slots)),
+        ).fetchall()
+
+    def _run_job(self, row, parent, deadline):
+        run_job(row, parent, deadline, self.adapter, self.queue_arn, self.sender_id, self.codec)
+
     def _claim(self):
         used = Counter(job.row["source"] for job in self.active.values())
         slots = {source: limit - used[source] for source, limit in self.slots.items()}
         before = time.monotonic()
         with connect() as connection, connection.cursor(row_factory=dict_row) as cursor:
-            rows = cursor.execute(
-                "SELECT message.*, dapier_v1.event_queue_source(message.dedupe_key) AS source "
-                "FROM dapier_v1.event_queue_claim(%s,%s) AS message",
-                (self.jobs - len(self.active), Jsonb(slots)),
-            ).fetchall()
+            rows = self._messages(cursor, slots)
         if rows:
             self.last_claim = datetime.now(timezone.utc).isoformat()
         parent = os.getpid()
@@ -289,14 +305,14 @@ class Supervisor:
             if self.stopping is not None:
                 requeue.append((row, 0, "supervisor stopping"))
                 continue
-            deadline = min(time.monotonic() + self.timeout, before + LEASE_SECONDS)
+            deadline = min(time.monotonic() + self.timeout, before + self.LEASE)
             try:
                 pid = os.fork()
             except OSError:
                 requeue.append((row, 0, "job start failed"))
                 continue
             if pid == 0:
-                run_job(row, parent, deadline, self.adapter, self.queue_arn, self.sender_id, self.codec)
+                self._run_job(row, parent, deadline)
             self.active[pid] = Job(row, deadline)
         return requeue
 
@@ -336,19 +352,13 @@ class Supervisor:
             for row, delay, error in finished:
                 identity = (row["id"], row["lease_token"])
                 if error is None:
-                    connection.execute("SELECT dapier_v1.queue_ack(%s,%s)", identity)
+                    connection.execute(self.ACK, identity)
                 else:
-                    connection.execute("SELECT dapier_v1.queue_nack(%s,%s,%s,%s)",
-                                       (*identity, delay, error))
+                    connection.execute(self.NACK, (*identity, delay, error))
 
     def _health(self, now):
         with connect() as connection:
-            age, dead = connection.execute("""
-                SELECT EXTRACT(EPOCH FROM clock_timestamp() - min(enqueued_at)
-                         FILTER (WHERE state IN ('ready', 'leased') AND visible_at <= statement_timestamp())),
-                       count(*) FILTER (WHERE state = 'dead')
-                FROM dapier_v1.queue_messages WHERE queue = 'EventQueue'
-            """).fetchone()
+            age, dead = connection.execute(self.HEALTH).fetchone()
         status = {
             "running_jobs": len(self.active),
             "jobs_by_source": dict(Counter(job.row["source"] for job in self.active.values())),
