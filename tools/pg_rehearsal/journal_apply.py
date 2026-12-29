@@ -335,8 +335,11 @@ class ForwardJournal:
             )
 
 
-def reverse_requests(connection, tables, *, after=0, limit=1000):
-    """Plan a page of requests. Check expected_previous under the rollback fence."""
+def reverse_requests(connection, tables, *, after=0, limit=1000, image=None):
+    """Plan a page of requests. Check expected_previous under the rollback fence.
+
+    `image(source, item)` converts a stored row to its DynamoDB form in memory.
+    """
     if limit < 1:
         raise ValueError("Expected a positive export limit")
     rows = connection.execute(
@@ -349,6 +352,8 @@ def reverse_requests(connection, tables, *, after=0, limit=1000):
     for position, source, old, old_escaped, new, new_escaped in rows:
         old = strings(old, decode) if old_escaped else old
         new = strings(new, decode) if new_escaped else new
+        if image is not None:
+            old, new = (row if row is None else image(source, row) for row in (old, new))
         key = {name: (new if new is not None else old)[name] for name in KEYS[source] if name}
         request = {"TableName": tables[source]}
         if old is None:
