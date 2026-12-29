@@ -7,8 +7,10 @@ from pathlib import Path
 import traceback
 
 from boto3.dynamodb.types import TypeSerializer
-import psycopg
 import pytest
+
+psycopg = pytest.importorskip("psycopg")
+pytest.importorskip("cryptography")
 
 from src.dapier.connections import credentials
 from tools.pg_rehearsal.credentials_copy import (

@@ -3,8 +3,10 @@ import os
 from pathlib import Path
 
 import boto3
-import psycopg
 import pytest
+
+psycopg = pytest.importorskip("psycopg")
+pytest.importorskip("cryptography")
 
 from src.dapier.auth import api_tokens, device_sessions
 from src.dapier.connections import credentials, tokens

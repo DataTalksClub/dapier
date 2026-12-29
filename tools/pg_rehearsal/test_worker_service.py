@@ -14,9 +14,11 @@ import uuid
 
 import boto3
 import botocore.session
+import pytest
+
+pytest.importorskip("psycopg")
 from psycopg.errors import InsufficientPrivilege
 from psycopg.types.json import Jsonb
-import pytest
 
 from tools.pg_rehearsal import worker_service as service
 from tools.pg_rehearsal.bridge import SqsBridge
