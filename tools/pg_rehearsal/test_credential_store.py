@@ -8,6 +8,7 @@ import pytest
 psycopg = pytest.importorskip("psycopg")
 pytest.importorskip("cryptography")
 
+from src.dapier import store
 from src.dapier.auth import api_tokens, device_sessions
 from src.dapier.connections import credentials, tokens
 from src.dapier.connections.providers import oauth_clients
@@ -53,9 +54,15 @@ def app(key_file, monkeypatch):
                 connection.execute((HERE / name).read_text())
     codec = load_codec(key_file)
 
+    def no_aws(*_, **__):
+        raise AssertionError("the application reached for DynamoDB")
+
     def use(connection):
-        dynamo = CredentialDynamo(connection, codec)
-        monkeypatch.setattr(boto3, "resource", lambda name, **_: dynamo)
+        store.use(CredentialDynamo(connection, codec))
+
+    monkeypatch.setattr(boto3, "resource", no_aws)
+    monkeypatch.setenv("DAPIER_STORE", "postgres")
+    monkeypatch.setattr(store, "_factory", None)
 
     for name in ("CredentialsTable", "ApiTokensTable", "DeviceSessionsTable"):
         monkeypatch.setenv({"CredentialsTable": "CREDENTIALS_TABLE", "ApiTokensTable": "API_TOKENS_TABLE",
@@ -134,7 +141,7 @@ def test_the_start_up_check_catches_a_wrong_key(app, key_file, tmp_path):
     with pytest.raises(KeyFileError, match="1 of 1"):
         check(connect, load_codec(other))
     # The reason for the check: the application reports a wrong key as missing setup.
-    boto3.resource("dynamodb").codec = load_codec(other)
+    store.use(CredentialDynamo(connect, load_codec(other)))
     assert oauth_clients.status("google")["configured"] is False
 
 

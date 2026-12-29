@@ -1,9 +1,9 @@
-import os
 import re
 from datetime import datetime, timezone
 
-import boto3
 from botocore.exceptions import ClientError
+
+from .. import store
 
 CREDENTIAL_SPECS = {
     "typefully": {"credential_id": "typefully", "fields": ("api_key",)},
@@ -20,7 +20,7 @@ class VersionConflict(Exception):
 
 
 def _table():
-    return boto3.resource("dynamodb").Table(os.environ["CREDENTIALS_TABLE"])
+    return store.table("CREDENTIALS_TABLE")
 
 
 def put_credential(credential_id, value, *, provider):

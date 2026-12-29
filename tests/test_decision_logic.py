@@ -16,6 +16,7 @@ import unittest
 from contextlib import ExitStack
 from unittest import mock
 
+import boto3
 import pytest
 
 from src.dapier.engine import dryrun, logic_pkg as logic
@@ -107,7 +108,7 @@ def stored_credential():
     stack = ExitStack()
     stack.enter_context(mock.patch.dict(os.environ,
                                         {"CREDENTIALS_TABLE": "credentials"}))
-    stack.enter_context(mock.patch.object(credentials.boto3, "resource",
+    stack.enter_context(mock.patch.object(boto3, "resource",
                                           lambda service: Dynamo()))
     return stack
 

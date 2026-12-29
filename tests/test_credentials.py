@@ -1,3 +1,5 @@
+import boto3
+
 from src.dapier.connections import credentials
 
 
@@ -29,7 +31,7 @@ def configure(monkeypatch):
             return table
 
     monkeypatch.setenv("CREDENTIALS_TABLE", "credentials")
-    monkeypatch.setattr(credentials.boto3, "resource", lambda service: Dynamo())
+    monkeypatch.setattr(boto3, "resource", lambda service: Dynamo())
     return table
 
 
@@ -91,7 +93,7 @@ def configure_versioned(monkeypatch):
             return table
 
     monkeypatch.setenv("CREDENTIALS_TABLE", "credentials")
-    monkeypatch.setattr(credentials.boto3, "resource", lambda service: Dynamo())
+    monkeypatch.setattr(boto3, "resource", lambda service: Dynamo())
     return table
 
 

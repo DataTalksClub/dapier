@@ -48,11 +48,10 @@ def stored_client(provider_name):
     value = None
     if os.environ.get("DAPIER_SKIP_CONFIG_DB") != "1":
         try:
-            import boto3
+            from ... import store
 
             record = (
-                boto3.resource("dynamodb")
-                .Table(os.environ["CREDENTIALS_TABLE"])
+                store.table("CREDENTIALS_TABLE")
                 .get_item(Key={"credential_id": f"{_RECORD_PREFIX}{provider_name}"})
                 .get("Item")
             )

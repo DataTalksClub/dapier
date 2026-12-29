@@ -26,9 +26,9 @@ PREFIX = "dap_"
 
 
 def table():
-    import boto3
+    from .. import store
 
-    return boto3.resource("dynamodb").Table(os.environ["API_TOKENS_TABLE"])
+    return store.table("API_TOKENS_TABLE")
 
 
 def _now():

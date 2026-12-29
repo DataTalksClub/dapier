@@ -1,0 +1,66 @@
+import boto3
+import pytest
+
+from src.dapier import store
+from src.dapier.auth import actors, api_tokens, device_sessions
+from src.dapier.connections import credentials
+from src.dapier.connections.providers import oauth_clients
+
+
+class Factory:
+    def __init__(self, label):
+        self.label = label
+
+    def Table(self, name):
+        return f"{self.label}:{name}"
+
+
+@pytest.fixture(autouse=True)
+def clean(monkeypatch):
+    monkeypatch.delenv("DAPIER_STORE", raising=False)
+    monkeypatch.setattr(store, "_factory", None)
+    monkeypatch.setattr(boto3, "resource", lambda name: Factory(name))
+    for setting in ("CREDENTIALS_TABLE", "API_TOKENS_TABLE", "DEVICE_SESSIONS_TABLE"):
+        monkeypatch.setenv(setting, setting.lower())
+
+
+def tables():
+    return [credentials._table(), api_tokens.table(), device_sessions.table(), actors._bindings_table(None)]
+
+
+NAMES = ["credentials_table", "api_tokens_table", "device_sessions_table", "device_sessions_table"]
+
+
+def test_dynamodb_is_the_default():
+    assert tables() == [f"dynamodb:{name}" for name in NAMES]
+
+
+def test_postgres_is_used_only_when_selected_and_installed(monkeypatch):
+    with pytest.raises(RuntimeError):
+        store.use(Factory("pg"))
+    monkeypatch.setenv("DAPIER_STORE", "postgres")
+    with pytest.raises(RuntimeError, match="not installed"):
+        credentials._table()
+    store.use(Factory("pg"))
+    assert tables() == [f"pg:{name}" for name in NAMES]
+
+
+def test_an_unknown_store_never_falls_back(monkeypatch):
+    monkeypatch.setenv("DAPIER_STORE", "postgre")
+    with pytest.raises(RuntimeError):
+        credentials._table()
+
+
+def test_the_shared_oauth_client_follows_the_store(monkeypatch):
+    class Table:
+        def get_item(self, *, Key):
+            return {"Item": {"value": {"client_id": "pg", "client_secret": Key["credential_id"]}}}
+
+    monkeypatch.delenv("DAPIER_SKIP_CONFIG_DB", raising=False)
+    monkeypatch.setenv("DAPIER_STORE", "postgres")
+    store.use(type("Pg", (), {"Table": lambda self, name: Table()})())
+    oauth_clients.invalidate_cache()
+    try:
+        assert oauth_clients.get("google") == ("pg", "oauth-client#google")
+    finally:
+        oauth_clients.invalidate_cache()

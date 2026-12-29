@@ -159,13 +159,12 @@ def console_allowed(method, path):
 def _bindings_table(table_ref):
     if table_ref is not None:
         return table_ref
-    name = os.environ.get("DEVICE_SESSIONS_TABLE", "")
-    if not name:
+    if not os.environ.get("DEVICE_SESSIONS_TABLE"):
         return None
     try:
-        import boto3
+        from .. import store
 
-        return boto3.resource("dynamodb").Table(name)
+        return store.table("DEVICE_SESSIONS_TABLE")
     except Exception:  # noqa: BLE001 — binding must not break sign-in
         return None
 

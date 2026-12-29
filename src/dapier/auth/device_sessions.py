@@ -29,9 +29,9 @@ ROTATION_GRACE_SECONDS = 120
 
 
 def table():
-    import boto3
+    from .. import store
 
-    return boto3.resource("dynamodb").Table(os.environ["DEVICE_SESSIONS_TABLE"])
+    return store.table("DEVICE_SESSIONS_TABLE")
 
 
 def _hash(secret):
