@@ -128,14 +128,10 @@ def install_aws(connection, adapter, queue_arn, sender_id, codec=None):
     def reuse_connection():
         yield connection
 
-    if codec is None:
-        dynamo = PgDynamo(reuse_connection)
-    else:
-        from src.dapier import store
+    from src.dapier import store
 
-        dynamo = CredentialDynamo(reuse_connection, codec)
-        os.environ[store.SETTING] = "postgres"
-        store.use(dynamo)
+    os.environ[store.SETTING] = "postgres"
+    store.use(CredentialDynamo(reuse_connection, codec) if codec else PgDynamo(reuse_connection))
     for name in ("EVENT_QUEUE_URL", "RENDER_QUEUE_URL", "DROPBOX_QUEUE_URL"):
         os.environ.setdefault(name, {"EVENT_QUEUE_URL": "EventQueue", "RENDER_QUEUE_URL": "RenderQueue",
                                     "DROPBOX_QUEUE_URL": "DropboxQueue"}[name])
@@ -155,8 +151,6 @@ def install_aws(connection, adapter, queue_arn, sender_id, codec=None):
             raise RuntimeError(f"Unconfigured staging AWS client: {service_name}") from None
 
     def resource(service_name, *args, **kwargs):
-        if service_name == "dynamodb":
-            return dynamo
         raise RuntimeError(f"Unconfigured staging AWS resource: {service_name}")
 
     boto3.client = client
