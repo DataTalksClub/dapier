@@ -212,6 +212,7 @@ the freeze second**. It needs only PITR, which every table already has.
    DynamoDB with `reverse_apply.py`, compare, resume the AWS consumers. Receipts
    prevent repeated effects. The replay is conditional on the previous image, runs
    in parallel lanes and continues after a kill. A foreign write stops it.
+   `queue_return.py` then sends unfinished messages back to SQS.
 
 The cost of having no stream is a longer freeze: drain, PITR lag, export time and
 verification, instead of 2 to 5 minutes. A write that slips past the freeze after

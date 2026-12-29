@@ -4,6 +4,7 @@ Changes to one key stay in journal order on one lane, and lanes run in parallel.
 Each lane stores its position, so a stopped replay continues where it was.
 """
 
+import argparse
 import base64
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
@@ -150,3 +151,32 @@ def replay(connection, client, tables, *, lanes=16, page=2000, image=None):
                 raise errors[0]
             after = last
     return applied, repeated
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Write the reverse journal back to DynamoDB, for a rollback.")
+    parser.add_argument("--freeze-state", required=True, help="state file of freeze.py, for the table names")
+    parser.add_argument("--key-file", required=True, help="credential key file")
+    parser.add_argument("--execute", action="store_true", required=True)
+    args = parser.parse_args()
+    import boto3
+    import psycopg
+
+    from .credential_store import KeyFileError, load_codec
+    from .credentials_copy import rollback_image
+    from .final_delta import table_names
+    from .import_snapshot import REGION, ImportRejected
+
+    try:
+        with psycopg.connect(autocommit=True) as connection:
+            applied, repeated = replay(connection, boto3.client("dynamodb", region_name=REGION),
+                                       table_names(args.freeze_state), image=rollback_image(load_codec(args.key_file)))
+    except (ReplayConflict, KeyFileError, ImportRejected) as error:
+        parser.exit(1, f"{type(error).__name__}: {error}\n")
+    except Exception as error:
+        parser.exit(1, f"Replay stopped ({type(error).__name__}). Run the same command again.\n")
+    print(f"{applied} changes applied, {repeated} already there")
+
+
+if __name__ == "__main__":
+    main()

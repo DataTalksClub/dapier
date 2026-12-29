@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import sys
 import time
+from types import SimpleNamespace
 
 import boto3
 import psycopg
@@ -233,8 +234,24 @@ def shard_batches(reader, part, source, writing):
         yield "batch", (digests, payload, escaped_count, bytes_in)
 
 
+class Folder:
+    """Export files already on disk, for a loading host without AWS access."""
+    exceptions = SimpleNamespace(NoSuchKey=FileNotFoundError)
+
+    def __init__(self, path):
+        self.path = Path(path)
+
+    def get_object(self, *, Key, **_):
+        return {"Body": open(self.path / Key, "rb")}
+
+
+def export_files():
+    folder = os.environ.get("DAPIER_EXPORT_FOLDER")
+    return Folder(folder) if folder else boto3.client("s3", region_name=REGION)
+
+
 def worker(pipe):
-    s3 = boto3.client("s3", region_name=REGION)
+    s3 = export_files()
     while True:
         job = pipe.recv()
         if job is None:

@@ -1,48 +1,65 @@
 # Dapier cutover runbook (draft)
 
 Nothing here runs without an agreed production window. The reasons behind each step
-are in [DESIGN.md](DESIGN.md), section 5.
+are in [DESIGN.md](DESIGN.md), section 5. The basis is a verified snapshot plus one
+export at the freeze second. DynamoDB Streams are not used.
+
+`test_cutover.py` runs this order from the baseline to the end of a rollback, on
+synthetic rows: moto for DynamoDB and SQS, a fake stack for the freeze, and a fake
+export API that writes the real file layout. It has not run against live AWS.
 
 ## Not ready yet
 
-These block a real cutover. The rehearsal covers the data path and the tools.
+These block a real cutover.
 
-- The application still talks to DynamoDB, SQS and EventBridge. The PostgreSQL
-  adapters are rehearsal code.
-- Workers off Lambda need an AWS identity, an Anthropic rule for it, the synchronous
-  RPC path and the render worker. The design is in [ACCESS.md](ACCESS.md).
-- The credential key and its escrow copy do not exist yet (ACCESS.md, section 1).
-  `credentials_copy.py` refuses a live client until this is settled.
-- Database permissions are rehearsed for the worker only (`access.sql`).
-- `freeze.py` has only planned against live AWS. It has never frozen production.
+- The PostgreSQL store and queue are rehearsal code. The application already reads
+  every table through `src/dapier/store.py`, but still sends to SQS and writes
+  schedules to EventBridge itself.
+- Off Lambda, these have a staging service: queue worker, Dropbox resolver, renderer,
+  API-to-worker calls, bridge. The API server and the daily jobs have none, and the
+  scheduler is a class without a command.
+- No service has a real AWS identity yet ([ACCESS.md](ACCESS.md), section 3).
+- The credential key and its escrow copy do not exist. `credentials_copy.py` refuses a
+  live client until this is settled, so step 6 below has no live command.
+- Database roles exist for the worker and the renderer only. The Dropbox resolver
+  writes connections and cursors, so it cannot use the worker's role.
+- `freeze.py` has only planned against live AWS. `final_delta.py`, `queue_return.py`
+  and the `reverse_apply.py` command are new and have never met it.
+- The SQS queue policy accepts only Dapier's producer roles. Which role
+  `queue_return.py` may use for a rollback is not settled.
+
+Commands below are `python -m tools.pg_rehearsal.<name>`. `STATE` is the freeze state
+file, `T` the freeze second. Database access comes from the `PG*` variables.
 
 ## Before the window
 
-1. Load and verify a baseline with `import_snapshot.py`. Move it forward with
-   `delta_apply.py` so the last delta covers less than 24 hours and at least 15 minutes.
-2. Take a database backup and restore it somewhere else as a check.
-3. Install `journal.sql`, `queue.sql` and `service.sql`. Grant the tick permission
-   to the scheduler role only.
-4. Pick a time away from the 03:00 UTC backup. Stop deploys and rule edits.
-   Tell API and CLI users.
-5. Run `freeze.py plan` and read it.
-6. Prepare the export download on the machine that loads the data.
+| # | Step | Go on when |
+|---|---|---|
+| 1 | Load the baseline: `import_snapshot --paced`. Move it forward so that it is under 24 hours old at the freeze, and at least 15 minutes | It reports every range matched |
+| 2 | Install `journal.sql`, `queue.sql`, `service.sql`, `render.sql`, `access.sql`. Give the tick permission to the scheduler role only | |
+| 3 | Back up the database, restore it elsewhere, open the credentials there with the escrow copy of the key | Restore matches |
+| 4 | Pick a time away from the 03:00 UTC backup. Stop deploys and rule edits. Tell API and CLI users | Agreed in writing |
+| 5 | `freeze plan --stack <stack>` | Inventory is as expected |
+| 6 | `cutover_check ready --role <each service role>` | It prints GO |
 
-## Window (about 35 minutes)
+## Window, about 35 minutes
 
-1. `freeze.py freeze --execute --confirm-stack <stack>`. Keep the state file on a
-   durable disk. After an interruption, run the same command again.
-2. `freeze.py verify` until it returns the freeze second T.
-3. Request the incremental export (baseline to T) and the full export at T.
-4. Run `delta_apply.py`. It commits only if every row equals the full export.
-5. Copy the three credential tables with `credentials_copy.py`.
-6. Run `freeze.py verify` again. T must be unchanged.
-7. Open the PostgreSQL workers, then the scheduler, then the queue bridge, then
-   the API.
+| # | Step | Go on when | Time |
+|---|---|---|---|
+| 1 | `freeze freeze --stack <stack> --state STATE --execute --confirm-stack <stack>`. Keep STATE on a durable disk. After an interruption, repeat it | It returns `fenced_at` | 1 min |
+| 2 | `freeze verify --stack <stack> --state STATE`, repeated | It returns `freeze_second`: this is T | 25 min |
+| 3 | `final_delta request --freeze-second T --exports FILE --freeze-state STATE --execute`. Repeating it asks for nothing new | 32 exports requested | |
+| 4 | `final_delta status --freeze-second T --exports FILE` | Exit code 0 | 3 min |
+| 5 | `final_delta apply --freeze-second T --exports FILE`. Without AWS access on that host, copy the files first and set `DAPIER_EXPORT_FOLDER` | "Every row equals the full export" | 6 min |
+| 6 | Copy the three credential tables. It can be repeated | Counts match | 1 min |
+| 7 | `freeze verify` again | T is unchanged | |
+| 8 | `cutover_check open --freeze-second T --key-file KEYS --role <each>` | It prints GO | |
+| 9 | Start the workers, then the scheduler, then one bridge per queue (`--queue EventQueue`, `RenderQueue`, `DropboxQueue`), then the API | Point of no simple return | |
 
-**Stop rule:** if any step before 7 fails, run `freeze.py unfreeze --execute
---confirm-stack <stack>` and stay on AWS. Repeat it while it reports pending
-mappings.
+**Stop rule.** If a step before 9 fails and a repeat does not fix it, run
+`freeze unfreeze --stack <stack> --state STATE --execute --confirm-stack <stack>` and
+stay on AWS. Repeat it while it reports pending mappings. Nothing is lost: AWS was
+only paused.
 
 ## After opening
 
@@ -53,15 +70,22 @@ mappings.
 
 ## Rollback after opening
 
-1. Stop the bridge, scheduler and API. New mail then waits in SQS again.
-2. Let the workers empty the PostgreSQL queue, including delayed retries, then stop
-   them. Bridged messages were deleted from SQS, so an unprocessed one exists only
-   here. If the workers themselves are broken, or messages are dead-lettered, keep
-   the table and handle those by hand: **no tool returns them to SQS yet.**
-3. Run `reverse_apply.replay` with `rollback_image` for the credentials. Continue
-   it with the same lane count if it stops. A `ReplayConflict` means something
-   else wrote to DynamoDB: find out what before going on.
-4. Compare every row on both sides. In rehearsal the replay ran at 80 to
-   100 changes a second against a local DynamoDB held to one core, so a day of
-   changes took about 11 minutes. Real DynamoDB has not been timed.
-5. `freeze.py unfreeze --execute --confirm-stack <stack>`.
+1. Stop the bridges, scheduler and API. New mail then waits in SQS again.
+2. Let the workers finish what they hold, then stop them. The queue need not be empty.
+3. `reverse_apply --freeze-state STATE --key-file KEYS --execute`. Repeat it if it
+   stops. A `ReplayConflict` means something else wrote to DynamoDB: find out what
+   before going on.
+4. Compare every row on both sides.
+5. `queue_return --url QUEUE=URL ...` for the three queues and their dead-letter
+   queues. It only counts. Read the counts, then add `--execute`.
+   - Mail that was not trusted with its original sender stays behind and is counted.
+     SQS would stamp a trusted sender on it.
+   - Ticks stay behind. EventBridge makes its own after the unfreeze. A cron run due
+     during the outage does not come back: start it by hand.
+6. `cutover_check rollback`. It prints GO when every change is replayed and no message
+   is left. Untrusted mail keeps it at NO-GO until someone has looked at it.
+7. `freeze unfreeze`, as in the stop rule.
+
+In rehearsal the replay ran at 80 to 100 changes a second against a local DynamoDB
+held to one core, so a day of changes took about 11 minutes. Real DynamoDB has not
+been timed.
