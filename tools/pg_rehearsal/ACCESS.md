@@ -39,7 +39,9 @@ replaces that function, which is acceptable in a test and not in production.
 
 1. **One seam, no behaviour change.** Add one function in `src/dapier` that returns
    the table resource, and make every module use it. It keeps returning boto3, so
-   this can ship on AWS long before the cutover.
+   this can ship on AWS long before the cutover. The function is `store.table()` in
+   `src/dapier/store.py`. The credential, API token and device session tables use it;
+   the other modules still call boto3 themselves.
 2. **A PostgreSQL backend behind the seam.** Move `pg_table.py` and
    `CredentialDynamo` into `src/dapier`, selected by one setting. An unknown setting
    or a missing key file stops the process.
@@ -51,7 +53,9 @@ replaces that function, which is acceptable in a test and not in production.
 Rehearsed on synthetic rows, with the application's own functions unchanged: provider
 credentials, OAuth clients, versioned token refresh, API tokens and device sessions
 all work on encrypted storage, and none of the secrets appears in the stored rows
-(`test_credential_store.py`).
+(`test_credential_store.py`). These tests go through the seam and fail on any call to
+DynamoDB. `DAPIER_STORE=postgres` selects PostgreSQL. An unknown value, or PostgreSQL
+without an installed backend, is an error and never falls back to DynamoDB.
 
 ### Database permissions replace IAM
 
@@ -153,6 +157,19 @@ The API calls the worker Lambda for connection tests, token issue and LLM test s
 Off Lambda, these run in a small service next to the worker, with the worker's
 identity, on a local socket that only the API user can open. It keeps the same three
 operations and refuses the rest.
+
+`rpc_service.py` does this in staging. The API uses it when `WORKER_RPC_SOCKET` is set,
+and does not fall back to Lambda if it fails.
+
+- **Caller:** the socket is open to its owner and group only, and the service also
+  checks the caller's user ID, which the kernel supplies.
+- **Isolation:** each request runs in its own process with a time limit, 60 s by
+  default. A crash or a hang fails that request only.
+- **Load:** four requests run at once and the rest wait. A stop finishes running ones.
+- **Start:** it refuses to serve if any stored credential cannot be opened.
+
+Before production: remove the staging network block and use the real AWS session. The
+API's own request limit must be longer than the slowest call it waits for.
 
 ### Risk that stays
 

@@ -21,6 +21,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from .credential_store import CredentialDynamo, KeyFileError, check, load_codec
 from .pg_table import KEYS, PgDynamo
 
 
@@ -107,7 +108,7 @@ class LocalSqs:
         return {"MessageId": str(message)}
 
 
-def install_aws(connection, adapter, queue_arn, sender_id):
+def install_aws(connection, adapter, queue_arn, sender_id, codec=None):
     from botocore.session import Session
 
     for table in KEYS:
@@ -118,14 +119,23 @@ def install_aws(connection, adapter, queue_arn, sender_id):
     os.environ["DAPIER_SKIP_CONFIG_DB"] = "1"
     os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
     os.environ["INBOUND_EMAIL_QUEUE_ARN"] = queue_arn
+    # This process is the worker. With either switch set it would call itself.
     os.environ.pop("WORKER_FUNCTION_ARN", None)
+    os.environ.pop("WORKER_RPC_SOCKET", None)
     os.environ.setdefault("EMAIL_PUBLISHER_ROLE_IDS", sender_id.split(":")[0])
 
     @contextmanager
     def reuse_connection():
         yield connection
 
-    dynamo = PgDynamo(reuse_connection)
+    if codec is None:
+        dynamo = PgDynamo(reuse_connection)
+    else:
+        from src.dapier import store
+
+        dynamo = CredentialDynamo(reuse_connection, codec)
+        os.environ[store.SETTING] = "postgres"
+        store.use(dynamo)
     for name in ("EVENT_QUEUE_URL", "RENDER_QUEUE_URL", "DROPBOX_QUEUE_URL"):
         os.environ.setdefault(name, {"EVENT_QUEUE_URL": "EventQueue", "RENDER_QUEUE_URL": "RenderQueue",
                                     "DROPBOX_QUEUE_URL": "DropboxQueue"}[name])
@@ -188,7 +198,7 @@ def isolate_network():
         seccomp.seccomp_release(context)
 
 
-def run_job(row, parent, deadline, adapter, queue_arn, sender_id):
+def run_job(row, parent, deadline, adapter, queue_arn, sender_id, codec=None):
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     libc = ctypes.CDLL(None, use_errno=True)
@@ -212,7 +222,7 @@ def run_job(row, parent, deadline, adapter, queue_arn, sender_id):
                     raise RefusedTick("No committed scheduler occurrence")
             isolate_network()
             logging.disable(logging.CRITICAL)
-            install_aws(connection, adapter, queue_arn, sender_id)
+            install_aws(connection, adapter, queue_arn, sender_id, codec)
             from src.dapier.engine.worker import handler
 
             result = handler(event, None)
@@ -232,7 +242,7 @@ class Job:
 
 class Supervisor:
     def __init__(self, *, health_file, jobs=4, source_slots=None, timeout=300, grace=30,
-                 adapter=None, interval=0.1, queue_arn=QUEUE_ARN, sender_id=SENDER_ID):
+                 adapter=None, interval=0.1, queue_arn=QUEUE_ARN, sender_id=SENDER_ID, codec=None):
         max_slots = max(1, jobs - 1)
         if jobs < 1 or not 0 < timeout <= 300 or not 0 <= grace < LEASE_SECONDS or interval <= 0:
             raise ValueError("Invalid job count, timeout, grace or interval")
@@ -249,6 +259,7 @@ class Supervisor:
         self.grace = grace
         self.interval = interval
         self.adapter = adapter
+        self.codec = codec
         self.queue_arn = queue_arn
         self.sender_id = sender_id
         self.active = {}
@@ -285,7 +296,7 @@ class Supervisor:
                 requeue.append((row, 0, "job start failed"))
                 continue
             if pid == 0:
-                run_job(row, parent, deadline, self.adapter, self.queue_arn, self.sender_id)
+                run_job(row, parent, deadline, self.adapter, self.queue_arn, self.sender_id, self.codec)
             self.active[pid] = Job(row, deadline)
         return requeue
 
@@ -386,12 +397,19 @@ def main():
     parser.add_argument("--grace", type=float, default=30)
     parser.add_argument("--adapter", help="trusted Python module exposing install(connection) -> AWS client fakes")
     parser.add_argument("--source-slots", type=json.loads, help='JSON object such as {"bridge": 2}')
-    args = parser.parse_args()
+    parser.add_argument("--key-file", type=Path, help="credential key file; every stored credential must open")
+    args = vars(parser.parse_args())
+    key_file = args.pop("key_file")
     queue_arn = os.environ.get("INBOUND_EMAIL_QUEUE_ARN", QUEUE_ARN)
     sender_id = os.environ.get("DAPIER_STAGING_SENDER_ID", SENDER_ID)
     os.environ.setdefault("INBOUND_EMAIL_QUEUE_ARN", queue_arn)
     try:
-        Supervisor(**vars(args), queue_arn=queue_arn, sender_id=sender_id).run()
+        codec = load_codec(key_file) if key_file else None
+        if codec:
+            check(connect, codec)
+        Supervisor(**args, codec=codec, queue_arn=queue_arn, sender_id=sender_id).run()
+    except KeyFileError as error:
+        parser.exit(1, f"{error}\n")
     except Exception as error:
         parser.exit(1, f"Worker supervisor stopped ({type(error).__name__}).\n")
 

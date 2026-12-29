@@ -278,10 +278,10 @@ def run_ai_complete(action, event, *, steps=None, transport=None, workflow_id=""
     temperature = _temperature(action.get("temperature"))
     schema = _parse_json_schema(action)
     structured = bool(schema is not None or _json_mode(action))
-    if transport is None and os.environ.get("WORKER_FUNCTION_ARN"):
-        from ..engine.runtime_rpc import call
-        return call("action", action=action, event=event, steps=steps,
-                    workflow_id=workflow_id, usage_context=usage_context)
+    from ..engine import runtime_rpc
+    if transport is None and runtime_rpc.delegated():
+        return runtime_rpc.call("action", action=action, event=event, steps=steps,
+                                workflow_id=workflow_id, usage_context=usage_context)
     config = _configuration(action)
     key = config["token"]
     base_url = config["base_url"].rstrip("/")

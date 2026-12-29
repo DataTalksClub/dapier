@@ -97,13 +97,13 @@ def authenticate(config, *, http=None, sts=None, now=None):
 
 def issue_token(connection, stored, *, transport=None):
     from src.dapier.connections.tokens import TokenError
-    from src.dapier.engine.runtime_rpc import call
+    from src.dapier.engine import runtime_rpc
     if connection.get('status') != 'connected':
         raise TokenError('LLM connection is not connected')
     try:
         config = validate(stored)
-        if os.environ.get('WORKER_FUNCTION_ARN') and config['auth_type'] == 'anthropic_oidc':
-            result = call('connection-token', connection_id=connection['connection_id'])
+        if runtime_rpc.delegated() and config['auth_type'] == 'anthropic_oidc':
+            result = runtime_rpc.call('connection-token', connection_id=connection['connection_id'])
             return result['token'], result['info']
         token = authenticate(config, http=transport)
         account_id = config.get('workspace_id') or config['base_url']
@@ -131,9 +131,9 @@ def configuration(connection_id):
 
 def test_connection(connection, *, http=None):
     """Run a small inference; unsaved candidates only verify auth/model."""
-    from src.dapier.engine.runtime_rpc import call
-    if os.environ.get('WORKER_FUNCTION_ARN') and http is None:
-        return call('connection-test', connection=connection)
+    from src.dapier.engine import runtime_rpc
+    if runtime_rpc.delegated() and http is None:
+        return runtime_rpc.call('connection-test', connection=connection)
     try:
         if '_llm_config' not in connection:
             if connection.get('status') != 'connected':

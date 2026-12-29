@@ -1,20 +1,43 @@
-"""Run identity-bound operations on the workflow worker via IAM, not HTTP."""
+"""Run identity-bound operations on the workflow worker, never over HTTP.
+
+On AWS that is a Lambda call allowed by IAM. On a host it is a local socket
+(``WORKER_RPC_SOCKET``) that admits only the API's user.
+"""
 import json
 import os
 
 from ..http import _json_default
 
 
-def call(operation, **payload):
-    import boto3
+OPERATIONS = frozenset({'connection-test', 'connection-token', 'action'})
 
-    response = boto3.client('lambda').invoke(
-        FunctionName=os.environ['WORKER_FUNCTION_ARN'],
-        InvocationType='RequestResponse',
-        Payload=json.dumps({'dapier_rpc': operation, **payload}, default=_json_default).encode(),
-    )
-    result = json.loads(response['Payload'].read())
-    if response.get('FunctionError') or not isinstance(result, dict):
+
+def delegated():
+    """Whether this process must ask the worker instead of doing it itself."""
+    return bool(os.environ.get('WORKER_RPC_SOCKET') or os.environ.get('WORKER_FUNCTION_ARN'))
+
+
+def call(operation, **payload):
+    request = json.dumps({'dapier_rpc': operation, **payload}, default=_json_default).encode()
+    path = os.environ.get('WORKER_RPC_SOCKET')
+    if path:
+        from .rpc_socket import request as send
+
+        try:
+            result, failed = send(path, request), False
+        except (OSError, ValueError):
+            result, failed = None, True
+    else:
+        import boto3
+
+        response = boto3.client('lambda').invoke(
+            FunctionName=os.environ['WORKER_FUNCTION_ARN'],
+            InvocationType='RequestResponse',
+            Payload=request,
+        )
+        result = json.loads(response['Payload'].read())
+        failed = response.get('FunctionError')
+    if failed or not isinstance(result, dict):
         raise ValueError('Worker could not complete the connection operation')
     if result.get('rpc_error'):
         raise ValueError(result['rpc_error'])
