@@ -1,5 +1,6 @@
 import os
 import random
+import time
 
 import pytest
 
@@ -104,6 +105,34 @@ def test_a_killed_replay_continues_without_its_progress(world, calls):
     assert_equal(conn, client)
 
 
+@pytest.mark.parametrize("last", ["update", "delete"])
+def test_rows_that_expired_on_aws_do_not_stop_the_replay(world, last):
+    """DynamoDB keeps expiring rows while PostgreSQL extends them."""
+    conn, client = world
+    row = {**item(90, 1), "expires": {"N": str(int(time.time()) - 60)}}
+    put(conn, row)
+    replay(conn, client, TABLES, lanes=4)
+    client.delete_item(TableName="storage", Key={k: sdk_value(v) for k, v in keys(row).items()})
+    for value in (2, 3):
+        put(conn, {**item(90, value), "expires": {"N": str(int(time.time()) + 3600 * value)}})
+    if last == "delete":
+        conn.execute("DELETE FROM dapier_v1.items WHERE source = %s AND pk = %s AND sk = %s",
+                     (SOURCE, *key_columns(SOURCE, keys(row))))
+    replay(conn, client, TABLES, lanes=4)
+    assert_equal(conn, client)
+
+
+def test_a_missing_row_that_had_not_expired_still_stops_the_replay(world):
+    conn, client = world
+    row = {**item(91, 1), "expires": {"N": str(int(time.time()) + 3600)}}
+    put(conn, row)
+    replay(conn, client, TABLES, lanes=4)
+    client.delete_item(TableName="storage", Key={k: sdk_value(v) for k, v in keys(row).items()})
+    put(conn, item(91, 2))
+    with pytest.raises(ReplayConflict):
+        replay(conn, client, TABLES, lanes=4)
+
+
 def test_a_foreign_write_stops_the_replay(world):
     conn, client = world
     key = next(reverse_requests(conn, TABLES, limit=1))["key"]
@@ -115,7 +144,8 @@ def test_a_foreign_write_stops_the_replay(world):
 
 def test_credentials_return_decrypted_while_the_journal_stays_encrypted():
     pytest.importorskip("cryptography")
-    from tools.pg_rehearsal.credentials_copy import CredentialCodec, CredentialCopyError, rollback_image
+    from src.dapier.postgres.credentials import CredentialCodec, CredentialError
+    from tools.pg_rehearsal.credentials_copy import rollback_image
     source = "CredentialsTable"
     codec = CredentialCodec("one", {"one": b"1" * 32, "two": b"2" * 32})
     rotated = CredentialCodec("two", {"one": b"1" * 32, "two": b"2" * 32})
@@ -148,7 +178,7 @@ def test_credentials_return_decrypted_while_the_journal_stays_encrypted():
         journal, = conn.execute("SELECT string_agg(j::text, '') FROM dapier_v1.reverse_journal j").fetchone()
         assert "ciphertext" in journal and "synthetic-secret" not in journal
 
-        with pytest.raises(CredentialCopyError):
+        with pytest.raises(CredentialError):
             replay(conn, client, {source: "credentials"}, image=rollback_image(CredentialCodec("x", {"x": b"3" * 32})))
         assert read(client) == row(1)
         assert replay(conn, client, {source: "credentials"}, image=rollback_image(rotated)) == (3, 0)

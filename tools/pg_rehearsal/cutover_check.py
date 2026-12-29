@@ -10,9 +10,10 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 
-from .credential_store import KeyFileError, check as open_credentials, load_codec
+from src.dapier.postgres.credentials import KeyFileError, check as open_credentials, load_codec
 
-FUNCTIONS = ("queue_claim", "event_queue_claim", "queue_send", "render_claim", "record_reverse_journal")
+FUNCTIONS = ("queue_claim", "event_queue_claim", "queue_send", "render_claim", "record_reverse_journal",
+             "delete_expired")
 CREDENTIAL_TABLES = ("CredentialsTable", "ApiTokensTable", "DeviceSessionsTable")
 # DynamoDB exports an incremental window of 15 minutes to 24 hours.
 WINDOW = timedelta(minutes=15), timedelta(hours=24)

@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import gzip
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -22,7 +23,8 @@ from src.dapier import store
 from src.dapier.connections import credentials
 from tools.pg_rehearsal import credentials_copy, cutover_check, final_delta, worker_service
 from tools.pg_rehearsal.bridge import SqsBridge
-from tools.pg_rehearsal.credential_store import CredentialDynamo, create_key_file, load_codec
+from src.dapier.postgres.expire import sweep
+from src.dapier.postgres.credentials import CredentialDynamo, create_key_file, load_codec
 from tools.pg_rehearsal.delta_apply import change
 from tools.pg_rehearsal.import_snapshot import (
     ACCOUNT, BUCKET, KEYS, REGION, SOURCES, ImportRejected, canonical, decode, strings,
@@ -51,7 +53,7 @@ def database(monkeypatch):
         connection.execute("DROP TABLE IF EXISTS service_effects, service_attempts")
         connection.execute(f"SET dapier.worker_role = '{WORKER}'")
         connection.execute(f"SET dapier.render_role = '{RENDER}'")
-        for name in ("schema", "journal", "queue", "service", "render", "access"):
+        for name in ("schema", "journal", "queue", "service", "render", "access", "expiry"):
             connection.execute((HERE / f"{name}.sql").read_text())
         connection.execute("""
             CREATE TABLE service_effects (effect text NOT NULL);
@@ -82,7 +84,7 @@ class Exports:
 
     def __init__(self, folder, before, after, latest):
         self.folder, self.rows, self.latest = folder, {"FULL_EXPORT": after, "INCREMENTAL_EXPORT": before}, latest
-        self.made, self.damage = {}, None
+        self.made, self.damage, self.numbers = {}, None, itertools.count()  # requests come in parallel
 
     def describe_continuous_backups(self, TableName):
         return {"ContinuousBackupsDescription": {"PointInTimeRecoveryDescription": {
@@ -106,7 +108,7 @@ class Exports:
                                       IncrementalExportSpecification=None, **_):
         if ClientToken in self.made:
             return {"ExportDescription": self.made[ClientToken]}
-        number = f"{len(self.made):014d}-export"
+        number = f"{next(self.numbers):014d}-export"
         root, arn = f"{S3Prefix}/AWSDynamoDB/{number}/", f"{TableArn}/export/{number}"
         lines = self._lines(ExportType, S3Prefix.rsplit("/", 1)[-1])
         if (ExportType, S3Prefix.rsplit("/", 1)[-1]) == self.damage:
@@ -226,6 +228,8 @@ def test_the_runbook_in_order(database, aws, freeze_fixture, tmp_path, monkeypat
                                  "updated_at": {"S": "t"}, "value": {"M": {"token": {"S": f"secret-{name}"}}}})
     for source in CREDENTIALS[1:]:
         put(source, row(source, "live"))
+    for name in ("lapsed", "extended"):
+        put("CursorsTable", {"cursor_id": {"S": name}, "expires_at": {"N": "1700000000"}})
     publish({"id": "flow", "enabled": True, "notify": [], "auto_pause_after": False,
              "trigger": {"connector": "webhook", "event": "request"},
              "actions": [{"id": "effect", "type": "service_fake"}]},
@@ -317,6 +321,13 @@ def test_the_runbook_in_order(database, aws, freeze_fixture, tmp_path, monkeypat
                     connection.execute(statement)
     assert scalar(connect, "SELECT count(*) FROM dapier_v1.reverse_journal") >= 2
     assert "refreshed" not in scalar(connect, "SELECT string_agg(new_image::text, '') FROM dapier_v1.reverse_journal")
+
+    # Expiry goes on at both ends. AWS drops a row that PostgreSQL has extended.
+    with connect() as connection:
+        connection.execute("""UPDATE dapier_v1.items SET item = jsonb_set(item, '{expires_at,N}', '"4000000000"')
+                              WHERE source = 'CursorsTable' AND pk = 'extended'""")
+        assert sweep(connection) == {"CursorsTable": 1}
+    dynamo.delete_item(TableName="CursorsTable", Key={"cursor_id": {"S": "extended"}})
 
     # Rollback with unfinished work: a delayed event, a dead one, untrusted mail and a tick.
     mail = json.dumps({"connector": "email", "event": "message.received", "id": "forged"})

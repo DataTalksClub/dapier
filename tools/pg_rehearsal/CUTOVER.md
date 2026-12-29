@@ -12,9 +12,9 @@ export API that writes the real file layout. It has not run against live AWS.
 
 These block a real cutover.
 
-- The PostgreSQL store and queue are rehearsal code. The application already reads
-  every table through `src/dapier/store.py`, but still sends to SQS and writes
-  schedules to EventBridge itself.
+- The PostgreSQL store is application code now (`src/dapier/postgres`), but the queue
+  is still rehearsal code. The application sends to SQS and writes schedules to
+  EventBridge itself.
 - Off Lambda, these have a staging service: queue worker, Dropbox resolver, renderer,
   API-to-worker calls, bridge. The API server and the daily jobs have none, and the
   scheduler is a class without a command.
@@ -36,7 +36,7 @@ file, `T` the freeze second. Database access comes from the `PG*` variables.
 | # | Step | Go on when |
 |---|---|---|
 | 1 | Load the baseline: `import_snapshot --paced`. Move it forward so that it is under 24 hours old at the freeze, and at least 15 minutes | It reports every range matched |
-| 2 | Install `journal.sql`, `queue.sql`, `service.sql`, `render.sql`, `access.sql`. Give the tick permission to the scheduler role only | |
+| 2 | Install `journal.sql`, `queue.sql`, `service.sql`, `render.sql`, `access.sql`, `expiry.sql`. Give the tick permission to the scheduler role only | |
 | 3 | Back up the database, restore it elsewhere, open the credentials there with the escrow copy of the key | Restore matches |
 | 4 | Pick a time away from the 03:00 UTC backup. Stop deploys and rule edits. Tell API and CLI users | Agreed in writing |
 | 5 | `freeze plan --stack <stack>` | Inventory is as expected |
@@ -63,7 +63,8 @@ only paused.
 
 ## After opening
 
-1. Check queue age, dead letters and one run of each trigger type.
+1. Check queue age, dead letters and one run of each trigger type. Start the expiry
+   job: `python -m src.dapier.postgres.expire`, every few minutes.
 2. Reconcile what the senders may not have retried: Zoom recordings, Slack history,
    the Dropbox cursor, Telegram pending updates, failed GitHub deliveries.
 3. Leave AWS frozen, not deleted, until the rollback window closes.
@@ -74,8 +75,10 @@ only paused.
 2. Let the workers finish what they hold, then stop them. The queue need not be empty.
 3. `reverse_apply --freeze-state STATE --key-file KEYS --execute`. Repeat it if it
    stops. A `ReplayConflict` means something else wrote to DynamoDB: find out what
-   before going on.
-4. Compare every row on both sides.
+   before going on. Rows that AWS expired in the meantime are not a conflict.
+4. Run the expiry job, replay once more, then compare every row on both sides. AWS
+   may already have dropped a row, or not yet dropped one, whose expiry has passed.
+   Any other difference stops the rollback.
 5. `queue_return --url QUEUE=URL ...` for the three queues and their dead-letter
    queues. It only counts. Read the counts, then add `--execute`.
    - Mail that was not trusted with its original sender stays behind and is counted.

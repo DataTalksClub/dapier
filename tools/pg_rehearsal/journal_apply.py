@@ -384,6 +384,6 @@ def reverse_requests(connection, tables, *, after=0, limit=1000, image=None):
             operation = "PutItem"
             request["Item"] = new
         yield {
-            "position": position, "operation": operation, "request": request,
+            "position": position, "source": source, "operation": operation, "request": request,
             "key": key, "expected_previous": old,
         }

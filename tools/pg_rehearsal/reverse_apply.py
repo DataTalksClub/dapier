@@ -7,6 +7,7 @@ Each lane stores its position, so a stopped replay continues where it was.
 import argparse
 import base64
 import hashlib
+import time
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
@@ -16,6 +17,9 @@ from .import_snapshot import canonical
 from .journal_apply import reverse_requests, wire_image
 
 SETS = {"SS", "NS", "BS"}
+EXPIRY = {"StorageTable": "expires", "DeviceSessionsTable": "ttl", **dict.fromkeys((
+    "ExecutionsTable", "TriggerInboxTable", "CursorsTable", "AuditTable", "HostTasksTable", "GrantsTable",
+), "expires_at")}
 
 
 class ReplayConflict(RuntimeError):
@@ -73,6 +77,19 @@ def current_image(client, change):
     return comparable(wire_image(item))
 
 
+def expired(change):
+    """DynamoDB keeps deleting expired rows while PostgreSQL is in charge."""
+    value = (change["expected_previous"] or {}).get(EXPIRY.get(change["source"]), {})
+    return "N" in value and Decimal(value["N"]) <= time.time()
+
+
+def put_again(client, change):
+    """Write a row that expired on AWS but lived on in PostgreSQL."""
+    key = sorted(change["key"])[0]
+    client.put_item(TableName=change["request"]["TableName"], Item=sdk_request(change)["Item"],
+                    ConditionExpression="attribute_not_exists(#key)", ExpressionAttributeNames={"#key": key})
+
+
 def apply_lane(client, changes):
     """Yield (position, applied) in order. A killed run can have applied more of
     the page than it recorded, so a row may already be several changes ahead."""
@@ -94,6 +111,10 @@ def apply_lane(client, changes):
                 if (later["request"]["TableName"], canonical(later["key"])) == key
                 and comparable(later["request"].get("Item")) == current
             ]
+            if not matches and current is None and expired(change):
+                put_again(client, change)
+                yield change["position"], True
+                continue
             if not matches:
                 raise ReplayConflict(f"position {change['position']}") from None
             # Later changes are conditional, so the first match is always safe.
@@ -162,7 +183,7 @@ def main():
     import boto3
     import psycopg
 
-    from .credential_store import KeyFileError, load_codec
+    from src.dapier.postgres.credentials import KeyFileError, load_codec
     from .credentials_copy import rollback_image
     from .final_delta import table_names
     from .import_snapshot import REGION, ImportRejected

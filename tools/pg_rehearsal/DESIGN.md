@@ -89,8 +89,9 @@ indexes. Like a DynamoDB GSI, a row without the attribute is not in the index.
   escape U+E000, because a literal U+E000 followed by `0` would otherwise collide
   with an encoded U+0000.
 - **TTL.** DynamoDB expiry is a delayed delete and the application already
-  checks expiry where it matters, so reads do not filter. A sweeper deletes
-  expired rows in small batches.
+  checks expiry where it matters, so reads do not filter. `src/dapier/postgres/expire.py`
+  deletes expired rows in small batches. AWS keeps expiring the frozen tables too, so
+  the rollback replay writes back a row that expired there but was extended here.
 - **Published workflows.** The worker scans this small table for every
   event, which is a cheap local read in PostgreSQL. Caching is a later optimization, not part of the parity port.
 
