@@ -21,7 +21,7 @@ from src.dapier.connections import credentials
 from src.dapier.connectors import ai
 from src.dapier.engine import rpc_socket, runtime_rpc
 from tools.pg_rehearsal import rpc_service, worker_service
-from tools.pg_rehearsal.credential_store import CredentialDynamo, create_key_file, load_codec
+from src.dapier.postgres.credentials import CredentialDynamo, create_key_file, load_codec
 
 ADAPTER = "tools.pg_rehearsal.test_rpc_service"
 DATABASE = "dapier_service_rehearsal"

@@ -25,7 +25,7 @@ from src.dapier.engine.actions.render import run_render_job
 from tools.pg_rehearsal import render_box, render_service, worker_service
 
 ADAPTER = "tools.pg_rehearsal.test_render_service"
-DATABASE = "dapier_service_rehearsal"
+DATABASE = "dapier_service_rehearsal_3"
 RENDER = "dapier_render_rehearsal"
 HERE = Path(__file__).parent
 BUCKET = "synthetic-artifacts"

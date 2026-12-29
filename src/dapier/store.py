@@ -1,8 +1,8 @@
 """Where the application's tables live.
 
 DynamoDB is the default. A host that runs on PostgreSQL sets
-``DAPIER_STORE=postgres`` and hands its table factory to ``use()`` before it
-serves anything. Nothing falls back from one store to the other.
+``DAPIER_STORE=postgres`` and calls ``postgres.install()``, which hands its table
+factory to ``use()``, before it serves anything. Nothing falls back from one store to the other.
 """
 import os
 

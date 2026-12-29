@@ -12,10 +12,11 @@ from src.dapier import store
 from src.dapier.auth import api_tokens, device_sessions
 from src.dapier.connections import credentials, tokens
 from src.dapier.connections.providers import oauth_clients
-from tools.pg_rehearsal.credential_store import (
-    CredentialDynamo, KeyFileError, check, create_key_file, load_codec, main,
+from src.dapier.postgres.credentials import (
+    CredentialDynamo, KeyFileError, check, create_key_file, load_codec,
 )
-from tools.pg_rehearsal.pg_table import PgTable
+from src.dapier.postgres.table import PgTable
+from tools.pg_rehearsal.credential_store import main
 
 DATABASE = "dapier_cutover_rehearsal"
 WORKER = "dapier_worker_rehearsal"

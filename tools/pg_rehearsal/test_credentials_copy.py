@@ -1,7 +1,5 @@
-import base64
 from copy import deepcopy
 from decimal import Decimal
-import json
 import os
 from pathlib import Path
 import traceback
@@ -13,11 +11,9 @@ psycopg = pytest.importorskip("psycopg")
 pytest.importorskip("cryptography")
 
 from src.dapier.connections import credentials
-from tools.pg_rehearsal.credentials_copy import (
-    DB_NAME, SOURCES, CredentialCodec, CredentialCopyError, EncryptedCredentialTable, ScanFixture,
-    copy_credentials, main,
-)
-from tools.pg_rehearsal.pg_table import KEYS, PgTable
+from src.dapier.postgres.credentials import CredentialCodec, CredentialError, EncryptedCredentialTable
+from tools.pg_rehearsal.credentials_copy import DB_NAME, SOURCES, ScanFixture, copy_credentials, main
+from src.dapier.postgres.table import KEYS, PgTable
 
 
 SECRET = "synthetic-plaintext-fixture"
@@ -90,27 +86,24 @@ def _assert_clean(text):
 
 
 def test_guards_and_sanitized_errors(capsys, caplog):
-    with pytest.raises(CredentialCopyError, match="requires --execute"):
+    with pytest.raises(CredentialError, match="requires --execute"):
         copy_credentials(Source(), None, None)
-    with pytest.raises(CredentialCopyError, match="synthetic client"):
+    with pytest.raises(CredentialError, match="synthetic client"):
         copy_credentials(object(), None, None, execute=True)
     with pytest.raises(SystemExit) as result:
         main(["--execute"])
     assert result.value.code == 1
     assert "injected synthetic client" in capsys.readouterr().err
-    with pytest.raises(CredentialCopyError, match="scan failed") as result:
+    with pytest.raises(CredentialError, match="scan failed") as result:
         copy_credentials(Source(poison=True), None, None, execute=True)
     assert result.value.__context__ is None
     _assert_clean("".join(traceback.format_exception(result.value)))
     _assert_clean(caplog.text)
 
 
-def test_authenticated_binding_tampering_and_env_rotation(monkeypatch):
+def test_authenticated_binding_tampering_and_rotation():
     keys = _keys()
-    monkeypatch.setenv("DAPIER_CREDENTIAL_ACTIVE_KEY", "old")
-    monkeypatch.setenv("DAPIER_CREDENTIAL_KEYS",
-                       json.dumps({key: base64.b64encode(val).decode() for key, val in keys.items()}))
-    old = CredentialCodec.from_env()
+    old = CredentialCodec("old", keys)
     a, b = ROWS["CredentialsTable"]
     first, second = old.encrypt(a), old.encrypt(b)
     assert old.encrypt(a)["value"] != first["value"]
@@ -121,15 +114,14 @@ def test_authenticated_binding_tampering_and_env_rotation(monkeypatch):
     mutated["value"]["ciphertext"] = bytes([ciphertext[0] ^ 1]) + ciphertext[1:]
     invalid = [mutated, {**first, "value": second["value"]}, {**first, "version": Decimal("2")}]
     for item in invalid:
-        with pytest.raises(CredentialCopyError, match="authentication failed") as result:
+        with pytest.raises(CredentialError, match="authentication failed") as result:
             old.decrypt(item)
         assert result.value.__context__ is None
         _assert_clean("".join(traceback.format_exception(result.value)))
     wrong_key = CredentialCodec("old", {"old": keys["new"]})
-    with pytest.raises(CredentialCopyError, match="authentication failed"):
+    with pytest.raises(CredentialError, match="authentication failed"):
         wrong_key.decrypt(first)
-    monkeypatch.setenv("DAPIER_CREDENTIAL_ACTIVE_KEY", "new")
-    rotating = CredentialCodec.from_env()
+    rotating = CredentialCodec("new", keys)
     rotated = rotating.encrypt(rotating.decrypt(first))
     assert rotated["value"]["key_id"] == "new"
     assert CredentialCodec("new", {"new": keys["new"]}).decrypt(rotated) == a
@@ -140,7 +132,7 @@ def test_second_scan_change_never_connects():
 
     def unexpected_connect():
         pytest.fail("the two reads differed")
-    with pytest.raises(CredentialCopyError, match="scans differ"):
+    with pytest.raises(CredentialError, match="scans differ"):
         copy_credentials(client, unexpected_connect, CredentialCodec("old", _keys()), execute=True)
     assert len(client.calls) == 12
 
@@ -209,7 +201,7 @@ def test_copy_rolls_back_if_readback_differs(database, monkeypatch):
         return decrypted
 
     monkeypatch.setattr(codec, "_open", corrupt_readback)
-    with pytest.raises(CredentialCopyError, match="rolled back") as result:
+    with pytest.raises(CredentialError, match="rolled back") as result:
         copy_credentials(Source(), database, codec, execute=True)
     assert table.scan()["Items"] == [before]
     assert PgTable("CredentialsTable", database).scan()["Items"] == []

@@ -43,9 +43,10 @@ replaced that function, which is acceptable in a test and not in production.
    `src/dapier/store.py`. Every module in `src/dapier` and `plugins` uses it, and a
    test fails if one opens a table itself. Two things stay on AWS clients: the backup
    job's table scan, and DataOps' own secrets table.
-2. **A PostgreSQL backend behind the seam.** Move `pg_table.py` and
-   `CredentialDynamo` into `src/dapier`, selected by one setting. An unknown setting
-   or a missing key file stops the process.
+2. **A PostgreSQL backend behind the seam.** Done, in `src/dapier/postgres`. A service
+   calls `open_key_file()` and `install()`. An unreadable key file stops the process.
+   Without a key the credentials table refuses every call. Lambda code never imports
+   the package, and a test checks that.
 3. **Queue and scheduler.** Send through `queue_send` instead of SQS, and write
    schedules to the scheduler table instead of EventBridge rules.
 4. **Entry points on the host.** API server, worker, bridge, scheduler, renderer,
@@ -67,6 +68,8 @@ worker's IAM policy into row policies:
 - It reads credentials, but writes only `oauth#*`, for token refresh.
 - It cannot see API tokens, device sessions, grants or the audit log.
 - It has no direct access to the partitions, where row policies would not apply.
+
+The expiry job's role gets `EXECUTE` on `delete_expired` and nothing else.
 
 A forbidden `DELETE` affects no row instead of raising an error. Still to do: the
 same for the API, resolver, digest, health check, bridge and scheduler. Then run all

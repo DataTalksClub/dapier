@@ -19,8 +19,9 @@ from src.dapier.engine.rpc_socket import listen, peer_uid
 from src.dapier.engine.runtime_rpc import OPERATIONS
 from src.dapier.http import _json_default
 
-from .credential_store import KeyFileError, check, load_codec
-from .worker_service import QUEUE_ARN, SENDER_ID, connect, install_aws, isolate_network
+from src.dapier.postgres.credentials import KeyFileError
+from src.dapier.postgres import connect, open_key_file
+from .worker_service import QUEUE_ARN, SENDER_ID, install_aws, isolate_network
 
 FAILED = {"rpc_error": "Worker could not complete the connection operation"}
 UNKNOWN = {"rpc_error": "Unknown worker operation"}
@@ -127,8 +128,7 @@ def main():
     parser.add_argument("--adapter", help="trusted staging module, as in worker_service")
     args = parser.parse_args()
     try:
-        codec = load_codec(args.key_file)
-        check(connect, codec)
+        codec = open_key_file(args.key_file)
         RpcService(listen(args.socket), allowed_uids=args.allow_uid, jobs=args.jobs, timeout=args.timeout,
                    adapter=args.adapter, codec=codec).run()
     except KeyFileError as error:

@@ -21,8 +21,9 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from .credential_store import CredentialDynamo, KeyFileError, check, load_codec
-from .pg_table import KEYS, PgDynamo
+from src.dapier import postgres
+from src.dapier.postgres import connect
+from src.dapier.postgres.credentials import KeyFileError
 
 
 LEASE_SECONDS = 900
@@ -86,12 +87,6 @@ def event_for(row, *, queue_arn, sender_id):
     }]}
 
 
-def connect():
-    # An explicit value replaces PGOPTIONS, which can select the service's role.
-    options = "-c statement_timeout=3000 -c lock_timeout=1500 " + os.environ.get("PGOPTIONS", "")
-    return psycopg.connect(connect_timeout=3, autocommit=True, options=options)
-
-
 class LocalSqs:
     def __init__(self, connection, queue_urls, queue_arn, sender_id):
         self.connection = connection
@@ -114,11 +109,6 @@ class LocalSqs:
 def install_aws(connection, adapter, queue_arn, sender_id, codec=None):
     from botocore.session import Session
 
-    for table in KEYS:
-        env = "TRIGGER_INBOX_TABLE" if table == "TriggerInboxTable" else "".join(
-            ("_" if i and char.isupper() else "") + char.upper() for i, char in enumerate(table)
-        )
-        os.environ[env] = table
     os.environ["DAPIER_SKIP_CONFIG_DB"] = "1"
     os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
     os.environ["INBOUND_EMAIL_QUEUE_ARN"] = queue_arn
@@ -131,10 +121,7 @@ def install_aws(connection, adapter, queue_arn, sender_id, codec=None):
     def reuse_connection():
         yield connection
 
-    from src.dapier import store
-
-    os.environ[store.SETTING] = "postgres"
-    store.use(CredentialDynamo(reuse_connection, codec) if codec else PgDynamo(reuse_connection))
+    postgres.install(codec, reuse_connection)
     for name in ("EVENT_QUEUE_URL", "RENDER_QUEUE_URL", "DROPBOX_QUEUE_URL"):
         os.environ.setdefault(name, {"EVENT_QUEUE_URL": "EventQueue", "RENDER_QUEUE_URL": "RenderQueue",
                                     "DROPBOX_QUEUE_URL": "DropboxQueue"}[name])
@@ -416,9 +403,7 @@ def main():
     sender_id = os.environ.get("DAPIER_STAGING_SENDER_ID", SENDER_ID)
     os.environ.setdefault("INBOUND_EMAIL_QUEUE_ARN", queue_arn)
     try:
-        codec = load_codec(key_file) if key_file else None
-        if codec:
-            check(connect, codec)
+        codec = postgres.open_key_file(key_file) if key_file else None
         Supervisor(**args, codec=codec, queue_arn=queue_arn, sender_id=sender_id).run()
     except KeyFileError as error:
         parser.exit(1, f"{error}\n")

@@ -22,11 +22,11 @@ from psycopg.types.json import Jsonb
 
 from tools.pg_rehearsal import worker_service as service
 from tools.pg_rehearsal.bridge import SqsBridge
-from tools.pg_rehearsal.pg_table import PgDynamo
+from src.dapier.postgres.table import PgDynamo
 
 
 ADAPTER = "tools.pg_rehearsal.test_worker_service"
-DATABASE = "dapier_service_rehearsal"
+DATABASE = "dapier_service_rehearsal_2"
 
 
 def install(connection):

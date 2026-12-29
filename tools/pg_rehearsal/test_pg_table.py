@@ -17,7 +17,7 @@ from botocore.exceptions import ClientError
 from moto import mock_aws
 
 from tools.pg_rehearsal.fixtures_dryrun import TABLE_ENV, WEBHOOK, connect, reset
-from tools.pg_rehearsal.pg_table import INDEXES, KEYS, WORKFLOW_PROJECTION, PgDynamo
+from src.dapier.postgres.table import INDEXES, KEYS, WORKFLOW_PROJECTION, PgDynamo
 from src.dapier.api import runs
 from src.dapier.connections import credentials
 from src.dapier.engine import worker

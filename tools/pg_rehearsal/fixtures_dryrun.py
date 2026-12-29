@@ -28,7 +28,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from tools.pg_rehearsal.pg_table import PgDynamo
+from src.dapier.postgres.table import PgDynamo
 
 
 DATABASES = tuple(f"dapier_fixture_rehearsal_{number}" for number in range(1, 5))

@@ -1,4 +1,7 @@
-"""Rehearsal implementation of the boto3 DynamoDB calls Dapier uses."""
+"""The boto3 DynamoDB table calls Dapier uses, on PostgreSQL.
+
+Anything outside that subset raises instead of returning a guess.
+"""
 
 import base64
 import operator
