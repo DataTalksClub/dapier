@@ -71,6 +71,14 @@ def install(connection):
             raise RuntimeError("fixture fetch failure")
         return [{"id": "poll-item", "fixture_id": "poll-effect"}], "next-fixture-cursor"
 
+    def resolve(account_id, **_):
+        if account_id == "fail":
+            raise RuntimeError("fixture resolver failure")
+        connection.execute("INSERT INTO service_effects VALUES (%s)", (f"dropbox-{account_id}",))
+
+    from src.dapier.triggers.intake import dropbox_resolver
+
+    dropbox_resolver.resolve_account = resolve
     register_source(PollSource(
         "service-fixture", "service-poll", "item", "Fixture", None, fetch,
     ))
@@ -387,6 +395,21 @@ def test_claim_at_existing_queue_contract(database, filtered):
     assert query("SELECT state, receive_count FROM dapier_v1.queue_messages WHERE id = %s", delayed) == [
         ("ready", 0),
     ]
+
+
+def test_dropbox_queue_has_its_own_consumer(database, tmp_path):
+    send("event")
+    for account in ("good", "fail"):
+        query("SELECT dapier_v1.queue_send('DropboxQueue',%s,'{}',0,NULL,'{}')", json.dumps(
+            {"connector": "dropbox", "event": "account.changed", "data": {"account_id": account}}))
+    with local_supervisor(tmp_path, queue="DropboxQueue") as supervisor:
+        wait_until(lambda: not supervisor.active and effects() and query(
+            "SELECT 1 FROM dapier_v1.queue_messages WHERE last_error IS NOT NULL"), step=supervisor.step)
+    assert effects() == Counter(["dropbox-good"])
+    rows = query("""SELECT queue, body LIKE '%fail%', state, last_error,
+                           round(extract(epoch FROM visible_at - enqueued_at) / 600) FROM dapier_v1.queue_messages""")
+    assert set(rows) == {("EventQueue", False, "ready", None, 0), ("DropboxQueue", False, "done", None, 1),
+                         ("DropboxQueue", True, "ready", "handler batch failure", 1)}
 
 
 def test_publisher_role_cannot_reserve_scheduler_origin(database):

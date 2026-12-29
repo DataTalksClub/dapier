@@ -51,8 +51,8 @@ def test_attributes_body_and_operation_order(harness):
     events, bridge = harness
     assert bridge.poll_once() == 1
     execute = events.connect.return_value.execute
-    sql, (body, attributes, dedupe, system) = execute.call_args.args
-    assert "dapier_v1.queue_send('EventQueue'" in sql
+    sql, (queue, body, attributes, dedupe, system) = execute.call_args.args
+    assert "dapier_v1.queue_send(" in sql and queue == "EventQueue"
     assert body == ' { "fixture" : true } \r\n'
     assert dedupe == "sqs:fixture"
     assert json.loads(attributes) == {
@@ -74,7 +74,7 @@ def test_attributes_body_and_operation_order(harness):
             MessageAttributeNames=["All"],
         ),
         call.connect(),
-        call.connect().execute(sql, (body, attributes, dedupe, system)),
+        call.connect().execute(sql, (queue, body, attributes, dedupe, system)),
         call.connect().commit(),
         call.connect().close(),
         call.sqs.delete_message(QueueUrl=QUEUE_URL, ReceiptHandle="first-handle"),
@@ -99,7 +99,7 @@ def test_crash_after_commit_and_redelivery(harness):
     inserted = []
 
     def queue_send(_sql, params):
-        pending.append(params[2])
+        pending.append(params[3])
 
     def commit():
         for key in pending:

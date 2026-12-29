@@ -49,6 +49,8 @@ def install(connection):
             os.kill(os.getpid(), signal.SIGKILL)
         if prompt == "network":
             socket.socket()
+        if prompt == "who am i":
+            prompt, = connection.execute("SELECT current_user::text").fetchone()
         return 200, json.dumps({"model": "synthetic-model", "choices": [{"message": {"content": f"echo {prompt}"}}],
                                 "usage": {"prompt_tokens": 1, "completion_tokens": 1}}).encode()
 
@@ -223,6 +225,7 @@ def test_the_real_command_serves_under_the_restricted_database_role(codec, tmp_p
         while not path.exists() and process.poll() is None and time.monotonic() < deadline:
             time.sleep(0.05)
         assert ask("hello")["text"] == "echo hello"
+        assert ask("who am i")["text"] == f"echo {WORKER}"
         process.terminate()
         assert process.wait(10) == 0
     finally:

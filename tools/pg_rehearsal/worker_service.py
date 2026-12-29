@@ -26,6 +26,8 @@ from .pg_table import KEYS, PgDynamo
 
 
 LEASE_SECONDS = 900
+HANDLERS = {"EventQueue": ("src.dapier.engine.worker", 900),
+            "DropboxQueue": ("src.dapier.triggers.intake.dropbox_resolver", 600)}
 QUEUE_ARN = "arn:aws:sqs:eu-west-1:000000000000:staging-events"
 SENDER_ID = "AROA_STAGING:worker"
 ATTRIBUTE_NAMES = {
@@ -85,8 +87,9 @@ def event_for(row, *, queue_arn, sender_id):
 
 
 def connect():
-    return psycopg.connect(connect_timeout=3, autocommit=True,
-                           options="-c statement_timeout=3000 -c lock_timeout=1500")
+    # An explicit value replaces PGOPTIONS, which can select the service's role.
+    options = "-c statement_timeout=3000 -c lock_timeout=1500 " + os.environ.get("PGOPTIONS", "")
+    return psycopg.connect(connect_timeout=3, autocommit=True, options=options)
 
 
 class LocalSqs:
@@ -192,7 +195,7 @@ def isolate_network():
         seccomp.seccomp_release(context)
 
 
-def run_job(row, parent, deadline, adapter, queue_arn, sender_id, codec=None):
+def run_job(row, parent, deadline, adapter, queue_arn, sender_id, codec=None, queue="EventQueue"):
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     libc = ctypes.CDLL(None, use_errno=True)
@@ -217,9 +220,7 @@ def run_job(row, parent, deadline, adapter, queue_arn, sender_id, codec=None):
             isolate_network()
             logging.disable(logging.CRITICAL)
             install_aws(connection, adapter, queue_arn, sender_id, codec)
-            from src.dapier.engine.worker import handler
-
-            result = handler(event, None)
+            result = importlib.import_module(HANDLERS[queue][0]).handler(event, None)
         code = BATCH_FAILURE if result.get("batchItemFailures") else 0
     except RefusedTick:
         code = REFUSED_TICK
@@ -242,11 +243,14 @@ class Supervisor:
         SELECT EXTRACT(EPOCH FROM clock_timestamp() - min(enqueued_at)
                  FILTER (WHERE state IN ('ready', 'leased') AND visible_at <= statement_timestamp())),
                count(*) FILTER (WHERE state = 'dead')
-        FROM dapier_v1.queue_messages WHERE queue = 'EventQueue'
+        FROM dapier_v1.queue_messages WHERE queue = %(queue)s
     """
 
     def __init__(self, *, health_file, jobs=4, source_slots=None, timeout=300, grace=30,
-                 adapter=None, interval=0.1, queue_arn=QUEUE_ARN, sender_id=SENDER_ID, codec=None):
+                 adapter=None, interval=0.1, queue_arn=QUEUE_ARN, sender_id=SENDER_ID, codec=None, queue="EventQueue"):
+        self.queue = queue
+        if queue != "EventQueue":
+            self.LEASE = HANDLERS[queue][1]
         max_slots = max(1, jobs - 1)
         if jobs < 1 or not 0 < timeout <= 300 or not 0 <= grace < self.LEASE or interval <= 0:
             raise ValueError("Invalid job count, timeout, grace or interval")
@@ -276,6 +280,9 @@ class Supervisor:
             self.stopping = time.monotonic() + self.grace
 
     def _messages(self, cursor, slots):
+        if self.queue != "EventQueue":
+            return cursor.execute("SELECT *, 'local' AS source FROM dapier_v1.queue_claim(%s,%s)",
+                                  (self.queue, self.jobs - len(self.active))).fetchall()
         return cursor.execute(
             "SELECT message.*, dapier_v1.event_queue_source(message.dedupe_key) AS source "
             "FROM dapier_v1.event_queue_claim(%s,%s) AS message",
@@ -283,7 +290,7 @@ class Supervisor:
         ).fetchall()
 
     def _run_job(self, row, parent, deadline):
-        run_job(row, parent, deadline, self.adapter, self.queue_arn, self.sender_id, self.codec)
+        run_job(row, parent, deadline, self.adapter, self.queue_arn, self.sender_id, self.codec, self.queue)
 
     def _claim(self):
         used = Counter(job.row["source"] for job in self.active.values())
@@ -352,7 +359,7 @@ class Supervisor:
 
     def _health(self, now):
         with connect() as connection:
-            age, dead = connection.execute(self.HEALTH).fetchone()
+            age, dead = connection.execute(self.HEALTH, {"queue": self.queue}).fetchone()
         status = {
             "running_jobs": len(self.active),
             "jobs_by_source": dict(Counter(job.row["source"] for job in self.active.values())),
@@ -396,6 +403,7 @@ class Supervisor:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--health-file", required=True, type=Path)
+    parser.add_argument("--queue", choices=list(HANDLERS), default="EventQueue")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--timeout", type=float, default=300)
     parser.add_argument("--grace", type=float, default=30)
