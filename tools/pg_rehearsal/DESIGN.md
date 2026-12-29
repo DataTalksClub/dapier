@@ -192,10 +192,12 @@ the freeze second**. It needs only PITR, which every table already has.
 1. Baseline: full PITR exports of every table at the same second, loaded and
    verified before the window. Incremental exports of up to 24 hours each can
    move the baseline forward, so the last window stays small.
-2. Freeze: disable the EventQueue mapping and the dynamic rules, block API
-   writes and let in-flight invocations finish (up to 300 s). The queue keeps
-   incoming mail for its 4 day retention. The freeze second T is after the last
-   write.
+2. Freeze with `freeze.py`: disable every rule and queue mapping of the stack,
+   set the reserved concurrency of all its functions to 0, and wait out the
+   longest function timeout (900 s, the backup function). `verify` then requires
+   a quiet period with no table writes and no invocations, and returns the freeze
+   second T. The queue keeps incoming mail for its 4 day retention. Hold deploys
+   and rule edits, and stay clear of the 03:00 UTC backup.
 3. Final delta: once PITR can restore T (it trails by about 5 minutes), request
    an incremental export from the baseline to T and a full export at T.
    Incremental windows are at least 15 minutes, so the baseline must be older
@@ -204,14 +206,23 @@ the freeze second**. It needs only PITR, which every table already has.
    export, then compares every row digest with the full export. Data and the new
    baseline time commit together, or nothing does.
 5. Open the PostgreSQL writer only after a match. Otherwise lift the freeze and
-   stay on AWS, which has lost nothing.
+   stay on AWS with `freeze.py unfreeze`, which restores the saved settings,
+   including rules that were already disabled.
 6. Rollback after opening: fence PostgreSQL, replay its reverse journal to
-   DynamoDB, compare, resume the AWS consumers. Receipts prevent repeated effects.
+   DynamoDB with `reverse_apply.py`, compare, resume the AWS consumers. Receipts
+   prevent repeated effects. The replay is conditional on the previous image, runs
+   in parallel lanes and continues after a kill. A foreign write stops it.
 
 The cost of having no stream is a longer freeze: drain, PITR lag, export time and
 verification, instead of 2 to 5 minutes. A write that slips past the freeze after
-T would be missed by both exports, so the freeze must be proven by a second look
-at the table write metrics before opening.
+T would be missed by both exports, so run `freeze.py verify` again right before
+opening. CloudWatch silence supports the fence but does not prove it.
+
+**Arrivals during the freeze.** Mail and other queued messages wait in SQS. HTTP
+webhooks, API calls and scheduled ticks do not: ingress refuses them, and only the
+sender's own retries bring them back. After opening, reconcile Zoom recordings,
+Slack history, the Dropbox cursor, Telegram pending updates and failed GitHub
+deliveries for the window. Announce the window to API and CLI users.
 
 The reverse journal in `journal.sql` is a PostgreSQL trigger and does not depend
 on Streams. It takes one global lock per writing transaction to keep its order
@@ -221,7 +232,24 @@ and the journal is dropped when the rollback window closes. The forward half of
 
 CredentialsTable, DeviceSessionsTable and ApiTokensTable hold live credentials.
 They are excluded from the rehearsal copy and are exercised with synthetic rows.
-They move once, inside the approved window.
+They move once, inside the approved window, with `credentials_copy.py`: two equal
+consistent reads, one transaction, a digest check, and no files or values in logs.
+
+DynamoDB stores the credential `value` in clear. In PostgreSQL that would also put
+it into WAL, backups and dumps, so the copy and `EncryptedCredentialTable` encrypt
+it with AES-256-GCM, bound to the credential ID and version. Keys live outside
+PostgreSQL and its backups, and old keys are kept as long as backups that need
+them. Rollback decrypts in memory (`rollback_image`), so the journal holds only
+ciphertext. The other two tables hold token digests, not usable tokens.
+
+**Workers off Lambda.** `worker_service.py` runs the real EventQueue handler in
+one process per job: 300 s limit, 900 s lease, source limits so that one source
+cannot take every slot, and a drain on SIGTERM. A tick is accepted only from the
+scheduler: a trigger checks a permission that only the scheduler role may hold.
+Delivery stays at least once: a crash after an outside effect and before
+completion can repeat it, as on Lambda. The service is a staging harness with fake
+AWS clients. Production still needs a real AWS identity (section 6), the
+synchronous RPC path and the render worker.
 
 ## 6. AWS dependencies that a database move does not remove
 
