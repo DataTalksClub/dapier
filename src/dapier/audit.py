@@ -79,6 +79,10 @@ AUDIT_FIELDS = ("connection_id", "action", "actor_subject", "agent",
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
 MAX_SCAN_PAGES = 4
+TIME_INDEX = "by-time"
+# How far back a filtered read looks in the time index: 10,000 events.
+NEWEST_PAGE = 500
+MAX_NEWEST_PAGES = 20
 EXPORT_DEFAULT_ROWS = 1000
 EXPORT_MAX_ROWS = 5000
 
@@ -202,8 +206,33 @@ def _scan_window(table, page_size, max_pages):
     return items
 
 
-def _collect(table, filters, *, page_size, max_pages):
-    """Filtered events, newest first, from a bounded scan.
+def _newest(table, filters, wanted, token_key, max_pages):
+    """The first ``wanted`` matches of a walk back in time from the page token or ``before``."""
+    since, before = parse_ts(filters.get("since")), parse_ts(filters.get("before"))
+    starts = [token_key] if token_key else []
+    if before:
+        starts.append((before.astimezone(timezone.utc).isoformat(), ""))
+    kwargs, found = {"Limit": NEWEST_PAGE if any(filters.values()) else min(wanted, NEWEST_PAGE)}, []
+    if starts:
+        stamp, audit_id = min(starts)
+        kwargs["ExclusiveStartKey"] = {"timestamp": stamp, "audit_id": audit_id}
+    for _ in range(max_pages):
+        page = table.newest(TIME_INDEX, **kwargs)
+        items = page.get("Items", [])
+        found += [item for item in items if _matches(item, **filters)]
+        last = page.get("LastEvaluatedKey")
+        if len(found) >= wanted or not last:
+            break
+        oldest = parse_ts(items[-1]["timestamp"])
+        if since and oldest and oldest < since:
+            break
+        kwargs["ExclusiveStartKey"] = last
+    return found
+
+
+def _collect(table, filters, *, page_size, max_pages, wanted, token_key=None):
+    """Filtered events, newest first, from a bounded read: of the time index
+    where the store has one (PostgreSQL), else of a part of the table.
 
     Unavailable or failing storage degrades to an empty trail — a read must
     never fail a page.
@@ -211,7 +240,11 @@ def _collect(table, filters, *, page_size, max_pages):
     if table is None:
         return []
     try:
-        items = _scan_window(table, page_size, max_pages)
+        if hasattr(table, "newest"):
+            items = _newest(table, filters, wanted, token_key,
+                            max(MAX_NEWEST_PAGES, -(-wanted // NEWEST_PAGE) + 1))
+        else:
+            items = _scan_window(table, page_size, max_pages)
     except Exception:  # noqa: BLE001 — audit reads degrade, never block
         return []
     events = [_public(item) for item in items if _matches(item, **filters)]
@@ -248,7 +281,7 @@ def api_recent(action=None, limit=DEFAULT_LIMIT, *, connection_id=None,
     # A wider scanned window than the page, so filtered and paged reads still
     # fill their page when matches sit deeper in the table.
     events = _collect(table, filters, page_size=min(max(limit * 12, 300), 1200),
-                      max_pages=MAX_SCAN_PAGES)
+                      max_pages=MAX_SCAN_PAGES, wanted=limit + 1, token_key=token_key)
     if token_key is not None:
         events = [event for event in events if _sort_key(event) < token_key]
     page = events[:limit]
@@ -293,7 +326,7 @@ def api_export(action=None, connection_id=None, actor=None, agent=None,
     # Enough bounded pages to cover the cap when the table is dense; filtered
     # exports may still clip early — the same bounded-window trade as reads.
     events = _collect(table, filters, page_size=600,
-                      max_pages=max(MAX_SCAN_PAGES, -(-max_rows // 600) + 1))
+                      max_pages=max(MAX_SCAN_PAGES, -(-max_rows // 600) + 1), wanted=max_rows + 1)
     truncated = len(events) > max_rows
     page = events[:max_rows]
     stamp = datetime.fromtimestamp(int(now if now is not None else time.time()),

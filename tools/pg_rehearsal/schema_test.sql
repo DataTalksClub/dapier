@@ -94,11 +94,11 @@ BEGIN
 
     IF (SELECT count(*) FROM pg_indexes WHERE schemaname = 'dapier_v1'
         AND indexname IN ('executions_by_run_idx', 'executions_by_workflow_idx',
-            'inbox_by_connector_idx', 'host_tasks_by_status_idx',
+            'inbox_by_connector_idx', 'host_tasks_by_status_idx', 'audit_by_time_idx',
             'executionstable_ttl_idx', 'triggerinboxtable_ttl_idx', 'cursorstable_ttl_idx',
             'audittable_ttl_idx', 'hosttaskstable_ttl_idx', 'grantstable_ttl_idx',
-            'storagetable_ttl_idx', 'devicesessionstable_ttl_idx')) <> 12 THEN
-        RAISE EXCEPTION 'expected 12 secondary indexes';
+            'storagetable_ttl_idx', 'devicesessionstable_ttl_idx')) <> 13 THEN
+        RAISE EXCEPTION 'expected 13 secondary indexes';
     END IF;
 END
 $$;

@@ -614,8 +614,9 @@ def api_list(connector=None, limit=DEFAULT_LIMIT, *, next_token=None, table_ref=
     call passes it back as ``next_token`` and the window starts strictly
     after that row, so the connector filter and paging compose. When
     ``connector`` is given and the table supports ``query``, the
-    ``by-connector-received`` GSI reads only the requested slice newest-first;
-    unfiltered calls fall back to the bounded retention-window scan.
+    ``by-connector-received`` GSI reads only the requested slice newest-first.
+    An unfiltered call reads the newest of every connector in the same way where
+    the store can list them (PostgreSQL), else a bounded scan.
 
     ``outcome`` (comma-separated :data:`OUTCOMES` values) keeps the events
     with that outcome, composing with the connector filter and paging.
@@ -634,6 +635,8 @@ def api_list(connector=None, limit=DEFAULT_LIMIT, *, next_token=None, table_ref=
                               f"{', '.join(sorted(set(OUTCOMES.values())))}"}
     table = table_ref if table_ref is not None else _table()
     wanted = ((connector,) if isinstance(connector, str) else tuple(connector)) if connector else ()
+    if not wanted and hasattr(table, "index_values"):
+        wanted = tuple(table.index_values(CONNECTOR_RECEIVED_INDEX))
     use_scan = not (wanted and hasattr(table, "query"))
     if not use_scan:
         try:

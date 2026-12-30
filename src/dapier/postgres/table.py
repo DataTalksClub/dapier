@@ -42,6 +42,7 @@ INDEXES = {
     ("ExecutionsTable", "runs-by-workflow-started"): ("workflow_id", "started_at"),
     ("TriggerInboxTable", "by-connector-received"): ("connector", "received_at"),
     ("HostTasksTable", "by-status"): ("status",),
+    ("AuditTable", "by-time"): ("timestamp",),  # Not on DynamoDB. For newest().
 }
 WORKFLOW_PROJECTION = (
     "execution_id", "workflow_id", "started_at", "kind", "run_id", "action_id",
@@ -468,6 +469,10 @@ class PgTable:
 
     def scan(self, **kwargs):
         return self._page(**kwargs)
+
+    def newest(self, index, **kwargs):
+        """One page of the whole index, last entry first. DynamoDB has no such read."""
+        return self._page(index=index, forward=False, **kwargs)
 
     def index_values(self, index):
         """Every partition key in the index, in order. It reads one index entry for each."""

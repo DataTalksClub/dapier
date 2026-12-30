@@ -93,7 +93,8 @@ BEGIN
         ('executions_by_run_idx', 'executionstable', ARRAY['run_id']),
         ('executions_by_workflow_idx', 'executionstable', ARRAY['workflow_id', 'started_at']),
         ('inbox_by_connector_idx', 'triggerinboxtable', ARRAY['connector', 'received_at']),
-        ('host_tasks_by_status_idx', 'hosttaskstable', ARRAY['status'])
+        ('host_tasks_by_status_idx', 'hosttaskstable', ARRAY['status']),
+        ('audit_by_time_idx', 'audittable', ARRAY['timestamp'])
     ) AS indexes(name, partition_name, attrs)
     UNION ALL
     SELECT partition_name || '_ttl_idx', partition_name, '(ttl_epoch)', 'ttl_epoch IS NOT NULL'

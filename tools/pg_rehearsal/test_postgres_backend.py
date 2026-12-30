@@ -36,7 +36,8 @@ def clear(connection):
 @pytest.fixture
 def database(monkeypatch):
     with connect() as connection:
-        connection.execute(open(os.path.join(os.path.dirname(__file__), "expiry.sql")).read())
+        for name in ("schema", "expiry"):
+            connection.execute(open(os.path.join(os.path.dirname(__file__), f"{name}.sql")).read())
         clear(connection)
         monkeypatch.setattr(store, "_factory", None)
         monkeypatch.setattr(os, "environ", dict(os.environ))
@@ -108,6 +109,7 @@ def test_a_row_extended_while_the_sweep_runs_survives(database):
     ("ExecutionsTable", "runs-by-workflow-started", ("workflow_id", "started_at"), "executions_by_workflow_idx"),
     ("TriggerInboxTable", "by-connector-received", ("connector", "received_at"), "inbox_by_connector_idx"),
     ("HostTasksTable", "by-status", ("status",), "host_tasks_by_status_idx"),
+    ("AuditTable", "by-time", (), "audit_by_time_idx"),
 ])
 def test_index_queries_read_one_page_in_index_order(database, source, index, keys, name):
     """A sort over the whole partition took over 20 s on a full-size copy."""
@@ -124,14 +126,27 @@ def test_index_queries_read_one_page_in_index_order(database, source, index, key
             queries.append((statement, params))
             return database.execute(statement, params)
 
-    PgTable(source, Recording).query(
-        IndexName=index, KeyConditionExpression=Key(keys[0]).eq("x"), ScanIndexForward=False, Limit=50)
+    if keys:
+        PgTable(source, Recording).query(
+            IndexName=index, KeyConditionExpression=Key(keys[0]).eq("x"), ScanIndexForward=False, Limit=50)
+    else:
+        PgTable(source, Recording).newest(index, Limit=50, ExclusiveStartKey={"timestamp": "2026", "audit_id": "x"})
     (statement, params), = queries
     with database.transaction(force_rollback=True):
+        if not keys:  # Without rows, reading and sorting the whole table looks as cheap.
+            suppress_reverse(database)
+            database.execute("""
+                INSERT INTO dapier_v1.items (source, pk, sk, item)
+                SELECT 'AuditTable', 'c#' || n, '', jsonb_build_object('audit_id', jsonb_build_object('S', 'c#' || n),
+                    'timestamp', jsonb_build_object('S', (timestamptz '2026-01-01Z' + n * interval '1 minute')::text))
+                FROM generate_series(1, 20000) AS n""")
+            database.execute("ANALYZE dapier_v1.audittable")
         database.execute("SET LOCAL enable_seqscan = off; SET LOCAL enable_bitmapscan = off")
         plan = "\n".join(line for line, in database.execute(sql.SQL("EXPLAIN ") + statement, params))
     assert f"using {name}" in plan
     assert "Incremental Sort" in plan or "Sort" not in plan or len(keys) == 1
+    if not keys:
+        assert "Index Cond" in plan  # A page starts at its place, not at the top.
 
 
 def test_run_history_sees_the_newest_steps_of_every_workflow(database, monkeypatch):
@@ -166,6 +181,57 @@ def test_run_history_sees_the_newest_steps_of_every_workflow(database, monkeypat
     assert runs.delayed_runs("z-parked") == [{"run_id": "z-parked:1", "delayed_until": "2027-01-01T00:00:00"}]
     assert runs.delayed_runs("a-chatty") == []
     assert runs.api_list(5)[1]["paging"]["bounded"] is True
+
+
+def test_the_audit_list_walks_back_in_time(database):
+    """Keys start with the connection, so a bounded scan showed only the first ones of the alphabet."""
+    from src.dapier import audit
+
+    table = PgTable("AuditTable", lambda: nullcontext(database))
+    for connection, minutes in (("a", range(30)), ("z", range(30, 60))):
+        for minute in minutes:
+            for number in range(2):  # Two events in the same second.
+                table.put_item(Item={
+                    "audit_id": f"{connection}#{minute:02}#{number}", "connection_id": connection, "action": "connect",
+                    "actor_subject": "op", "outcome": "error" if minute == 3 else "ok",
+                    "timestamp": f"2026-12-30T10:{minute:02}:00+00:00"})
+
+    def seen(**filters):
+        return [event["audit_id"] for event in audit.api_recent(table=table, **filters)[1]["events"]]
+
+    expected = [f"{'a' if minute < 30 else 'z'}#{minute:02}#{number}" for minute in range(59, -1, -1) for number in (1, 0)]
+    assert seen(limit=3) == expected[:3]
+    listed, token = [], None
+    while True:
+        _, page = audit.api_recent(limit=7, next_token=token, table=table)
+        listed += [event["audit_id"] for event in page["events"]]
+        token = page["paging"]["next"]
+        if not token:
+            break
+    assert listed == expected
+    assert seen(outcome="error") == ["a#03#1", "a#03#0"]
+    assert seen(connection_id="a", limit=2) == ["a#29#1", "a#29#0"]
+    assert seen(since="2026-12-30T10:58", before="2026-12-30T12:59+02:00") == ["z#58#1", "z#58#0"]
+    status, export = audit.api_export(max_rows=5, table=table)
+    assert (status, export["count"], export["truncated"]) == (200, 5, True) and expected[4] in export["csv"]
+
+
+def test_the_inbox_list_shows_the_newest_events_of_every_connector(database, monkeypatch):
+    from src.dapier.triggers import inbox
+
+    table = PgTable("TriggerInboxTable", lambda: nullcontext(database))
+    monkeypatch.setattr(inbox, "SCAN_WINDOW_ITEMS", 4)
+    for name, connector, minutes in (("0", "email", range(20)), ("slack:", "slack", (5, 21)), ("z", "webhook", (22,))):
+        for minute in minutes:
+            table.put_item(Item={"inbox_id": f"{name}{minute:02}", "connector": connector, "event": "e",
+                                 "status": "failed" if minute == 21 else "matched", "received_at": f"2026-12-30T10:{minute:02}:00+00:00"})
+    expected = ["z22", "slack:21", "019", "018", "017"]
+    first = inbox.api_list(limit=3, table_ref=table)[1]
+    assert [event["inbox_id"] for event in first["events"]] == expected[:3]
+    second = inbox.api_list(limit=2, next_token=first["paging"]["next"], table_ref=table)[1]
+    assert [event["inbox_id"] for event in second["events"]] == expected[3:]
+    assert [event["inbox_id"] for event in inbox.api_list(outcome="failed", table_ref=table)[1]["events"]] == ["slack:21"]
+    assert first["paging"]["filtered"] is False
 
 
 def test_the_sweeper_role_can_do_nothing_else(database):
