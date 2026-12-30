@@ -1,20 +1,30 @@
 """Copy the credential tables into PostgreSQL and encrypt them on the way.
 
-Rehearsal only: it accepts synthetic clients and refuses a live one.
+    python -m tools.pg_rehearsal.credentials_copy --execute --freeze-state STATE --key-file KEYS
+
+It reads DynamoDB only after `freeze.py verify` accepted the freeze recorded in STATE, and
+writes to the database named dapier. It can be repeated until the first service starts.
 """
 
 import argparse
 from abc import ABC, abstractmethod
 import hashlib
+import json
+from pathlib import Path
 
+import boto3
+import psycopg
 from psycopg.types.json import Jsonb
 
-from src.dapier.postgres.credentials import CredentialError, _json, _safe
+from src.dapier.postgres.credentials import CredentialError, KeyFileError, _json, _safe, load_codec
 from src.dapier.postgres.table import KEYS, _attribute, _escape, _has_nul, _map_strings, _unescape
+from tools.pg_rehearsal.final_delta import table_names
+from tools.pg_rehearsal.import_snapshot import REGION
 
 
 SOURCES = ("CredentialsTable", "DeviceSessionsTable", "ApiTokensTable")
 DB_NAME = "dapier_cutover_rehearsal"
+LIVE_DB_NAME = "dapier"
 
 
 def rollback_image(codec):
@@ -31,6 +41,30 @@ class ScanFixture(ABC):
     @abstractmethod
     def scan(self, **kwargs):
         raise NotImplementedError
+
+
+class LiveTables:
+    """Scans of the three credential tables of a frozen stack, and nothing else."""
+
+    def __init__(self, freeze_state, client=None):
+        if json.loads(Path(freeze_state).read_text())["phase"] != "frozen":
+            raise CredentialError("Credential copy requires a frozen stack")
+        names = table_names(freeze_state)
+        self.names = {source: names[source] for source in SOURCES}
+        self._client = client or boto3.client("dynamodb", region_name=REGION)
+
+    def scan(self, **kwargs):
+        if kwargs["TableName"] not in self.names.values():
+            raise ValueError()
+        return self._client.scan(**kwargs)
+
+
+def _allowed_target(conn, live):
+    if live:
+        # A service that already ran has changed rows that this copy would throw away.
+        return conn.info.dbname == LIVE_DB_NAME and conn.execute(
+            "SELECT NOT EXISTS (SELECT FROM dapier_v1.reverse_journal)").fetchone()[0]
+    return conn.info.dbname == DB_NAME and conn.info.hostaddr == "127.0.0.1" and conn.info.port == 55605
 
 
 def _canonical_json_av(av):
@@ -75,9 +109,9 @@ def _read_pair(client, names):
 
 
 @_safe("Credential copy failed and was rolled back")
-def _write_copy(connect, tables, codec):
+def _write_copy(connect, tables, codec, live):
     with connect() as conn, conn.transaction():
-        if conn.info.dbname != DB_NAME or conn.info.hostaddr != "127.0.0.1" or conn.info.port != 55605:
+        if not _allowed_target(conn, live):
             raise ValueError()
         # DynamoDB already holds these rows. Recording them would make a rollback
         # replay the copy itself.
@@ -111,24 +145,31 @@ def _write_copy(connect, tables, codec):
 def copy_credentials(client, connect, codec, *, execute=False, names=None):
     if not execute:
         raise CredentialError("Credential copy requires --execute")
-    if not isinstance(client, ScanFixture):
-        raise CredentialError("Credential copy requires an injected synthetic client")
-    names = names if names is not None else {source: source for source in SOURCES}
+    live = isinstance(client, LiveTables)
+    if not live and not isinstance(client, ScanFixture):
+        raise CredentialError("Credential copy requires an injected synthetic client or a frozen stack")
+    names = client.names if live else names if names is not None else {source: source for source in SOURCES}
     first, second = _read_pair(client, names)
     if first != second:
         raise CredentialError("Credential scans differ. Nothing copied")
-    return _write_copy(connect, second, codec)
+    return _write_copy(connect, second, codec, live)
 
 
 def main(argv=None, *, client=None, connect=None, codec=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--freeze-state", type=Path, help="state file of freeze.py")
+    parser.add_argument("--key-file", type=Path)
     args = parser.parse_args(argv)
     try:
-        if args.execute and (connect is None or codec is None):
-            raise CredentialError("Credential copy requires an injected synthetic client, connection and codec")
-        copy_credentials(client, connect, codec, execute=args.execute)
-    except CredentialError as error:
+        if args.execute and args.freeze_state and args.key_file:
+            client = LiveTables(args.freeze_state, client)
+            codec = load_codec(args.key_file)
+            connect = connect or (lambda: psycopg.connect(connect_timeout=10))
+        elif args.execute and (connect is None or codec is None):
+            raise CredentialError("Credential copy requires --freeze-state and --key-file")
+        print(json.dumps(copy_credentials(client, connect, codec, execute=args.execute)))
+    except (CredentialError, KeyFileError) as error:
         parser.exit(1, f"{error}\n")
 
 

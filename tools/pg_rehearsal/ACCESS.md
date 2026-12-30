@@ -170,8 +170,8 @@ queues that move to PostgreSQL.
 | `sts:GetWebIdentityToken` | Audience Anthropic, RS256, at most 900 s | none |
 | `cloudwatch:PutMetricData` | Namespace `Dapier/Triggers` | not needed on the host: metrics go to PostgreSQL |
 
-The bridge gets its own certificate and a role that can only receive and delete on
-the inbound queue. The API and daily jobs get their own as well.
+The bridge gets its own certificate and a role that can only receive, delete and read
+the attributes of the three queues. The API and daily jobs get their own as well.
 
 ### What depends on the role name
 
@@ -179,12 +179,14 @@ the inbound queue. The API and daily jobs get their own as well.
   change. Create a **second** rule for the new role and keep the Lambda rule until
   the rollback window closes. The connection stores the rule ID, so it changes at
   cutover and changes back on rollback.
-- **The role in the main account** trusts Dapier's roles by name pattern. The new role's
-  name must be added there, a change in that account.
+- **The role in the main account** trusts Dapier's roles by name pattern. Add the new roles
+  there with `sts:AssumeRole`, `sts:SetSourceIdentity` and `sts:TagSession`, and allow the last
+  two in the roles' own policy as well: Roles Anywhere sessions carry a source identity and
+  tags, and AWS refuses the call without them.
 - **Bucket and KMS key policies** need no change: checked on 30 December 2026, Dapier's four
   own buckets have no policy, the DataOps documents bucket only refuses plain HTTP, and the
   team secrets key trusts the account, so the role's own policy decides. The inbound mail
-  bucket in the main account was not checked.
+  bucket in the main account names the Lambda roles: add the worker and the API role.
 - **Trusted mail publishers.** `EMAIL_PUBLISHER_ROLE_IDS` holds Lambda role IDs. The
   PostgreSQL service supplies its own sender ID instead.
 

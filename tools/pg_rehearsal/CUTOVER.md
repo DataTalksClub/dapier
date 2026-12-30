@@ -37,7 +37,7 @@ file, `T` the freeze second. Database access comes from the `PG*` variables.
 
 | # | Step | Go on when |
 |---|---|---|
-| 1 | Load the baseline: `import_snapshot --paced`. Move it forward on the day of the window, so that it is about 5 hours old at the freeze. The tool accepts 15 minutes to 24 hours, but the final delta is applied in one go, without the WAL pacing of the first load. About 20 hours of changes wrote 230 MB of WAL within about a minute, above the 200 MB per minute the paced load allows itself | It reports every range matched |
+| 1 | Run `schema.sql`, then load the baseline: `import_snapshot --paced`, with `PGDATABASE=dapier` for production. Move it forward on the day of the window, so that it is about 5 hours old at the freeze. The tool accepts 15 minutes to 24 hours, but the final delta is applied in one go, without the WAL pacing of the first load. About 20 hours of changes wrote 230 MB of WAL within about a minute, above the 200 MB per minute the paced load allows itself | It reports every range matched |
 | 2 | Install `journal.sql`, `queue.sql`, `service.sql`, `expiry.sql`, `alarms.sql`, `render.sql`, then `access.sql` with the name of every service role | |
 | 3 | Back up the database, restore it elsewhere, open the credentials there with the escrow copy of the key | Restore matches |
 | 4 | Pick a time away from the 03:00 UTC backup. Stop deploys and rule edits. Tell API and CLI users | Agreed in writing |
@@ -59,7 +59,7 @@ the tool waits out the longest function limit even if nothing runs. Step 11 was 
 | 3 | `final_delta request --freeze-second T --exports FILE --freeze-state STATE --execute`. Repeating it asks for nothing new | 32 exports requested | |
 | 4 | `final_delta status --freeze-second T --exports FILE` | Exit code 0 | 3 min |
 | 5 | `final_delta apply --freeze-second T --exports FILE`. Without AWS access on that host, copy the files first and set `DAPIER_EXPORT_FOLDER` | "Every row equals the full export" | 6 min |
-| 6 | Copy the three credential tables. It can be repeated | Counts match | 1 min |
+| 6 | `credentials_copy --execute --freeze-state STATE --key-file KEYS`. It copies the three credential tables, encrypted, and can be repeated until a service has written | Counts match | 1 min |
 | 7 | `freeze verify` again | T is unchanged | |
 | 8 | `cutover_check open --freeze-second T --key-file KEYS --role <each>` | It prints GO | |
 | 9 | Start the services in the order below | Point of no simple return | |

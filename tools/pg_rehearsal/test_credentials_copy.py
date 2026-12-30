@@ -1,5 +1,6 @@
 from copy import deepcopy
 from decimal import Decimal
+import json
 import os
 from pathlib import Path
 import traceback
@@ -12,7 +13,7 @@ pytest.importorskip("cryptography")
 
 from src.dapier.connections import credentials
 from src.dapier.postgres.credentials import CredentialCodec, CredentialError, EncryptedCredentialTable
-from tools.pg_rehearsal.credentials_copy import DB_NAME, SOURCES, ScanFixture, copy_credentials, main
+from tools.pg_rehearsal.credentials_copy import DB_NAME, SOURCES, LiveTables, ScanFixture, copy_credentials, main
 from src.dapier.postgres.table import KEYS, PgTable
 
 
@@ -93,12 +94,75 @@ def test_guards_and_sanitized_errors(capsys, caplog):
     with pytest.raises(SystemExit) as result:
         main(["--execute"])
     assert result.value.code == 1
-    assert "injected synthetic client" in capsys.readouterr().err
+    assert "requires --freeze-state and --key-file" in capsys.readouterr().err
     with pytest.raises(CredentialError, match="scan failed") as result:
         copy_credentials(Source(poison=True), None, None, execute=True)
     assert result.value.__context__ is None
     _assert_clean("".join(traceback.format_exception(result.value)))
     _assert_clean(caplog.text)
+
+
+def _frozen(tmp_path, phase="frozen"):
+    state = tmp_path / f"{phase}.json"
+    state.write_text(json.dumps({"phase": phase, "original": {"tables": [f"dapier-{name}-Fixture1" for name in KEYS]}}))
+    return state
+
+
+class LiveSource(Source):
+    def scan(self, TableName, **kwargs):
+        return super().scan(TableName.split("-")[1], **kwargs)
+
+
+def test_the_live_copy_needs_a_frozen_stack_and_reads_only_credential_tables(tmp_path):
+    for phase in ("freezing", "opened", "restored"):
+        with pytest.raises(CredentialError, match="frozen stack"):
+            LiveTables(_frozen(tmp_path, phase), LiveSource())
+    live = LiveTables(_frozen(tmp_path), LiveSource())
+    with pytest.raises(ValueError):
+        live.scan(TableName="dapier-ExecutionsTable-Fixture1", ConsistentRead=True)
+
+
+def test_the_live_copy_refuses_every_other_database(tmp_path):
+    class Connection:
+        class info:
+            dbname, hostaddr, port = DB_NAME, "127.0.0.1", 55605
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def transaction(self):
+            return self
+
+        def execute(self, *_):
+            raise AssertionError("no statement may reach another database")
+
+    with pytest.raises(CredentialError, match="rolled back"):
+        copy_credentials(LiveTables(_frozen(tmp_path), LiveSource()), Connection,
+                         CredentialCodec("old", _keys()), execute=True)
+
+
+def test_the_live_copy_can_be_repeated_until_a_service_wrote(database, tmp_path, monkeypatch):
+    monkeypatch.setattr("tools.pg_rehearsal.credentials_copy.LIVE_DB_NAME", DB_NAME)
+    copy = lambda: copy_credentials(LiveTables(_frozen(tmp_path), LiveSource()), connect,
+                                    CredentialCodec("old", _keys()), execute=True)
+
+    def connect():
+        # A private journal: other tests share the real one.
+        conn = database()
+        conn.execute("CREATE TEMP TABLE reverse_journal ON COMMIT PRESERVE ROWS AS SELECT 1 AS position WHERE %s", (wrote,))
+        execute = conn.execute
+        conn.execute = lambda sql, *args: execute(sql.replace("dapier_v1.reverse_journal", "pg_temp.reverse_journal"), *args)
+        conn.commit()
+        return conn
+
+    wrote = False
+    assert copy() == copy() == {source: 2 for source in SOURCES}
+    wrote = True
+    with pytest.raises(CredentialError, match="rolled back"):
+        copy()
 
 
 def test_authenticated_binding_tampering_and_rotation():

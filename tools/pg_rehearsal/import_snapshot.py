@@ -52,6 +52,10 @@ MARK = "\ue000"
 ESCAPE = re.compile(MARK + "([E0]?)")
 
 
+# The rehearsal copy, and production, which takes only the paced load.
+TARGETS = ("dapier_rehearsal", "dapier")
+
+
 class ImportRejected(Exception):
     """Fixed diagnostic codes safe to print."""
 
@@ -551,7 +555,7 @@ def resume_source(conn, schema, source, count, batches, pacer):
 
 
 def load_paced(conn, descriptions, batches, pacer, schema="dapier_v1", progress=None):
-    require(conn.info.dbname == "dapier_rehearsal", "wrong-database")
+    require(conn.info.dbname in TARGETS, "wrong-database")
     items = sql.Identifier(schema, "items")
     baseline = sql.Identifier(schema, "snapshot_baseline")
     lock = conn.execute("SELECT hashtextextended(current_database() || ':' || %s, 0)",
@@ -649,6 +653,8 @@ def main():
     if args.paced:
         require(os.environ.get("PGHOST") and os.environ.get("PGPORT")
                 and os.environ["PGPORT"] != "55605", "paced-target-environment-required")
+    target = os.environ.get("PGDATABASE", TARGETS[0]) if args.paced else TARGETS[0]
+    require(target in TARGETS, "wrong-database")
     started = time.monotonic()
     ddb = boto3.client("dynamodb", region_name=args.region)
     descriptions = exports(ddb, sys.stdin, args.table_prefix)
@@ -666,7 +672,7 @@ def main():
             lambda desc: manifests(s3, desc), descriptions.values()
         ), strict=True))
     with ShardPool(args.workers) as pool, psycopg.connect(
-        dbname="dapier_rehearsal", autocommit=True
+        dbname=target, autocommit=True
     ) as conn:
         require(args.paced or staging_connection(conn), "use-paced-mode-outside-staging")
 
