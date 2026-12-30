@@ -93,8 +93,8 @@ BEGIN
     END IF;
 
     IF (SELECT count(*) FROM pg_indexes WHERE schemaname = 'dapier_v1'
-        AND indexname IN ('executions_run_id_idx', 'executions_workflow_started_idx',
-            'inbox_connector_received_idx', 'host_tasks_status_idx',
+        AND indexname IN ('executions_by_run_idx', 'executions_by_workflow_idx',
+            'inbox_by_connector_idx', 'host_tasks_by_status_idx',
             'executionstable_ttl_idx', 'triggerinboxtable_ttl_idx', 'cursorstable_ttl_idx',
             'audittable_ttl_idx', 'hosttaskstable_ttl_idx', 'grantstable_ttl_idx',
             'storagetable_ttl_idx', 'devicesessionstable_ttl_idx')) <> 12 THEN

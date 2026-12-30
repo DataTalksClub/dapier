@@ -80,20 +80,21 @@ LANGUAGE plpgsql AS $$
 DECLARE
     spec record;
 BEGIN
-    FOR spec IN SELECT * FROM (VALUES
-        ('executions_run_id_idx', 'executionstable',
-         '((item #>> ''{run_id,S}'') COLLATE "C")',
-         'item #>> ''{run_id,S}'' IS NOT NULL'),
-        ('executions_workflow_started_idx', 'executionstable',
-         '((item #>> ''{workflow_id,S}'') COLLATE "C", (item #>> ''{started_at,S}'') COLLATE "C")',
-         'item #>> ''{workflow_id,S}'' IS NOT NULL AND item #>> ''{started_at,S}'' IS NOT NULL'),
-        ('inbox_connector_received_idx', 'triggerinboxtable',
-         '((item #>> ''{connector,S}'') COLLATE "C", (item #>> ''{received_at,S}'') COLLATE "C")',
-         'item #>> ''{connector,S}'' IS NOT NULL AND item #>> ''{received_at,S}'' IS NOT NULL'),
-        ('host_tasks_status_idx', 'hosttaskstable',
-         '((item #>> ''{status,S}'') COLLATE "C")',
-         'item #>> ''{status,S}'' IS NOT NULL')
-    ) AS indexes(name, partition_name, keys, predicate)
+    -- The same expressions as src/dapier/postgres/table.py filters and sorts by.
+    -- Otherwise PostgreSQL reads and sorts every run of a workflow for one page.
+    FOR spec IN SELECT name, partition_name, (
+        SELECT format('(%s)', string_agg(
+            format('(dapier_v1.item_key(item, %L, nul_escaped) COLLATE "C")', attr), ', ' ORDER BY position))
+        FROM unnest(attrs) WITH ORDINALITY AS key(attr, position)
+    ) AS keys, (
+        SELECT string_agg(format('dapier_v1.item_key(item, %L, nul_escaped) IS NOT NULL', attr), ' AND ')
+        FROM unnest(attrs) AS attr
+    ) AS predicate FROM (VALUES
+        ('executions_by_run_idx', 'executionstable', ARRAY['run_id']),
+        ('executions_by_workflow_idx', 'executionstable', ARRAY['workflow_id', 'started_at']),
+        ('inbox_by_connector_idx', 'triggerinboxtable', ARRAY['connector', 'received_at']),
+        ('host_tasks_by_status_idx', 'hosttaskstable', ARRAY['status'])
+    ) AS indexes(name, partition_name, attrs)
     UNION ALL
     SELECT partition_name || '_ttl_idx', partition_name, '(ttl_epoch)', 'ttl_epoch IS NOT NULL'
     FROM unnest(ARRAY['executionstable', 'triggerinboxtable', 'cursorstable',

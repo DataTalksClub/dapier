@@ -477,13 +477,11 @@ class PgTable:
         index_keys = INDEXES[self.source, index] if index else ()
         order_keys = tuple(dict.fromkeys((*index_keys, *self.keys)))
         columns = dict(zip(self.keys, map(sql.Identifier, ["pk", "sk"])))
-        index_columns = {}
         where, params = [sql.SQL("source = %s")], [self.source]
         for name in index_keys:
             value = sql.SQL("dapier_v1.item_key(item, {}, nul_escaped)").format(sql.Literal(name))
             where.append(sql.SQL("{} IS NOT NULL").format(value))
             columns[name] = sql.SQL('({} COLLATE "C")').format(value)
-            index_columns[name] = sql.SQL('((item #>> {}) COLLATE "C")').format(sql.Literal(f"{{{name},S}}"))
         if key_expression is not None:
             ast = _condition(key_expression, names, values)
             terms = ast[1:] if ast[0] == "AND" else (ast,)
@@ -502,11 +500,7 @@ class PgTable:
                         or (name == valid_keys[0] and op != "=")):
                     raise ValueError("Unsupported key comparison")
                 compared.add(name)
-                escaped_value = _escape(value)
-                if name in index_columns and op == "=" and escaped_value == value:
-                    where.append(sql.SQL("{} = %s").format(index_columns[name]))
-                    params.append(value)
-                value = escaped_value
+                value = _escape(value)
                 if op == "begins_with":
                     where.append(sql.SQL("starts_with({}, %s)").format(columns[name]))
                 else:

@@ -9,10 +9,14 @@ import pytest
 psycopg = pytest.importorskip("psycopg")
 ConnectionPool = pytest.importorskip("psycopg_pool").ConnectionPool
 
+from boto3.dynamodb.conditions import Key
+from psycopg import sql
+
 from src.dapier import postgres, store
 from src.dapier.connections import credentials
 from src.dapier.postgres.credentials import CredentialCodec
 from src.dapier.postgres.expire import sweep
+from src.dapier.postgres.table import PgTable
 from tools.pg_rehearsal.journal_apply import suppress_reverse
 from tools.pg_rehearsal.reverse_apply import EXPIRY
 from tools.pg_rehearsal.test_journal import connect
@@ -96,6 +100,37 @@ def test_a_row_extended_while_the_sweep_runs_survives(database):
             assert not running.done()
         assert running.result(timeout=5) == {}
     assert "Item" in table.get_item(Key={"cursor_id": "busy"})
+
+
+@pytest.mark.parametrize("source, index, keys, name", [
+    ("ExecutionsTable", "runs-by-run-id", ("run_id",), "executions_by_run_idx"),
+    ("ExecutionsTable", "runs-by-workflow-started", ("workflow_id", "started_at"), "executions_by_workflow_idx"),
+    ("TriggerInboxTable", "by-connector-received", ("connector", "received_at"), "inbox_by_connector_idx"),
+    ("HostTasksTable", "by-status", ("status",), "host_tasks_by_status_idx"),
+])
+def test_index_queries_read_one_page_in_index_order(database, source, index, keys, name):
+    """A sort over the whole partition took over 20 s on a full-size copy."""
+    queries = []
+
+    class Recording:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def execute(self, statement, params):
+            queries.append((statement, params))
+            return database.execute(statement, params)
+
+    PgTable(source, Recording).query(
+        IndexName=index, KeyConditionExpression=Key(keys[0]).eq("x"), ScanIndexForward=False, Limit=50)
+    (statement, params), = queries
+    with database.transaction(force_rollback=True):
+        database.execute("SET LOCAL enable_seqscan = off; SET LOCAL enable_bitmapscan = off")
+        plan = "\n".join(line for line, in database.execute(sql.SQL("EXPLAIN ") + statement, params))
+    assert f"using {name}" in plan
+    assert "Incremental Sort" in plan or "Sort" not in plan or len(keys) == 1
 
 
 def test_the_sweeper_role_can_do_nothing_else(database):
