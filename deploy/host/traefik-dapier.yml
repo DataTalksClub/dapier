@@ -1,6 +1,6 @@
 # The public address of a Dapier host, as a Traefik file-provider configuration.
-# Replace API_ADDRESS with the address and port of src.dapier.postgres.api_server, and
-# the two certificate paths. Tested with Traefik 3.7 by tools/pg_rehearsal/test_address.py.
+# Replace API_ADDRESS with the address and port of src.dapier.postgres.api_server.
+# Traefik issues and renews the certificate with its resolver `letsencrypt`. Tested with Traefik 3.7 by tools/pg_rehearsal/test_address.py.
 http:
   routers:
     dapier:
@@ -10,6 +10,7 @@ http:
       service: dapier
       tls:
         options: dapier
+        certResolver: letsencrypt
       # Paths and queries hold hook tokens and sign-in codes. The API server writes its own
       # log without them.
       observability:
@@ -51,6 +52,3 @@ tls:
   options:
     dapier:
       minVersion: VersionTLS12
-  certificates:
-    - certFile: CERTIFICATE_FILE
-      keyFile: KEY_FILE

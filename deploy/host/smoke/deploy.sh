@@ -6,8 +6,9 @@ version=$1; folder=$2; here=$(cd "$(dirname "$0")" && pwd); export COMPOSE_PROJE
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=dapier.dtcdev.click -keyout "$folder/tls.key" -out "$folder/tls.crt" 2>/dev/null
 chmod 644 "$folder/tls.key"
 mkdir -p "$folder/route"
-sed -e 's#API_ADDRESS#dapier-api:8080#' -e 's#CERTIFICATE_FILE#/smoke/tls.crt#' -e 's#KEY_FILE#/smoke/tls.key#' \
-    "$here/../traefik-dapier.yml" > "$folder/route/dapier.yml"
+# A test has no resolver, so it brings its own certificate.
+sed -e 's#API_ADDRESS#dapier-api:8080#' -e '/certResolver:/d' "$here/../traefik-dapier.yml" > "$folder/route/dapier.yml"
+printf '  certificates:\n    - certFile: /smoke/tls.crt\n      keyFile: /smoke/tls.key\n' >> "$folder/route/dapier.yml"
 docker run -d --name dapier-smoke-proxy --network dapier-smoke --network-alias dapier.dtcdev.click -v "$folder:/smoke:ro" traefik:v3.7 \
     --entrypoints.http.address=:80 --entrypoints.https.address=:443 --providers.file.directory=/smoke/route >/dev/null
 address=$(docker inspect dapier-smoke-proxy --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')

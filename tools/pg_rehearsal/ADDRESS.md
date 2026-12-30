@@ -39,8 +39,10 @@ the files, then prove them without DNS:
 
     curl --resolve dapier.dtcdev.click:443:HOST_IP https://dapier.dtcdev.click/health
 
-Traefik does not renew a certificate that comes from files. Move to its own resolver
-after the change, or renew by hand within 90 days.
+Traefik does not renew a certificate that comes from files. After the change, move to its own
+resolver, as [traefik-dapier.yml](../../deploy/host/traefik-dapier.yml) has it: add `certResolver`
+and remove the files. On 30 December 2026 callers got certificate errors for about 14 seconds,
+until Traefik had the new certificate, so choose a quiet moment.
 
 ## Change, inside the cutover window
 

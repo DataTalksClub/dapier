@@ -74,6 +74,15 @@ other service and removes `dapier-api-next`. A stopping API answers whoever has 
 service does too, and new callers wait up to 10 seconds for the next one. If the new API does
 not start, nothing changes.
 
+## Certificates
+
+- **Public address.** Traefik renews it 30 days before it ends. Nothing to do.
+- **AWS.** `renew-certificates.sh SSH_HOST CA_FOLDER` runs every day on the machine that holds the
+  CA, never on the host. Below 45 days it signs new certificates for the same keys, installs them
+  and opens an AWS session with each. If AWS refuses one, the old one goes back and the script
+  fails. `--force` renews now. Nothing restarts: a service reads the file at its next AWS session.
+  The CA itself ends after 5 years, and a new one needs a new trust anchor.
+
 ## Smoke test
 
     deploy/host/smoke/run.sh COMMIT /absolute/new/folder

@@ -108,10 +108,11 @@ def proxy(tmp_path):
     def start(upstream):
         plain, tls, name = free_port(), free_port(), f"dapier-address-{uuid.uuid4().hex[:8]}"
         text = CONFIG.read_text()
-        for word, value in {"API_ADDRESS": f"127.0.0.1:{upstream}", "CERTIFICATE_FILE": "/rehearsal/cert.pem",
-                            "KEY_FILE": "/rehearsal/key.pem"}.items():
-            assert text.count(f"{word}\n") == 1
-            text = text.replace(f"{word}\n", f"{value}\n")
+        # A test has no resolver, so it brings its own certificate.
+        for line, value in {"API_ADDRESS\n": f"127.0.0.1:{upstream}\n", "        certResolver: letsencrypt\n": ""}.items():
+            assert text.count(line) == 1
+            text = text.replace(line, value)
+        text += "  certificates:\n    - certFile: /rehearsal/cert.pem\n      keyFile: /rehearsal/key.pem\n"
         (tmp_path / "dapier.yml").write_text(text)
         names.append(name)
         subprocess.run(["docker", "run", "-d", "--name", name, "--network", "host", "--user", f"{os.getuid()}:{os.getgid()}",
