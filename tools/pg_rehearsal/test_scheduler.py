@@ -125,6 +125,19 @@ def messages(connection):
 
 
 @STAGING_ONLY
+def test_restart_late_in_the_minute_enqueues_the_latest_poll_tick_once(database):
+    tick = fixed_time(8, 21, 4)
+    install(database, ("poll", "restart", "rate(1 minute)", tick - 3 * MINUTE, True))
+    scheduler = Scheduler(database, cron_window=WINDOW, clock=lambda: tick + timedelta(seconds=31))
+
+    assert scheduler.tick()["enqueued"] == 1
+    assert scheduler.tick()["enqueued"] == 0
+    assert messages(database) == [
+        ({"trigger": "poll", "poll_id": PREFIX + "restart", "time": tick.isoformat()},),
+    ]
+
+
+@STAGING_ONLY
 def test_two_schedulers_enqueue_each_enabled_tick_once(database):
     now = fixed_time(8, 21, 10)
     anchor = fixed_time(7, 56)

@@ -181,7 +181,8 @@ decides on exactly those. The poller accepts nothing over HTTP.
 **Scheduler.** One process reads the poll and schedule tables, computes due
 times in UTC and claims `(rule, due_at)`. Cron rules, and rates longer than the
 catch-up window of 15 minutes, run once for the latest tick missed inside it. Shorter
-rates wait for their next tick. A rate counts from the last save of its trigger, not
+rates can enqueue their latest tick up to one minute late, which gives the scheduler
+time to resume after a restart. A rate counts from the last save of its trigger, not
 from when EventBridge last fired, so its first run can come earlier or later.
 A failed occurrence can be claimed again at once, so the scheduler must limit
 it to three attempts with backoff, as Lambda does for asynchronous invokes.

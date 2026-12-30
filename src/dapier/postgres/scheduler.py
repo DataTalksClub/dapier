@@ -33,7 +33,7 @@ def latest_due(expression, now, anchor, *, cron_window, rate_grace):
         period = timedelta(seconds=schedule)
         periods = (now - anchor) // period
         due = anchor + periods * period
-        # A short rate just waits for its next tick. A long one must not lose a day.
+        # Give short rates time to resume after a restart. A long one must not lose a day.
         late = max(rate_grace, cron_window) if period > cron_window else rate_grace
         return due if periods > 0 and now - due <= late else None
 
@@ -55,9 +55,9 @@ def enqueue_tick(connection, rule, due, payload):
 class Scheduler:
     def __init__(
         self, connection, *, cron_window, clock=lambda: datetime.now(timezone.utc),
-        rate_grace=timedelta(seconds=30), retry_delay=timedelta(seconds=60), enqueue=enqueue_tick,
+        rate_grace=timedelta(minutes=1), retry_delay=timedelta(seconds=60), enqueue=enqueue_tick,
     ):
-        if cron_window <= timedelta(0) or not timedelta(0) <= rate_grace < timedelta(minutes=1):
+        if cron_window <= timedelta(0) or not timedelta(0) <= rate_grace <= timedelta(minutes=1):
             raise ValueError("Invalid cron catch-up window or rate grace")
         if retry_delay <= timedelta(0):
             raise ValueError("Positive retry delay is required")
