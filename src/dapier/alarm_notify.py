@@ -17,12 +17,19 @@ import json
 
 
 def handler(event, context=None):
+    from .engine.notify import operator_recipients
+
+    body, subject = _summarize(event, operator_recipients()[0])
+    return {"notified": send(subject, body)}
+
+
+def send(subject, body):
+    """One mail to the operator inboxes."""
     from .engine.actions.email import ses_body
     from .engine.notify import operator_recipients, operator_sender, ses_client
 
     sender = operator_sender()
     recipients = operator_recipients()
-    body, subject = _summarize(event, recipients[0])
     ses_client().send_email(
         Source=sender,
         Destination={"ToAddresses": recipients},
@@ -31,7 +38,7 @@ def handler(event, context=None):
             "Body": ses_body(body),
         },
     )
-    return {"notified": recipients}
+    return recipients
 
 
 def _summarize(event, sender):

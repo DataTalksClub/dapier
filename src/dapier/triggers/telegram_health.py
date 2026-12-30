@@ -52,6 +52,7 @@ runs it explicitly through ``dapier webhooks telegram-health --repair``.
 import logging
 from datetime import datetime, timezone
 
+from .. import store
 from ..connections.providers import telegram_api
 
 logger = logging.getLogger(__name__)
@@ -420,9 +421,7 @@ def summary(rows):
 
 def _put_metric(failing, cloudwatch=None):
     if cloudwatch is None:
-        import boto3
-
-        cloudwatch = boto3.client("cloudwatch")
+        cloudwatch = store.metrics()
     cloudwatch.put_metric_data(Namespace=METRIC_NAMESPACE, MetricData=[
         {"MetricName": METRIC_NAME, "Value": float(failing), "Unit": "Count"},
     ])

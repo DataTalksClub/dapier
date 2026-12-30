@@ -29,14 +29,14 @@ from src.dapier.postgres import worker
 from tools.pg_rehearsal import staging
 from tools.pg_rehearsal.scratch import ROLES, install_access, restricted
 
-DATABASE = "dapier_api_rehearsal_db"
+DATABASES = "dapier_api_rehearsal_db", "dapier_alarm_rehearsal_db"  # test_alarms.py may run at the same time
 HERE = Path(__file__).parent
 CREDENTIAL_KEYS = ("oauth#", "poll#", "seen#poll#", "seen#hook#", "system:hub-sessions", "other#")
 
 
 @pytest.fixture
 def database(monkeypatch, tmp_path):
-    if (os.getenv("PGDATABASE") != DATABASE or os.getenv("PGHOST") != "127.0.0.1" or os.getenv("PGPORT") != "55605"):
+    if (os.getenv("PGDATABASE") not in DATABASES or os.getenv("PGHOST") != "127.0.0.1" or os.getenv("PGPORT") != "55605"):
         pytest.skip("load the dedicated services rehearsal database environment")
     monkeypatch.setattr(os, "environ", dict(os.environ))
     # A child process gets this environment. No AWS call can leave the machine.
@@ -356,7 +356,9 @@ def test_the_clock_jobs_run_once_and_failures_are_retried(database, tmp_path):
     assert states() == {**{name: ("done", 1, None) for name in clock_jobs.JOBS}, "clean-up": ("done", 1, None),
                         "broken": ("failed", 1, "failed"), "hanging": ("failed", 1, "timed out")}
     sent = calls.read_text().split()
-    assert sent.count("ses.send_email") == 1 and "cloudwatch.put_metric_data" in sent
+    assert sent.count("ses.send_email") == 1 and not any(name.startswith("cloudwatch") for name in sent)
+    assert {name for name, in database.execute("SELECT name FROM dapier_v1.metrics").fetchall()} == {
+        "EmailSenderPolicyRefused", "TelegramWebhookUnhealthy"}
     # The clock moves past each retry delay. Finished jobs do not run again.
     database.execute("UPDATE dapier_v1.schedule_occurrences SET finished_at = %s WHERE state = 'failed'", (clock[0],))
     settle()

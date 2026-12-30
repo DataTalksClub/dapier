@@ -4,7 +4,8 @@
 -- passes their names. A service that is not named is left as it is:
 --   SET dapier.worker_role = 'dapier_worker';      also api, dropbox, jobs, scheduler, bridge
 -- The table owner and superusers bypass these policies: no service may log in
--- as the owner. Run it after schema.sql, queue.sql, service.sql and expiry.sql.
+-- as the owner. Run it after schema.sql, queue.sql, service.sql, expiry.sql
+-- and alarms.sql. The alarm service uses the role of the clock jobs.
 BEGIN;
 
 ALTER TABLE dapier_v1.items ENABLE ROW LEVEL SECURITY;
@@ -117,7 +118,12 @@ BEGIN
                             dapier_v1.authorize_scheduler_tick() TO %I', role);
         ELSIF service = 'jobs' THEN
             EXECUTE format('GRANT EXECUTE ON FUNCTION dapier_v1.delete_expired(integer),
-                            dapier_v1.delete_finished(integer) TO %I', role);
+                            dapier_v1.delete_finished(integer), dapier_v1.alarm_readings(),
+                            dapier_v1.delete_old_metrics() TO %I', role);
+            EXECUTE format('GRANT SELECT, INSERT, UPDATE ON dapier_v1.alarms, dapier_v1.alarm_check TO %I', role);
+        END IF;
+        IF service IN ('worker', 'jobs') THEN
+            EXECUTE format('GRANT EXECUTE ON FUNCTION dapier_v1.record_metric(text, double precision) TO %I', role);
         END IF;
     END LOOP;
 END;

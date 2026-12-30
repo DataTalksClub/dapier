@@ -15,7 +15,7 @@ import time
 import psycopg
 
 from ..jobs import JOBS, Job
-from . import connect, install, open_key_file
+from . import alarms, connect, install, open_key_file
 from .credentials import KeyFileError
 from .expire import clean
 from .scheduler import latest_due, until_stopped
@@ -36,7 +36,13 @@ class CleanUp(Job):
             return clean(connection)
 
 
-ALL = {**JOBS, "clean-up": CleanUp("rate(5 minutes)", "", 60)}
+class AlarmWatch(Job):
+    def run(self):
+        with connect() as connection:
+            return alarms.watch(connection)
+
+
+ALL = {**JOBS, "clean-up": CleanUp("rate(5 minutes)", "", 60), "alarm-watch": AlarmWatch("rate(5 minutes)", "", 60)}
 
 
 class Runner:

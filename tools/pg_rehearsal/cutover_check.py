@@ -13,7 +13,8 @@ from pathlib import Path
 from src.dapier.postgres.credentials import KeyFileError, check as open_credentials, load_codec
 
 FUNCTIONS = ("queue_claim", "event_queue_claim", "queue_send", "render_claim", "record_reverse_journal",
-             "delete_expired", "delete_finished", "service_send", "schedule_rules")
+             "delete_expired", "delete_finished", "service_send", "schedule_rules",
+             "record_metric", "alarm_readings")
 CREDENTIAL_TABLES = ("CredentialsTable", "ApiTokensTable", "DeviceSessionsTable")
 # DynamoDB exports an incremental window of 15 minutes to 24 hours.
 WINDOW = timedelta(minutes=15), timedelta(hours=24)

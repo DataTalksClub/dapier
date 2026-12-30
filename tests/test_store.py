@@ -24,6 +24,7 @@ def clean(monkeypatch):
     monkeypatch.delenv("DAPIER_STORE", raising=False)
     monkeypatch.setattr(store, "_factory", None)
     monkeypatch.setattr(store, "_queue", None)
+    monkeypatch.setattr(store, "_metrics", None)
     monkeypatch.setattr(boto3, "resource", lambda name: Factory(name))
     for setting in ("CREDENTIALS_TABLE", "API_TOKENS_TABLE", "DEVICE_SESSIONS_TABLE"):
         monkeypatch.setenv(setting, setting.lower())
@@ -101,9 +102,19 @@ def test_the_queue_is_sqs_unless_postgresql_is_installed(monkeypatch):
     monkeypatch.setenv("DAPIER_STORE", "postgres")
     with pytest.raises(RuntimeError, match="not installed"):
         store.queue()
-    queue = object()
-    store.use(object(), queue)
-    assert store.queue() is queue
+    with pytest.raises(RuntimeError, match="not installed"):
+        store.metrics()
+    queue, metrics = object(), object()
+    store.use(object(), queue, metrics)
+    assert store.queue() is queue and store.metrics() is metrics
+
+
+def test_only_the_store_makes_a_metrics_client(monkeypatch):
+    monkeypatch.setattr("boto3.client", lambda name: f"client {name}")
+    assert store.metrics() == "client cloudwatch"
+    root = Path(__file__).parent.parent
+    assert [path.name for path in (root / "src").rglob("*.py") if path.name != "store.py"
+            and re.search(r"""client\(["']cloudwatch""", path.read_text(encoding="utf-8"))] == []
 
 
 @pytest.mark.parametrize("module", [schedule_triggers, poll_triggers])

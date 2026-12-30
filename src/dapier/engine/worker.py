@@ -133,9 +133,9 @@ def _note_email_event():
     email.
     """
     try:
-        import boto3
+        from .. import store
 
-        boto3.client("cloudwatch").put_metric_data(
+        store.metrics().put_metric_data(
             Namespace="Dapier/Triggers",
             MetricData=[{"MetricName": "EmailEventsReceived",
                          "Value": 1, "Unit": "Count"}])

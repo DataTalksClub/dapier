@@ -30,4 +30,5 @@ def install_access(connection, *services):
     if connection.info.transaction_status:
         connection.commit()
     connection.autocommit = True
-    connection.execute((HERE / "access.sql").read_text())
+    for name in ("alarms", "access"):
+        connection.execute((HERE / f"{name}.sql").read_text())

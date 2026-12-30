@@ -15,6 +15,7 @@ from psycopg.pq import TransactionStatus
 
 from .. import store
 from .credentials import CredentialDynamo, check, load_codec
+from .metrics import PgMetrics
 from .queue import PgQueue, name_queues, trust_local_senders
 from .table import KEYS
 
@@ -83,7 +84,7 @@ def open_key_file(path, connect=connect):
 
 
 def install(codec, connect=connect):
-    """Serve every table and queue from PostgreSQL. ``connect`` may be a pool's ``connection``.
+    """Serve every table, queue and metric from PostgreSQL. ``connect`` may be a pool's ``connection``.
 
     A service that needs no credentials passes None, and its credentials table then
     refuses every call.
@@ -92,4 +93,4 @@ def install(codec, connect=connect):
     os.environ.update({setting(source): source for source in KEYS})
     name_queues()
     trust_local_senders()
-    store.use(CredentialDynamo(connect, codec), PgQueue(connect))
+    store.use(CredentialDynamo(connect, codec), PgQueue(connect), PgMetrics(connect))

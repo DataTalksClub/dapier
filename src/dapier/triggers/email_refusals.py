@@ -54,7 +54,6 @@ def signal(event, *, table_ref=None, cloudwatch=None, now=None):
     so the worker retries instead of silently losing the operator signal.
     """
     from botocore.exceptions import ClientError
-    import boto3
 
     route = email_from.route_name(event)
     owners = sorted({row["workflow"] for row in email_triggers.managed_routes()
@@ -71,7 +70,7 @@ def signal(event, *, table_ref=None, cloudwatch=None, now=None):
         return 0
 
     table = table_ref if table_ref is not None else store.table("CURSORS_TABLE")
-    cloudwatch = cloudwatch if cloudwatch is not None else boto3.client("cloudwatch")
+    cloudwatch = cloudwatch if cloudwatch is not None else store.metrics()
     now = int(time.time()) if now is None else int(now)
     emitted = 0
     for sender in senders or ["unknown"]:
@@ -166,7 +165,6 @@ def alarm_details(changed_at=None, *, table_ref=None):
 
 def heartbeat(event, context):
     """Keep the refusal metric dense without changing its hourly Sum."""
-    import boto3
-    boto3.client("cloudwatch").put_metric_data(
+    store.metrics().put_metric_data(
         Namespace="Dapier/Triggers", MetricData=[{
             "MetricName": METRIC, "Value": 0, "Unit": "Count"}])

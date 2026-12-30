@@ -9,6 +9,7 @@ import os
 SETTING = "DAPIER_STORE"
 _factory = None
 _queue = None
+_metrics = None
 
 
 def _kind():
@@ -18,12 +19,12 @@ def _kind():
     return kind
 
 
-def use(factory, queue=None):
-    """Install the PostgreSQL store: an object with ``Table(name)`` and one with ``send_message``."""
-    global _factory, _queue
+def use(factory, queue=None, metrics=None):
+    """Install the PostgreSQL store: objects with ``Table(name)``, ``send_message`` and ``put_metric_data``."""
+    global _factory, _queue, _metrics
     if _kind() != "postgres":
         raise RuntimeError(f"{SETTING}=postgres is required to use the PostgreSQL store")
-    _factory, _queue = factory, queue
+    _factory, _queue, _metrics = factory, queue, metrics
 
 
 def database():
@@ -52,6 +53,17 @@ def queue():
     if _queue is None:
         raise RuntimeError("The PostgreSQL queue is selected but not installed")
     return _queue
+
+
+def metrics():
+    """Something with CloudWatch's ``put_metric_data``, for the metrics that alarms watch."""
+    if _kind() == "dynamodb":
+        import boto3
+
+        return boto3.client("cloudwatch")
+    if _metrics is None:
+        raise RuntimeError("The PostgreSQL metrics are selected but not installed")
+    return _metrics
 
 
 def owns_schedules():

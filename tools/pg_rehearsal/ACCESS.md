@@ -51,8 +51,10 @@ replaced that function, which is acceptable in a test and not in production.
    behind the same `send_message`. A test fails if a module makes an SQS client itself.
    On PostgreSQL there are no EventBridge rules: the scheduler reads the trigger tables,
    so saving, pausing or deleting a trigger is enough.
-4. **Entry points on the host.** Application code: `api_server`, `scheduler` and `jobs`
-   in `src/dapier/postgres`. Still staging tools: worker, call service, renderer, bridge.
+4. **Entry points on the host.** All in `src/dapier/postgres`: `worker`, `worker_calls`,
+   `render_worker`, `bridge`, `api_server`, `scheduler`, `jobs` and `alarms`. They contain no
+   test code. `staging.py` runs them with fake AWS clients and a closed network.
+5. **Metrics.** `store.metrics()` returns CloudWatch, or a small table behind the same call.
 
 ### API server
 
@@ -68,6 +70,24 @@ YouTube renewal, refusal heartbeat, both digests and the Telegram check. The run
 the clean-up of expired rows and handled messages. Each run has a time limit and three
 attempts, and two runners never repeat one. The DynamoDB backup is not among them:
 PostgreSQL has its own.
+
+### Alarms
+
+`alarms` replaces the CloudWatch alarms, with the same limits. It checks once a minute and
+mails a change once, through SES, to the same operator addresses.
+
+| Alarm | On AWS today |
+|---|---|
+| Oldest message 30 minutes, 100 waiting | EventQueue only. On the host all three queues, because a stopped worker is possible there |
+| Dead letters, worker errors | Same. A further dead letter is mailed again, where AWS stays silent |
+| Clock jobs | On the first error. Here after the third attempt |
+| No mail for 12 hours, refused senders, Telegram | Same |
+| Job runner stopped, a schedule that did not fire | New. EventBridge does not need them |
+| Backup | Not here: it belongs to the PostgreSQL backups |
+
+A failed mail is tried again a minute later. The job runner checks that the alarm service
+still runs, and the alarm service checks the job runner. If the whole host or the database
+is gone, neither can mail: the outside probes of `/health` and of PostgreSQL cover that.
 
 Rehearsed on synthetic rows, with the application's own functions unchanged: provider
 credentials, OAuth clients, versioned token refresh, API tokens and device sessions
@@ -148,7 +168,7 @@ queues that move to PostgreSQL.
 | `dynamodb:GetItem`, `kms:Decrypt` | Team secrets table, the four existing secret names | none |
 | `ses:SendEmail`, `ses:SendRawEmail` | Verified identities, `ses:FromAddress` limited to known senders | tighter, today `*` |
 | `sts:GetWebIdentityToken` | Audience Anthropic, RS256, at most 900 s | none |
-| `cloudwatch:PutMetricData` | Namespace `Dapier/Triggers` | tighter, until the alarms move |
+| `cloudwatch:PutMetricData` | Namespace `Dapier/Triggers` | not needed on the host: metrics go to PostgreSQL |
 
 The bridge gets its own certificate and a role that can only receive and delete on
 the inbound queue. The API and daily jobs get their own as well.
@@ -189,7 +209,7 @@ Off Lambda, these run in a small service next to the worker, with the worker's
 identity, on a local socket that only the API user can open. It keeps the same three
 operations and refuses the rest.
 
-`rpc_service.py` does this in staging. The API uses it when `WORKER_RPC_SOCKET` is set,
+`worker_calls` does this. The API uses it when `WORKER_RPC_SOCKET` is set,
 and does not fall back to Lambda if it fails.
 
 - **Caller:** the socket is open to its owner and group only, and the service also
@@ -199,7 +219,7 @@ and does not fall back to Lambda if it fails.
 - **Load:** four requests run at once and the rest wait. A stop finishes running ones.
 - **Start:** it refuses to serve if any stored credential cannot be opened.
 
-Before production: remove the staging network block and use the real AWS session. The
+Before production: run it with the real AWS session. The
 API's own request limit must be longer than the slowest call it waits for.
 
 ### Rendering
@@ -207,10 +227,10 @@ API's own request limit must be longer than the slowest call it waits for.
 The renderer runs Chromium without its own sandbox on HTML from outside emails. On
 Lambda a virtual machine surrounds it. On a host the work is split in two:
 
-- **Render box** (`render_box.py`, `render.Dockerfile`): a container with no network,
+- **Render box** (`src/dapier/render_box.py`, `deploy/host/render-box.Dockerfile`): a container with no network,
   no credentials, no database and a read-only disk. It gets HTML and page options over
   a local socket and returns the document. One request at a time, 120 s at most.
-- **Render worker** (`render_service.py`): claims RenderQueue, reads and writes the
+- **Render worker** (`render_worker`): claims RenderQueue, reads and writes the
   files, sends the completion. It never opens the HTML in a browser and needs no access
   to Docker. Its database role can call four functions (`render.sql`) and read no table.
   Its AWS role needs only the render artifacts bucket.
@@ -223,7 +243,7 @@ banner-generator `b9b53cb` (5 November 2026), so a newly built image fails every
 job. The worker gives the renderer a hash and keeps the real ID in the file metadata and
 the completion.
 
-Before production: replace the staging adapter with a real S3 session, and compare
+Before production: run it with a real S3 session, and compare
 documents from the new image with those from the live one, whose source is not in the
 repository's history.
 
