@@ -62,6 +62,18 @@ def test_exchange_error_reports_http_status_without_assertion():
     assert 'HTTP 401' in str(error.value)
 
 
+def test_raised_http_error_reports_its_status_without_assertion():
+    import urllib.error
+    sts = Mock()
+    sts.get_web_identity_token.return_value = {'WebIdentityToken': 'secret-jwt'}
+    http = Mock(side_effect=urllib.error.HTTPError(
+        plugin.ANTHROPIC_URL + '/oauth/token', 401, 'secret-jwt', {}, None))
+    with pytest.raises(ValueError) as error:
+        plugin.authenticate(WIF, http=http, sts=sts)
+    assert 'secret-jwt' not in str(error.value)
+    assert 'HTTP 401' in str(error.value)
+
+
 @pytest.mark.parametrize('config', [{}, {**KEY, 'api_key': ''}, {**WIF, 'workspace_id': ''},
     {**WIF, 'api_key': 'secret'}, {**WIF, 'base_url': 'https://other.example/v1'},
     {**KEY, 'base_url': 'http://other.example'}, {**KEY, 'headers': {'Authorization': 'other'}}])

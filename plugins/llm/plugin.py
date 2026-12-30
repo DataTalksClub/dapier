@@ -96,9 +96,12 @@ def authenticate(config, *, http=None, sts=None, now=None):
                 f'(HTTP {status}); check the federation rule matches the worker identity subject')
     except ValueError:
         raise
-    except Exception:
-        # HTTP exceptions can include tokens or assertions. Do not echo them.
-        raise ValueError('Anthropic OIDC authentication failed at token exchange; '
+    except Exception as exc:
+        # HTTP exceptions can include tokens or assertions. Do not echo them;
+        # urllib raises HTTPError on non-200, so keep only its status code.
+        code = getattr(exc, 'code', None)
+        detail = f' (HTTP {code})' if isinstance(code, int) else ''
+        raise ValueError('Anthropic OIDC authentication failed at token exchange' + detail + '; '
             'check the federation rule and worker identity') from None
     _cache[cache_key] = (token, stamp + lifetime)
     return token
