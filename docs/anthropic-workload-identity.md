@@ -238,7 +238,7 @@ verify API authentication without generating paid inference.
 - Missing SDK method: update the packaged SDK and select regional STS.
 - Exchange denied: inspect the Console's **Authentication events**; compare
   issuer, exact subject, audience, workspace membership and resource IDs.
-<  After a worker-role change (for example the Lambda-to-host cutover), the
+  After a worker-role change (for example the Lambda-to-host cutover), the
   old rule's exact subject no longer matches: mint a token from the new
   worker, read its `sub`, and give that role its own rule and service
   account, as in [Host worker](#host-worker-contabo-b-since-2026-12-30).
