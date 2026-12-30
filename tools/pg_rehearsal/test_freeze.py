@@ -237,3 +237,35 @@ def test_verify_requires_refreeze_when_rules_change(fixture):
     assert control.run("freeze", **APPROVAL)["fenced_at"] > old_timestamp
     finish_unfreeze(control)
     assert aws.rules["dapier-poll-late"] == "ENABLED"
+
+
+def test_release_returns_only_the_mail_intake_and_alarms(fixture):
+    stack, control = fixture
+    mail, alarms = "rehearsal-EmailIngressFunction-A1", "rehearsal-AlarmNotifyFunction-B2"
+    stack.reserved.update({mail: None, alarms: 5})
+    settings = stack.snapshot()
+    with pytest.raises(FreezeError, match="Missing freeze state"):
+        control.run("release", **APPROVAL)
+    control.run("freeze", **APPROVAL)
+    with pytest.raises(FreezeError, match="--execute"):
+        control.run("release")
+    for _ in range(2):
+        assert control.run("release", **APPROVAL) == {"released": [alarms, mail]}
+    assert (stack.reserved[mail], stack.reserved[alarms]) == (None, 5)
+    assert {name: value for name, value in stack.reserved.items() if name not in (mail, alarms)} == dict.fromkeys(
+        ("ingress", "worker", "idle"), 0)
+    assert set(stack.rules.values()) == {"DISABLED", "ENABLED"} and set(stack.mappings.values()) == {"Disabled"}
+    # The window for proving a freeze second is over, but the way back stays open.
+    for command in ("verify", "freeze"):
+        with pytest.raises(FreezeError):
+            control.run(command, **APPROVAL)
+    finish_unfreeze(control)
+    assert stack.snapshot() == settings
+
+
+def test_release_refuses_a_stack_without_the_intake(fixture):
+    stack, control = fixture
+    control.run("freeze", **APPROVAL)
+    with pytest.raises(FreezeError, match="missing"):
+        control.run("release", **APPROVAL)
+    assert stack.reserved["ingress"] == 0

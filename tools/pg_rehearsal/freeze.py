@@ -63,6 +63,12 @@ def _state_lock(path, *, exclusive):
         yield
 
 
+# These write no table. They must run again once PostgreSQL is open: the first puts mail that
+# SES stored in S3 on the queue, and AWS drops an event it could not deliver for six hours.
+# The second mails CloudWatch alarms.
+RELEASED = ("EmailIngressFunction", "AlarmNotifyFunction")
+
+
 def _minute_after(second):
     return (int(second) // 60 + 1) * 60
 
@@ -130,8 +136,8 @@ class WriterFreeze:
                 "rules": rules, "tables": tables}
 
     def run(self, command="plan", *, execute=False, confirm_stack=None, quiet_minutes=5):
-        mutating = command in {"freeze", "unfreeze"}
-        if command not in {"plan", "freeze", "verify", "unfreeze"}:
+        mutating = command in {"freeze", "release", "unfreeze"}
+        if command not in {"plan", "freeze", "verify", "release", "unfreeze"}:
             raise FreezeError("Unknown command")
         if mutating and (not execute or confirm_stack != self.stack):
             raise FreezeError("Mutation requires --execute and --confirm-stack with the stack name")
@@ -139,7 +145,7 @@ class WriterFreeze:
             raise FreezeError("quiet-minutes must be positive")
         if self.client("sts").get_caller_identity()["Account"] != SANDBOX_ACCOUNT:
             raise FreezeError("Only the sandbox account is allowed")
-        if command in {"verify", "unfreeze"} and not self.path.is_file():
+        if command in {"verify", "release", "unfreeze"} and not self.path.is_file():
             raise FreezeError("Missing freeze state file")
         lock = nullcontext() if command == "plan" else _state_lock(self.path, exclusive=mutating)
         with lock:
@@ -160,6 +166,8 @@ class WriterFreeze:
                 return self._freeze(state, current)
             if command == "verify":
                 return self._verify(state, current, quiet_minutes)
+            if command == "release":
+                return self._release(state, current)
             return self._unfreeze(state, current)
 
     def _freeze(self, state, current):
@@ -268,6 +276,30 @@ class WriterFreeze:
         if seen != expected:
             raise FreezeError("CloudWatch did not complete every metric series")
 
+    def _release(self, state, current):
+        """After opening only. A freeze second can no longer be verified from here on."""
+        if state["phase"] not in {"frozen", "opened"}:
+            raise FreezeError("Only a completed freeze can release its mail intake")
+        self._check_inventory(state["original"], current)
+        names = [name for name in sorted(current["functions"]) if any(f"-{part}-" in name for part in RELEASED)]
+        if len(names) != len(RELEASED):
+            raise FreezeError("The mail intake or alarm function is missing from the stack")
+        state["phase"] = "opened"
+        _snapshot(self.path, state)
+        for name in names:
+            self._restore_function(name, state["original"], current)
+        return {"released": names}
+
+    def _restore_function(self, name, original, current):
+        reserved = original["functions"][name]["reserved"]
+        if current["functions"][name]["reserved"] == reserved:
+            return
+        aws_lambda = self.client("lambda")
+        if reserved is None:
+            aws_lambda.delete_function_concurrency(FunctionName=name)
+        else:
+            aws_lambda.put_function_concurrency(FunctionName=name, ReservedConcurrentExecutions=reserved)
+
     def _unfreeze(self, state, current):
         original = state["original"]
         self._check_inventory(original, current)
@@ -277,14 +309,8 @@ class WriterFreeze:
         _snapshot(self.path, state)
         aws_lambda = self.client("lambda")
         events = self.client("events")
-        for name, config in sorted(original["functions"].items(), reverse=True):
-            reserved = config["reserved"]
-            if current["functions"][name]["reserved"] == reserved:
-                continue
-            if reserved is None:
-                aws_lambda.delete_function_concurrency(FunctionName=name)
-            else:
-                aws_lambda.put_function_concurrency(FunctionName=name, ReservedConcurrentExecutions=reserved)
+        for name in sorted(original["functions"], reverse=True):
+            self._restore_function(name, original, current)
         pending = False
         for mapping, desired in sorted(original["mappings"].items(), reverse=True):
             observed = current["mappings"][mapping]
@@ -305,7 +331,7 @@ class WriterFreeze:
 
 def main(argv=None, *, client=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", nargs="?", default="plan", choices=("plan", "freeze", "verify", "unfreeze"))
+    parser.add_argument("command", nargs="?", default="plan", choices=("plan", "freeze", "verify", "release", "unfreeze"))
     parser.add_argument("--stack", required=True)
     parser.add_argument("--region", default="eu-west-1")
     parser.add_argument("--state", type=Path, default=Path("writer-freeze.json"))
