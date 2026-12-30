@@ -19,6 +19,7 @@ from src.dapier.connections import credentials
 from src.dapier.postgres.credentials import CredentialCodec
 from src.dapier.postgres.expire import sweep
 from src.dapier.postgres.table import PgDynamo, PgTable
+from src.dapier.triggers import poll_status
 from tools.pg_rehearsal.journal_apply import suppress_reverse
 from tools.pg_rehearsal.reverse_apply import EXPIRY
 from tools.pg_rehearsal.test_journal import connect
@@ -64,6 +65,16 @@ def test_a_pool_serves_concurrent_calls_and_credentials_stay_encrypted(database)
     stored, = database.execute("SELECT string_agg(item::text, '') FROM dapier_v1.items").fetchone()
     journal, = database.execute("SELECT string_agg(new_image::text, '') FROM dapier_v1.reverse_journal").fetchone()
     assert "plain-secret" not in stored + journal
+
+
+def test_failed_poll_checks_are_counted_and_a_good_one_clears_them(database):
+    poll_status.record("orders", found=1, table_ref=PgTable("CursorsTable", connect))
+    for error in ("HTTP 500", "HTTP 502"):
+        assert poll_status.record("orders", error=error, table_ref=PgTable("CursorsTable", connect))
+    status = poll_status.get("orders", table_ref=PgTable("CursorsTable", connect))
+    assert (status["failures"], status["last_error"], status["last_new_count"]) == (2, "HTTP 502", 1)
+    assert poll_status.record("orders", table_ref=PgTable("CursorsTable", connect))
+    assert poll_status.get("orders", table_ref=PgTable("CursorsTable", connect))["failures"] == 0
 
 
 def test_only_expired_rows_go_and_the_rollback_journal_records_them(database):

@@ -66,7 +66,7 @@ COMPARISONS = {
     "=": operator.eq, "<>": operator.ne, "<": operator.lt, "<=": operator.le,
     ">": operator.gt, ">=": operator.ge,
 }
-TOKEN = re.compile(r"\s+|[#:]?[a-zA-Z0-9_]+|<=|>=|<>|[.(),=<>]")
+TOKEN = re.compile(r"\s+|[#:]?[a-zA-Z0-9_]+|<=|>=|<>|[.(),=<>+]")
 
 
 def _escape(text):
@@ -243,7 +243,11 @@ class _Expression:
                 path = self.path()
                 if clause == "SET":
                     self.take("=")
-                return (clause, path, self.operand({"if_not_exists", "list_append"}))
+                functions = {"if_not_exists", "list_append"}
+                rhs = self.operand(functions)
+                if clause == "SET" and self.accept("+"):
+                    rhs = ("+", rhs, self.operand(functions))
+                return (clause, path, rhs)
 
             operations.extend(self.operands(operation))
         if not operations:
@@ -300,6 +304,12 @@ def _evaluate(node, item):
         return right if left is MISSING else left
     if op == "list_append":
         return left + right
+    if op == "+":
+        if left is MISSING or right is MISSING:
+            return MISSING
+        if _type(left) != "N" or _type(right) != "N":
+            raise ValueError("UpdateExpression can add only numbers")
+        return DYNAMODB_CONTEXT.add(left, right)
     if op == "attribute_type":
         return _type(left) == right
     if op == "begins_with":
