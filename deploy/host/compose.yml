@@ -1,0 +1,207 @@
+# The Dapier services of a host. Every service has its own user, database role and folder
+# of secrets, a read-only disk, and no published port. README.md lists the files it expects.
+#
+#   docker compose --env-file <host.env> -f compose.yml up -d
+#   docker compose ... --profile alarms up -d      five minutes later: see CUTOVER.md
+#   docker compose ... --profile bridges up -d     takes messages from the live SQS queues
+name: dapier
+
+x-isolated: &isolated
+  image: dapier-host:${DAPIER_VERSION:?}
+  pull_policy: never
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 256
+  stop_grace_period: 60s
+  tmpfs: ["/tmp:size=64m,mode=1777"]
+  labels: {traefik.enable: "false"}  # The route is a file, traefik-dapier.yml.
+  logging: &logging
+    driver: json-file
+    options: {max-size: 10m, max-file: "5"}
+
+x-service: &service
+  <<: *isolated
+  networks: [host]
+
+x-database: &database
+  PGHOST: ${DAPIER_DB_HOST:?}
+  PGPORT: ${DAPIER_DB_PORT:-5432}
+  PGDATABASE: ${DAPIER_DB_NAME:?}
+  PGPASSFILE: /etc/dapier/pgpass
+
+x-aws: &aws
+  AWS_CONFIG_FILE: /etc/dapier/aws.config
+  AWS_REGION: eu-west-1
+  AWS_DEFAULT_REGION: eu-west-1
+  AWS_EC2_METADATA_DISABLED: "true"
+
+x-settings: &settings
+  - path: ${DAPIER_SETTINGS:?}
+    format: raw
+
+x-worker-health: &worker-health
+  test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(time.time() - os.stat('/tmp/health.json').st_mtime > 60)"]
+  interval: 30s
+  timeout: 10s
+  start_period: 60s
+
+x-bridge: &bridge
+  <<: *service
+  user: "10010:10010"
+  profiles: [bridges]
+  mem_limit: 256m
+  environment: {<<: [*database, *aws], PGUSER: dapier_bridge, PGAPPNAME: dapier-bridge}
+  volumes:
+    - {type: bind, source: "${DAPIER_SECRETS:?}/bridge", target: /etc/dapier, read_only: true, bind: {create_host_path: false}}
+
+services:
+  # Service names are DNS names on a network with other applications, so all have the prefix.
+  dapier-api:
+    <<: *service
+    user: "10001:10001"
+    group_add: ["10101"]
+    command: [python, -m, src.dapier.postgres.api_server, --key-file, /etc/dapier/credentials.json, --address, 0.0.0.0, --port, "8080"]
+    env_file: *settings
+    environment:
+      <<: [*database, *aws]
+      PGUSER: dapier_api
+      PGAPPNAME: dapier-api
+      WORKER_RPC_SOCKET: /run/dapier-rpc/worker
+    mem_limit: 2g
+    tmpfs: ["/tmp:size=256m,mode=1777"]
+    volumes:
+      - {type: bind, source: "${DAPIER_SECRETS:?}/api", target: /etc/dapier, read_only: true, bind: {create_host_path: false}}
+      - rpc:/run/dapier-rpc:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=8)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+
+  dapier-worker:
+    <<: *service
+    user: "10002:10002"
+    command: [python, -m, src.dapier.postgres.worker, --queue, EventQueue, --health-file, /tmp/health.json, --key-file, /etc/dapier/credentials.json]
+    env_file: *settings
+    environment: {<<: [*database, *aws], PGUSER: dapier_worker, PGAPPNAME: dapier-worker}
+    mem_limit: 3g
+    tmpfs: ["/tmp:size=1g,mode=1777"]
+    volumes:
+      - {type: bind, source: "${DAPIER_SECRETS:?}/worker", target: /etc/dapier, read_only: true, bind: {create_host_path: false}}
+    healthcheck: *worker-health
+
+  dapier-dropbox:
+    <<: *service
+    user: "10003:10003"
+    command: [python, -m, src.dapier.postgres.worker, --queue, DropboxQueue, --health-file, /tmp/health.json, --key-file, /etc/dapier/credentials.json]
+    env_file: *settings
+    environment: {<<: [*database, *aws], PGUSER: dapier_dropbox, PGAPPNAME: dapier-dropbox}
+    mem_limit: 1g
+    volumes:
+      - {type: bind, source: "${DAPIER_SECRETS:?}/dropbox", target: /etc/dapier, read_only: true, bind: {create_host_path: false}}
+    healthcheck: *worker-health
+
+  # The API's synchronous calls, with the worker's identity. Only the API's user may call.
+  dapier-worker-calls:
+    <<: *service
+    user: "10004:10101"
+    command: [python, -m, src.dapier.postgres.worker_calls, --socket, /run/dapier-rpc/worker, --allow-uid, "10001", --key-file, /etc/dapier/credentials.json]
+    env_file: *settings
+    environment: {<<: [*database, *aws], PGUSER: dapier_worker, PGAPPNAME: dapier-worker-calls}
+    mem_limit: 1g
+    volumes:
+      - {type: bind, source: "${DAPIER_SECRETS:?}/worker-calls", target: /etc/dapier, read_only: true, bind: {create_host_path: false}}
+      - rpc:/run/dapier-rpc
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.socket(socket.AF_UNIX).connect('/run/dapier-rpc/worker')"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+
+  dapier-render-worker:
+    <<: *service
+    user: "10005:10005"
+    group_add: ["10102"]
+    command: [python, -m, src.dapier.postgres.render_worker, --health-file, /tmp/health.json, --box, /run/render/box]
+    environment: {<<: [*database, *aws], PGUSER: dapier_render, PGAPPNAME: dapier-render}
+    mem_limit: 512m
+    tmpfs: ["/tmp:size=128m,mode=1777"]
+    depends_on:
+      dapier-render-box: {condition: service_healthy}
+    volumes:
+      - {type: bind, source: "${DAPIER_SECRETS:?}/render", target: /etc/dapier, read_only: true, bind: {create_host_path: false}}
+      - render:/run/render:ro
+    healthcheck: *worker-health
+
+  # Chromium on HTML from outside: no network, no secrets, no settings.
+  dapier-render-box:
+    <<: *isolated
+    image: dapier-render-box:${DAPIER_VERSION:?}
+    user: "10006:10102"
+    command: [--socket, /run/render/box, --allow-uid, "10005"]
+    network_mode: none
+    mem_limit: 2g
+    tmpfs: ["/tmp:size=512m,mode=1777"]
+    volumes: [render:/run/render]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.socket(socket.AF_UNIX).connect('/run/render/box')"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+
+  # The services below have no health file. If one stops, Docker starts it again; if one hangs,
+  # the database alarms report late schedules, a silent job runner and old messages.
+  dapier-scheduler:
+    <<: *service
+    user: "10007:10007"
+    command: [python, -m, src.dapier.postgres.scheduler]
+    environment: {<<: *database, PGUSER: dapier_scheduler, PGAPPNAME: dapier-scheduler}
+    mem_limit: 256m
+    volumes:
+      - {type: bind, source: "${DAPIER_SECRETS:?}/scheduler", target: /etc/dapier, read_only: true, bind: {create_host_path: false}}
+
+  dapier-jobs:
+    <<: *service
+    user: "10008:10008"
+    command: [python, -m, src.dapier.postgres.jobs, --key-file, /etc/dapier/credentials.json]
+    env_file: *settings
+    environment: {<<: [*database, *aws], PGUSER: dapier_jobs, PGAPPNAME: dapier-jobs}
+    mem_limit: 1g
+    volumes:
+      - {type: bind, source: "${DAPIER_SECRETS:?}/jobs", target: /etc/dapier, read_only: true, bind: {create_host_path: false}}
+
+  # Mails through SES. It uses the clock jobs' database role.
+  dapier-alarms:
+    <<: *service
+    user: "10009:10009"
+    profiles: [alarms]
+    command: [python, -m, src.dapier.postgres.alarms]
+    env_file: *settings
+    environment: {<<: [*database, *aws], PGUSER: dapier_jobs, PGAPPNAME: dapier-alarms}
+    mem_limit: 256m
+    volumes:
+      - {type: bind, source: "${DAPIER_SECRETS:?}/alarms", target: /etc/dapier, read_only: true, bind: {create_host_path: false}}
+
+  # A bridge refuses to start without its queue's URL.
+  dapier-bridge-events:
+    <<: *bridge
+    command: [python, -m, src.dapier.postgres.bridge, --queue, EventQueue, --allow-consume, --queue-url, "${DAPIER_BRIDGE_EVENT_URL:-}"]
+  dapier-bridge-render:
+    <<: *bridge
+    command: [python, -m, src.dapier.postgres.bridge, --queue, RenderQueue, --allow-consume, --queue-url, "${DAPIER_BRIDGE_RENDER_URL:-}"]
+  dapier-bridge-dropbox:
+    <<: *bridge
+    command: [python, -m, src.dapier.postgres.bridge, --queue, DropboxQueue, --allow-consume, --queue-url, "${DAPIER_BRIDGE_DROPBOX_URL:-}"]
+
+volumes:
+  rpc:
+  render:
+
+# The network that the proxy and PostgreSQL are already on.
+networks:
+  host:
+    name: ${DAPIER_NETWORK:?}
+    external: true
