@@ -22,6 +22,13 @@ These block a real cutover.
   stopped worker also stops the mail about it. The same is true on AWS today. Before the
   window, set `DAPIER_NOTIFY_EXTRA_EMAILS` to one address that does not pass through Dapier.
 - No service has a real AWS identity yet ([ACCESS.md](ACCESS.md), section 3).
+- The host worker has no Anthropic federation rule yet. The Lambda rule matches
+  only the Lambda role ARN, so on the host every `ai_complete` step fails at
+  token exchange (HTTP 401). Create the `dapier-host-worker` rule (with its
+  own service account) and update the
+  `llm` connection before opening (see
+  `docs/anthropic-workload-identity.md`, "Host worker"); `dapier connections
+  test llm` must pass using the host worker identity first.
 - The credential key and its escrow copy do not exist. `credentials_copy.py` refuses a
   live client until this is settled, so step 6 below has no live command.
 - `freeze.py` has only planned against live AWS. `final_delta.py` has read real exports
@@ -43,6 +50,7 @@ file, `T` the freeze second. Database access comes from the `PG*` variables.
 | 4 | Pick a time away from the 03:00 UTC backup. Stop deploys and rule edits. Tell API and CLI users | Agreed in writing |
 | 5 | `freeze plan --stack <stack>` | Inventory is as expected |
 | 6 | `cutover_check ready --role <each service role>` | It prints GO |
+| 7 | Create the `dapier-host-worker` Anthropic federation rule and service account (Console, org admin; exact subject `arn:aws:iam::817685572750:role/dapier-host-worker`), record their ids, `dapier connections import llm --provider llm --config-file llm.json` with the new `federation_rule_id`/`service_account_id`, then `dapier connections test llm` on the host worker identity | Test exits 0 (OK/reply) |
 
 ## Window, about 35 minutes
 

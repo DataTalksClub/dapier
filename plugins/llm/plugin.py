@@ -78,6 +78,11 @@ def authenticate(config, *, http=None, sts=None, now=None):
             sts = boto3.client('sts', region_name=os.environ.get('AWS_REGION') or 'eu-west-1')
         jwt = sts.get_web_identity_token(Audience=['https://api.anthropic.com'],
             SigningAlgorithm='RS256', DurationSeconds=900)['WebIdentityToken']
+    except Exception as exc:
+        # STS exceptions can include tokens or assertions. Name only the stage/type.
+        raise ValueError('Anthropic OIDC authentication failed at STS token minting '
+            f'({type(exc).__name__}); check sts:GetWebIdentityToken on the worker identity') from None
+    try:
         status, raw = (http or transport)('POST', f'{ANTHROPIC_URL}/oauth/token',
             headers={'content-type': 'application/json'}, body=json.dumps({
                 'grant_type': 'urn:ietf:params:oauth:grant-type:jwt-bearer',
@@ -87,10 +92,14 @@ def authenticate(config, *, http=None, sts=None, now=None):
         token = data.get('access_token')
         lifetime = int(data.get('expires_in', 0))
         if not token or lifetime <= 0:
-            raise ValueError()
+            raise ValueError(f'Anthropic OIDC authentication failed at token exchange '
+                f'(HTTP {status}); check the federation rule matches the worker identity subject')
+    except ValueError:
+        raise
     except Exception:
-        # STS/HTTP exceptions can include tokens or assertions. Do not echo them.
-        raise ValueError('Anthropic OIDC authentication failed; check the federation rule and worker identity') from None
+        # HTTP exceptions can include tokens or assertions. Do not echo them.
+        raise ValueError('Anthropic OIDC authentication failed at token exchange; '
+            'check the federation rule and worker identity') from None
     _cache[cache_key] = (token, stamp + lifetime)
     return token
 

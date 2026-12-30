@@ -48,6 +48,18 @@ def test_federation_error_redacts_assertion_and_token():
         plugin.authenticate(WIF, sts=sts)
     assert 'secret-jwt' not in str(error.value)
     assert 'OIDC authentication failed' in str(error.value)
+    assert 'STS token minting' in str(error.value)
+
+
+def test_exchange_error_reports_http_status_without_assertion():
+    sts = Mock()
+    sts.get_web_identity_token.return_value = {'WebIdentityToken': 'secret-jwt'}
+    http = Mock(return_value=(401, b'{"error":{"type":"authentication_error"}}'))
+    with pytest.raises(ValueError) as error:
+        plugin.authenticate(WIF, http=http, sts=sts)
+    assert 'secret-jwt' not in str(error.value)
+    assert 'token exchange' in str(error.value)
+    assert 'HTTP 401' in str(error.value)
 
 
 @pytest.mark.parametrize('config', [{}, {**KEY, 'api_key': ''}, {**WIF, 'workspace_id': ''},

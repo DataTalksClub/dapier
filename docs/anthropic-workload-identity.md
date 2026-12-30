@@ -222,7 +222,8 @@ same Anthropic rule (HTTP 401), confirming the role binding.
 From the workload, mint an STS token and exchange it with
 `POST https://api.anthropic.com/v1/oauth/token`. The JSON request contains
 `grant_type: urn:ietf:params:oauth:grant-type:jwt-bearer`, `assertion` (the JWT),
-and the four configuration IDs above without their environment prefixes.
+and the four configuration IDs above with their prefixes (`fdrl_…`,
+`svac_…`, `wrkspc_…`; stripped IDs fail validation).
 Check for a successful response and the expected expiry without printing
 the access token. A model-list request with the returned Bearer token can
 verify API authentication without generating paid inference.
@@ -237,10 +238,13 @@ verify API authentication without generating paid inference.
 - Missing SDK method: update the packaged SDK and select regional STS.
 - Exchange denied: inspect the Console's **Authentication events**; compare
   issuer, exact subject, audience, workspace membership and resource IDs.
-  After a worker-role change (for example the Lambda-to-host cutover), the
+<  After a worker-role change (for example the Lambda-to-host cutover), the
   old rule's exact subject no longer matches: mint a token from the new
   worker, read its `sub`, and give that role its own rule and service
   account, as in [Host worker](#host-worker-contabo-b-since-2026-12-30).
+  HTTP 401 from the host worker almost always means the connection still
+  names the Lambda rule. The error message from the LLM plugin now names
+  the failing stage and, for exchange failures, the HTTP status.
 - Revocation: disable/archive the Dapier rule, then remove its worker token
   permission if no longer needed. Account-wide federation may serve other
   workloads, so disabling it is a separate account decision.
