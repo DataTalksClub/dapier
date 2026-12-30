@@ -117,12 +117,17 @@ push landed (`git status -sb`, `git log origin/main`).
 
 ## Deployment and live configuration (required)
 
-Pushing `main` runs `.github/workflows/deploy.yml`, which tests, builds, and
-deploys Dapier with GitHub OIDC. Monitor that workflow with `gh run watch` and
-verify the affected behavior through the Dapier API or CLI. Live email routes,
-sender lists, and other operator configuration are changed through the Console
-or `dapier` CLI after the code deploys. Routine Dapier work does not require
-local AWS credentials or an AWS Gate; use the API and CI/CD path first.
+Dapier runs in containers on its own host since 30 December 2026, not on AWS
+Lambda. Pushing `main` runs the tests in `.github/workflows/deploy.yml` and
+deploys nothing. After the tests pass, deploy the pushed commit with
+`deploy/host/deploy.sh SSH_HOST COMMIT` (see `deploy/host/README.md`) and verify
+the affected behavior through the Dapier API or CLI. Live email routes, sender
+lists, and other operator configuration are changed through the Console or
+`dapier` CLI.
+
+The AWS stack is frozen and kept for a rollback. Do not deploy it, enable its
+functions or rules, or change its DynamoDB tables: it would run every trigger a
+second time. Mail intake (SES, S3, the intake function and SQS) stays on AWS.
 
 ## Testing inbound email (required)
 
