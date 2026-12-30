@@ -18,15 +18,20 @@ dapier typefully draft 12345 --social-set-id 182343
 dapier typefully queue --start-date 2026-10-19 --end-date 2026-10-26
 dapier typefully create-draft --file draft.json   # omit publish_at / plan_at
 dapier typefully create-draft --file sched.json --allow-schedule  # publish_at/plan_at allowed
-dapier typefully upload-media --file pic.png --alt-text "alt"     # prints media_id + status
+dapier typefully upload-media pic.webp --alt-text "alt"           # prints media_id + status
 dapier typefully media-status <media_id>
 dapier typefully patch-draft 12345 --file patch.json  # media_ids / publish_at / plan_at
 ```
 
 Attach media by putting the returned `media_id` in a post's `media_ids` array
 (`platforms.<platform>.posts[].media_ids`) in the create/patch JSON, after
-`media-status` reports `ready`. Upload output never includes the signed upload
-URL; only `media_id`, file name, and status are printed.
+`media-status` reports `ready`. Upload stdout contains `media_id` and `status`.
+
+The CLI detects image formats from the file contents and converts decodable
+single-frame images such as WebP, BMP, TIFF, AVIF, and HEIC to PNG before
+requesting the upload. Typefully uses the resulting `.png` filename to assign
+`image/png`. JPEGs, PNGs, GIFs, videos, and multi-frame images keep their original
+bytes. The 100 MB size limit also applies to the converted PNG.
 
 The CLI streams the file to Typefully's presigned HTTPS destination over
 HTTP/1.1. Set `HTTPS_PROXY` on a host that needs a CONNECT proxy for outbound

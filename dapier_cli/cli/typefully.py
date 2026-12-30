@@ -36,7 +36,11 @@ def register(sub):
     upload = sub_p.add_parser(
         "upload-media",
         help="Upload an image/video/GIF/PDF (max 100 MB) directly via presigned URL and poll until ready (prints media_id + status only)")
-    upload.add_argument("--file", required=True, help="Media file to upload (max 100 MB)")
+    media_file = upload.add_mutually_exclusive_group(required=True)
+    media_file.add_argument(
+        "media_file", nargs="?", metavar="FILE",
+        help="Media file to upload (max 100 MB). Decodable still images outside JPEG, PNG, and GIF become PNG.")
+    media_file.add_argument("--file", help="Media file to upload (max 100 MB)")
     upload.add_argument("--alt-text", default=None, help="Accessibility description")
     upload.add_argument("--file-name", default=None, help="Override the uploaded file name")
     upload.add_argument("--social-set-id", type=int, default=DEFAULT_SOCIAL_SET_ID)
@@ -66,8 +70,9 @@ def run(args, api_url, debug, child=None):
         return commands.typefully_patch_draft(
             api_url, args.draft_id, args.file, social_set_id=args.social_set_id, debug=debug)
     if args.command == "upload-media":
+        file = args.file if args.file is not None else args.media_file
         return commands.typefully_upload_media(
-            api_url, args.file, alt_text=args.alt_text, file_name=args.file_name,
+            api_url, file, alt_text=args.alt_text, file_name=args.file_name,
             social_set_id=args.social_set_id, debug=debug)
     if args.command == "media-status":
         return commands.typefully_media_status(

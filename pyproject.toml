@@ -11,6 +11,8 @@ requires-python = ">=3.12"
 # dtc-shared-auth is DataTalksClub/auth's dtc_device_login: the shared-issuer
 # sign-in client every DTC CLI uses (`dapier auth login`, `dataops login`).
 dependencies = [
+    "Pillow>=11.3",
+    "pillow-heif>=1.0",
     "pyjwt[crypto]>=2.10",
     "dtc-shared-auth @ git+https://github.com/DataTalksClub/auth.git",
 ]

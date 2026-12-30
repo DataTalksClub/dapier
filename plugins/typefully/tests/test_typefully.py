@@ -404,31 +404,60 @@ def test_agent_upload_rejects_bad_base64(monkeypatch):
     assert response["statusCode"] == 400
 
 
-def test_cli_upload_media_prints_ids_only(monkeypatch, capsys, tmp_path):
+@pytest.mark.parametrize(("image_format", "file_name", "override", "expected_name"), [
+    ("WEBP", "pic.png", "override.webp", "override.png"),  # The source suffix is misleading.
+    ("BMP", "pic.bmp", None, "pic.png"),
+    ("TIFF", "pic.tiff", None, "pic.png"),
+    ("PNG", "pic.png", None, "pic.png"),
+    ("JPEG", "pic.jpg", None, "pic.jpg"),
+    ("GIF", "pic.gif", None, "pic.gif"),
+])
+def test_cli_upload_media_prepares_image_and_prints_ids_only(
+        monkeypatch, capsys, tmp_path, image_format, file_name, override, expected_name):
     from dapier_cli.commands import typefully as cli_typefully
-    target = tmp_path / "pic.png"
-    target.write_bytes(b"\x89PNG-bytes")
+    from PIL import Image
+
+    mode = "RGBA" if image_format == "WEBP" else "RGB"
+    color = (42, 84, 126, 128) if mode == "RGBA" else (42, 84, 126)
+    target = tmp_path / file_name
+    with Image.new(mode, (8, 8), color) as image:
+        image.save(target, format=image_format, lossless=True)
+    original = target.read_bytes()
     calls = []
     puts = []
+
     def fake_call(api_url, method, path, body=None, debug=False):
         calls.append((method, path, body))
         if method == "POST":
-            return {"media_id": "m-1", "file_name": "pic.png",
+            assert body["file_name"] == expected_name
+            return {"media_id": "m-1", "file_name": expected_name,
                     "upload_url": "https://signed.example.test/u?sig=HIDDEN"}
-        return {"media_id": "m-1", "status": "ready"}
+        return {"media_id": "m-1", "status": "ready", "mime_type": "image/png"}
+
     def fake_put(url, file_path, size, debug=False):
-        puts.append((url, file_path.read_bytes(), size))
+        puts.append((url, file_path, file_path.read_bytes(), size))
         return 200
+
     monkeypatch.setattr(cli_typefully.api, "call", fake_call)
     monkeypatch.setattr(cli_typefully, "_put_presigned_file", fake_put)
-    assert cli_typefully.typefully_upload_media("https://api.test", str(target), sleep=lambda _: None) == 0
-    out = capsys.readouterr().out
-    assert "m-1" in out and "HIDDEN" not in out and "signed.example.test" not in out
-    assert "PNG-bytes" not in out
+    assert cli_typefully.typefully_upload_media(
+        "https://api.test", str(target), file_name=override, sleep=lambda _: None) == 0
+    assert json.loads(capsys.readouterr().out) == {"media_id": "m-1", "status": "ready"}
     assert calls[0][0] == "POST" and calls[0][1].endswith("/social-sets/182343/media/upload")
-    assert calls[0][2] == {"file_name": "pic.png", "size_bytes": len(b"\x89PNG-bytes")}
-    assert "content_base64" not in calls[0][2]
-    assert puts[0] == ("https://signed.example.test/u?sig=HIDDEN", b"\x89PNG-bytes", len(b"\x89PNG-bytes"))
+    [(url, uploaded_path, uploaded, size)] = puts
+    assert url == "https://signed.example.test/u?sig=HIDDEN"
+    assert calls[0][2] == {"file_name": expected_name, "size_bytes": len(uploaded)}
+    assert size == len(uploaded)
+    assert target.read_bytes() == original
+    if image_format not in ("PNG", "JPEG", "GIF"):
+        assert not uploaded_path.exists()
+        with Image.open(io.BytesIO(uploaded)) as image:
+            assert image.format == "PNG"
+            assert image.size == (8, 8)
+            assert image.getpixel((0, 0)) == color
+    else:
+        assert uploaded_path == target
+        assert uploaded == original
     assert calls[1][0] == "GET" and calls[1][1].endswith("/social-sets/182343/media/m-1")
 
 
@@ -510,7 +539,7 @@ def test_cli_upload_media_large_file_direct_put(monkeypatch, capsys, tmp_path, b
 
     assert cli_typefully.typefully_upload_media("https://api.test", str(target), sleep=lambda _: None) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out == {"media_id": "m-big", "file_name": "clip.mp4", "status": "ready"}
+    assert out == {"media_id": "m-big", "status": "ready"}
     assert "SECRET" not in json.dumps(out)
     assert captured["method"] == "PUT"
     assert captured["host"] == ("s3.example.test" if bypass_proxy else "proxy.example.test:8080")

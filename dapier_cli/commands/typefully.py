@@ -1,7 +1,9 @@
 """Implementation of the `dapier typefully` commands."""
+from contextlib import ExitStack
 from http.client import HTTPException
 import json
 import sys
+from tempfile import TemporaryDirectory
 import time
 import urllib.error
 import urllib.request
@@ -174,6 +176,29 @@ def _put_presigned_file(url, file_path, size, timeout=MEDIA_UPLOAD_TIMEOUT_SECON
     return status
 
 
+def _convert_still_image(path, files):
+    """Return a temporary PNG for a decodable still image that needs conversion."""
+    from PIL import Image, ImageOps, UnidentifiedImageError
+    from pillow_heif import register_heif_opener
+
+    register_heif_opener()
+    try:
+        image = Image.open(path)
+    except UnidentifiedImageError:
+        # Videos, PDFs, and files without a Pillow decoder travel as-is.
+        return None
+
+    with image:
+        if image.format in ("JPEG", "PNG", "GIF") or getattr(image, "n_frames", 1) > 1:
+            return None
+        image = ImageOps.exif_transpose(image)
+        if image.mode not in ("1", "L", "LA", "P", "RGB", "RGBA", "I;16"):
+            image = image.convert("RGBA" if image.has_transparency_data else "RGB")
+        png = Path(files.enter_context(TemporaryDirectory())) / "upload.png"
+        image.save(png, format="PNG")
+        return png
+
+
 def typefully_upload_media(api_url, file, alt_text=None, file_name=None,
                            social_set_id=DEFAULT_SOCIAL_SET_ID, debug=False, sleep=None):
     path = Path(file)
@@ -193,21 +218,36 @@ def typefully_upload_media(api_url, file, alt_text=None, file_name=None,
         print("Error: media file exceeds 100 MB max size", file=sys.stderr)
         return 2
     name = file_name or path.name
-    body = {"file_name": name, "size_bytes": size}
-    if alt_text is not None:
-        body["alt_text"] = alt_text
-    endpoint = f"/api/agent/typefully/social-sets/{int(social_set_id)}/media/upload"
-    upload_info = api.call(api_url, "POST", endpoint, body=body, debug=debug)
-    media_id = upload_info.get("media_id")
-    upload_url = upload_info.get("upload_url")
-    if not isinstance(media_id, str) or not media_id or not isinstance(upload_url, str) or not upload_url:
-        print("Error: invalid media upload response from server", file=sys.stderr)
-        return 2
-    try:
-        _put_presigned_file(upload_url, path, size, debug=debug)
-    except ValueError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        return 2
+    with ExitStack() as files:
+        from PIL import Image
+
+        try:
+            png = _convert_still_image(path, files)
+            if png is not None:
+                path = png
+                name = str(Path(name).with_suffix(".png"))
+                size = path.stat().st_size
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            print(f"Error: cannot prepare image for upload: {exc}", file=sys.stderr)
+            return 2
+        if size > MAX_MEDIA_BYTES:
+            print("Error: converted PNG exceeds 100 MB max size", file=sys.stderr)
+            return 2
+        body = {"file_name": name, "size_bytes": size}
+        if alt_text is not None:
+            body["alt_text"] = alt_text
+        endpoint = f"/api/agent/typefully/social-sets/{int(social_set_id)}/media/upload"
+        upload_info = api.call(api_url, "POST", endpoint, body=body, debug=debug)
+        media_id = upload_info.get("media_id")
+        upload_url = upload_info.get("upload_url")
+        if not isinstance(media_id, str) or not media_id or not isinstance(upload_url, str) or not upload_url:
+            print("Error: invalid media upload response from server", file=sys.stderr)
+            return 2
+        try:
+            _put_presigned_file(upload_url, path, size, debug=debug)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
     pause = sleep or time.sleep
     status_path = f"/api/agent/typefully/social-sets/{int(social_set_id)}/media/{media_id}"
     final = {}
@@ -217,13 +257,9 @@ def typefully_upload_media(api_url, file, alt_text=None, file_name=None,
             break
         if attempt + 1 < MEDIA_POLL_ATTEMPTS:
             pause(MEDIA_POLL_INTERVAL_SECONDS)
-    # Print identifiers only: the signed upload URL and file bytes must never reach stdout.
-    safe = {"media_id": media_id, "file_name": upload_info.get("file_name") or name}
-    for key in ("status", "error_reason"):
-        if key in final and final[key] is not None:
-            safe[key] = final[key]
-    safe.setdefault("status", "unknown")
-    print_json(safe)
+    if final.get("error_reason") is not None:
+        print(f"Error: {final['error_reason']}", file=sys.stderr)
+    print_json({"media_id": media_id, "status": final.get("status") or "unknown"})
     return 0
 
 
