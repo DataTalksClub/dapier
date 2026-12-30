@@ -28,7 +28,7 @@ from src.dapier.triggers import hook_triggers
 from src.dapier.triggers.published_workflows import publish
 from src.dapier.postgres import worker
 from tools.pg_rehearsal import staging
-from tools.pg_rehearsal.scratch import ROLES, install_access, restricted
+from tools.pg_rehearsal.scratch import ROLES, install_access, like_production, restricted
 
 DATABASES = "dapier_api_rehearsal_db", "dapier_alarm_rehearsal_db"  # test_alarms.py may run at the same time
 HERE = Path(__file__).parent
@@ -50,6 +50,7 @@ def database(monkeypatch, tmp_path):
     with postgres.connect() as connection:
         connection.execute("SET statement_timeout = 0; SET client_min_messages = warning")
         connection.execute("DROP SCHEMA IF EXISTS dapier_v1 CASCADE; DROP TABLE IF EXISTS service_effects, service_attempts")
+        like_production(connection)
         for name in ("schema", "journal", "queue", "service", "expiry"):
             connection.execute((HERE / f"{name}.sql").read_text())
         connection.execute("""CREATE TABLE service_effects (effect text NOT NULL);

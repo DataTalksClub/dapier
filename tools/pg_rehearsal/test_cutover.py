@@ -32,7 +32,7 @@ from tools.pg_rehearsal.import_snapshot import (
 )
 from tools.pg_rehearsal.journal_apply import wire_image
 from tools.pg_rehearsal.queue_return import ReturnRefused, return_messages
-from tools.pg_rehearsal.scratch import ROLES as SERVICE_ROLES, install_access, restricted as as_role
+from tools.pg_rehearsal.scratch import ROLES as SERVICE_ROLES, install_access, like_production, restricted as as_role
 from tools.pg_rehearsal.reverse_apply import comparable, replay, sdk_value
 from tools.pg_rehearsal.test_freeze import APPROVAL, finish_unfreeze, fixture as freeze_fixture  # noqa: F401
 
@@ -54,6 +54,7 @@ def database(monkeypatch):
         connection.execute("DROP SCHEMA IF EXISTS dapier_v1 CASCADE")
         connection.execute("DROP TABLE IF EXISTS service_effects, service_attempts")
         connection.execute(f"SET dapier.render_role = '{RENDER}'")
+        like_production(connection)
         for name in ("schema", "journal", "queue", "service", "render", "expiry"):
             connection.execute((HERE / f"{name}.sql").read_text())
         install_access(connection)

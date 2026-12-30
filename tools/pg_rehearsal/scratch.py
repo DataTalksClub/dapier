@@ -2,9 +2,23 @@
 
 from pathlib import Path
 
+import psycopg
+
 HERE = Path(__file__).parent
 SERVICES = ("worker", "api", "dropbox", "jobs", "scheduler", "bridge")
 ROLES = {service: f"dapier_{service}_rehearsal" for service in SERVICES}
+
+
+def like_production(connection):
+    """Before schema.sql: functions are closed to everyone, as in the production database."""
+    connection.execute("ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC")
+
+
+def as_superuser(connection, name):
+    """Run one SQL file as the superuser of the scratch server, on the same database."""
+    info = connection.info
+    with psycopg.connect(host=info.host, port=info.port, dbname=info.dbname, user="postgres", autocommit=True) as admin:
+        admin.execute((HERE / f"{name}.sql").read_text())
 
 
 def allow_owner_to_send(connection):
@@ -32,3 +46,4 @@ def install_access(connection, *services):
     connection.autocommit = True
     for name in ("alarms", "access"):
         connection.execute((HERE / f"{name}.sql").read_text())
+    as_superuser(connection, "leakproof")

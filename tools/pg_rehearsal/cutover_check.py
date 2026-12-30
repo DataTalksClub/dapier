@@ -37,6 +37,17 @@ def installed(connection, roles):
             WHERE oid = 'dapier_v1.items'::regclass), 'MEMBER') FROM pg_roles WHERE rolname = ANY(%s)""", (roles,))}
     wrong = sorted(role for role in roles if known.get(role, True))
     yield "service roles exist and cannot bypass row security", bool(roles) and not wrong, wrong
+    # A database may withhold new functions from PUBLIC. Then only the grants of access.sql count.
+    # The render role is left out: render.sql gives it its own four functions.
+    refused = [f"{role} {name}" for role, name in connection.execute("""
+        SELECT rolname, proname FROM pg_roles, pg_proc WHERE rolname = ANY(%s) AND rolname !~ 'render'
+            AND pronamespace = to_regnamespace('dapier_v1') AND prokind = 'f' AND NOT prosecdef
+            AND proname <> 'authorize_scheduler_tick' AND NOT has_function_privilege(pg_roles.oid, pg_proc.oid, 'EXECUTE')
+        ORDER BY 1, 2""", (roles,))]
+    yield "service roles may call the functions", not refused, refused[:5]
+    fast, = connection.execute("""SELECT bool_and(proleakproof) FROM pg_proc
+        WHERE pronamespace = to_regnamespace('dapier_v1') AND proname = 'item_key'""").fetchone()
+    yield "row security can use the indexes (leakproof.sql)", fast, None
 
 
 def count(connection, statement):

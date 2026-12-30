@@ -66,6 +66,13 @@ BEGIN
         END LOOP;
         EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA dapier_v1 FROM %I', role);
         EXECUTE format('GRANT USAGE ON SCHEMA dapier_v1 TO %I', role);
+        -- A database may withhold new functions from PUBLIC, and production does. These run with
+        -- the rights of the caller, so the tables above still decide what a service can do.
+        FOR name IN SELECT oid::regprocedure::text FROM pg_proc WHERE pronamespace = 'dapier_v1'::regnamespace
+                AND prokind = 'f' AND NOT prosecdef AND proname <> 'authorize_scheduler_tick' LOOP
+            EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %I', name, role);
+        END LOOP;
+
 
         IF rules ? 'write' THEN
             readable := ARRAY(SELECT jsonb_array_elements_text(rules -> 'read'));

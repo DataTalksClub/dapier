@@ -38,7 +38,7 @@ file, `T` the freeze second. Database access comes from the `PG*` variables.
 | # | Step | Go on when |
 |---|---|---|
 | 1 | Run `schema.sql`, then load the baseline: `import_snapshot --paced`, with `PGDATABASE=dapier` for production. Move it forward on the day of the window, so that it is about 5 hours old at the freeze. The tool accepts 15 minutes to 24 hours, but the final delta is applied in one go, without the WAL pacing of the first load. About 20 hours of changes wrote 230 MB of WAL within about a minute, above the 200 MB per minute the paced load allows itself | It reports every range matched |
-| 2 | Install `journal.sql`, `queue.sql`, `service.sql`, `expiry.sql`, `alarms.sql`, `render.sql`, then `access.sql` with the name of every service role | |
+| 2 | Install `journal.sql`, `queue.sql`, `service.sql`, `expiry.sql`, `alarms.sql`, `render.sql`, then `access.sql` with the name of every service role. As a superuser, run `leakproof.sql` | |
 | 3 | Back up the database, restore it elsewhere, open the credentials there with the escrow copy of the key | Restore matches |
 | 4 | Pick a time away from the 03:00 UTC backup. Stop deploys and rule edits. Tell API and CLI users | Agreed in writing |
 | 5 | `freeze plan --stack <stack>` | Inventory is as expected |
