@@ -13,8 +13,9 @@ ALTER TABLE dapier_v1.queue_messages ENABLE ROW LEVEL SECURITY;
 
 DO $$
 DECLARE
-    -- write: read, insert, update and delete. keep: written but never deleted.
-    -- limited: insert and update of rows whose key has one of these prefixes.
+    -- write: read, insert, update and delete. keep: written but not deleted.
+    -- limited: insert and update of rows whose key has one of these prefixes, and
+    -- with limited_delete also their delete.
     services jsonb := $j${
         "worker": {
             "read": ["CredentialsTable", "ConnectionsTable", "HookTriggersTable", "PollTriggersTable",
@@ -31,7 +32,7 @@ DECLARE
                       "PollTriggersTable", "PublishedWorkflowsTable", "StorageTable", "DigestsTable",
                       "TriggerInboxTable"],
             "keep": ["PaidApiUsageTable", "CredentialsTable"],
-            "limited": {"CursorsTable": ["poll#", "seen#poll#", "seen#hook#"]}, "limited_delete": true,
+            "limited": {"CursorsTable": ["poll#", "seen#poll#", "seen#hook#"], "CredentialsTable": ["oauth#"]}, "limited_delete": true,
             "send": ["EventQueue", "DropboxQueue", "RenderQueue"]},
         "dropbox": {
             "read": [], "write": ["ConnectionsTable", "CursorsTable"], "keep": ["CredentialsTable"],

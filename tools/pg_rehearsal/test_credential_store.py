@@ -165,9 +165,10 @@ def test_the_worker_role_keeps_its_iam_limits(app):
     for name in ("slack", "oauth-client#google"):
         with pytest.raises(Exception, match="Credential write failed"):
             credentials.put_credential(name, {"token": "replaced"}, provider="slack")
-    # Row security hides rows from DELETE instead of raising.
-    credentials.delete_credential("slack")
-    credentials.delete_credential("oauth#c1")
+    # Row security skips the rows of a refused DELETE. The store turns that into an error.
+    for name in ("slack", "oauth#c1"):
+        with pytest.raises(Exception, match="Credential delete failed"):
+            credentials.delete_credential(name)
     for source in ("ApiTokensTable", "DeviceSessionsTable", "GrantsTable", "AuditTable"):
         assert PgTable(source, connect_worker).scan()["Items"] == []
     with pytest.raises(psycopg.errors.InsufficientPrivilege):

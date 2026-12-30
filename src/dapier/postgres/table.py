@@ -424,6 +424,10 @@ class PgTable:
             result = _return(ReturnValues, allowed, old, item, changed)
             if item is None:
                 conn.execute("DELETE FROM dapier_v1.items WHERE source=%s AND pk=%s AND sk=%s", identity)
+                # Row security skips a row the role may not delete, without an error.
+                if self._read(conn, identity) is not None:
+                    raise ClientError({"Error": {"Code": "AccessDeniedException",
+                                                 "Message": "This service may not delete the row"}}, operation)
             else:
                 av, escaped = encode_item(item)
                 conn.execute(

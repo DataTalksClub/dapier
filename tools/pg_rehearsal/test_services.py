@@ -12,6 +12,7 @@ import sys
 import time
 
 import boto3
+from botocore.exceptions import ClientError
 import pytest
 
 psycopg = pytest.importorskip("psycopg")
@@ -20,9 +21,9 @@ yaml = pytest.importorskip("yaml")
 
 from src.dapier import jobs as clock_jobs, postgres, store
 from src.dapier.auth import device_sessions
-from src.dapier.postgres.credentials import create_key_file, load_codec
+from src.dapier.postgres.credentials import CredentialDynamo, create_key_file, load_codec
 from src.dapier.postgres.jobs import CleanUp, Runner
-from src.dapier.postgres.table import KEYS
+from src.dapier.postgres.table import KEYS, PgDynamo
 from src.dapier.triggers import hook_triggers
 from src.dapier.triggers.published_workflows import publish
 from src.dapier.postgres import worker
@@ -254,6 +255,33 @@ def test_database_access_equals_the_iam_policies(database):
         # A PostgreSQL upsert has to see the row it replaces. IAM's PutItem does not.
         upsert = {("PaidApiUsageTable", "read", None)} if service == "worker" else set()
         assert found - upsert == expected.get(service, set()), service
+
+
+def test_deleting_a_connection_deletes_its_credential_or_fails(database):
+    from src.dapier.connections import credentials, records
+
+    def connection_with_token(name):
+        credentials.put_credential(f"oauth#{name}", {"token": "pasted"}, provider="telegram")
+        records.put_connection(store.table("CONNECTIONS_TABLE"), {
+            "connection_id": name, "provider": "telegram", "status": "connected", "version": 1})
+
+    def left(name):
+        return bool(credentials.get_credential_record(f"oauth#{name}")), bool(
+            records.get_connection(store.table("CONNECTIONS_TABLE"), name))
+
+    connection_with_token("first")
+    connection_with_token("second")
+    codec = store._factory.codec
+    owner = store._factory
+    # The API may. The worker can read credentials but not delete them, and is told so.
+    for service, name, status, after in (("api", "first", 200, (False, False)), ("worker", "second", 500, (True, True))):
+        store.use(CredentialDynamo(as_role(service), codec))
+        assert records.api_delete_connection(store.table("CONNECTIONS_TABLE"), name, usage={})[0] == status
+        store.use(owner)
+        assert left(name) == after
+    with pytest.raises(ClientError, match="AccessDenied"):
+        PgDynamo(as_role("worker")).Table("ConnectionsTable").delete_item(Key={"connection_id": "second"})
+    PgDynamo(as_role("worker")).Table("ConnectionsTable").delete_item(Key={"connection_id": "missing"})
 
 
 def refused(connect, statement, *params):
