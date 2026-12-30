@@ -445,6 +445,8 @@ def delete_connection(event, connection_id):
     )
     if status == 200:
         audit.emit(connection_id, "connections.delete", subject, outcome="ok")
+    elif status >= 500:
+        audit.emit(connection_id, "connections.delete", subject, outcome="error", error=payload["error"])
     return _no_store(_json_response(status, payload))
 
 

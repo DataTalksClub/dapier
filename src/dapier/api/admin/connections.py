@@ -231,6 +231,8 @@ def delete_connection(event, connection_id, operator):
     )
     if status == 200:
         session._audit_event(connection_id, "connections.delete", operator, outcome="ok")
+    elif status >= 500:
+        session._audit_event(connection_id, "connections.delete", operator, outcome="error", error=payload["error"])
     return http._json_response(status, payload)
 
 def issue_connection_token(connection_id, operator):

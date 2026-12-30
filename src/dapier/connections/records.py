@@ -13,6 +13,7 @@ DynamoDB metadata item only:
 - ``version`` (bumped on every metadata edit), timestamps
 """
 
+import logging
 import re
 import secrets
 from datetime import datetime, timezone
@@ -21,6 +22,8 @@ from ..clock import now_iso
 from ..paging import decode_token, encode_token
 from . import services as connection_services
 from .providers import oauth_providers, slack_tokens
+
+logger = logging.getLogger(__name__)
 
 CONNECTION_ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{1,62}")
 # Full intake/identity paths strip to the origin so operators can paste
@@ -498,7 +501,9 @@ def api_delete_connection(table, connection_id, *, grants_table_ref=None,
     definitions or hook triggers still reference is a 409 naming the
     references — the same usage map the console displays — unless ``force``
     says the caller accepted breaking them. 404 for an unknown id; unlike
-    revoke, there is no record left behind to clean up later.
+    revoke, there is no record left behind to clean up later. A credential
+    that cannot be deleted is a 500 and keeps the connection and its grants,
+    so the secret stays visible and the delete can be repeated.
     """
     try:
         connection_id = validate_connection_id(connection_id)
@@ -538,9 +543,12 @@ def api_delete_connection(table, connection_id, *, grants_table_ref=None,
         except Exception:  # noqa: BLE001 — provider-side revoke is best effort
             pass
     try:
+        # A credential that is already gone is no error here.
         credential_store.delete_credential(credential_id)
-    except Exception:  # noqa: BLE001 — the record is already gone or unwired
-        pass
+    except Exception as exc:  # noqa: BLE001 — the secret would outlive its connection
+        logger.error("credential of connection %s was not deleted: %s", connection_id, type(exc).__name__)
+        return 500, {"error": (f"The stored credential of {connection_id} could not be deleted, so the "
+                               "connection was kept. Its sign-in may already be revoked. Try again.")}
     if grants_table_ref is not None:
         from ..auth import authz
         grants = authz.list_grants(grants_table_ref, connection_id=connection_id)

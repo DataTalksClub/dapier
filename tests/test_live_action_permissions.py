@@ -92,6 +92,13 @@ def test_hook_claims_and_poll_cleanup_have_scoped_cursor_write_permissions():
         "poll#*", "seen#poll#*", "seen#hook#*"}
 
 
+def test_api_deletes_connection_credentials_only():
+    grants = [s for s in _api_role_statements(_resources())
+              if s.get("Resource") == "CredentialsTable.Arn" and "dynamodb:DeleteItem" in s["Action"]]
+    assert [s["Condition"] for s in grants] == [
+        {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["oauth#*"]}}]
+
+
 def test_api_role_reads_every_table_the_handlers_touch():
     """The consolidated role documents must still name every table the
     function's handlers touch — this is the regression guard for the drift
