@@ -29,8 +29,11 @@ def _params(event, extra=None):
 
 def _error(exc):
     message = str(exc) or "Typefully request failed"
-    if isinstance(exc, _plugin().TypefullyHTTPError) and exc.status == 404:
-        return _json_response(404, {"error": message})
+    if isinstance(exc, _plugin().TypefullyHTTPError):
+        # These failures are actionable by the caller. Upstream authentication
+        # uses Dapier's saved key, so its failures remain gateway errors.
+        status = exc.status if exc.status in (400, 404, 409, 422, 429) else 502
+        return _json_response(status, {"error": message})
     # Never echo provider/credential material; keep generic for transport failures.
     if "HTTP" in message or "unreachable" in message or "invalid JSON" in message:
         return _json_response(502, {"error": message})

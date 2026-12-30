@@ -324,10 +324,18 @@ def _operator(monkeypatch):
     monkeypatch.setattr(agent_api, "audit", type("A", (), {"emit": staticmethod(lambda *a, **k: None)}))
 
 
-@pytest.mark.parametrize("provider_status, expected_status", [(404, 404), (401, 502), (503, 502)])
-@pytest.mark.parametrize("resource", ["drafts/5", "media/m-9"])
-def test_agent_distinguishes_missing_resources_from_provider_failures(
-    monkeypatch, provider_status, expected_status, resource,
+@pytest.mark.parametrize("provider_status, expected_status", [
+    (400, 400), (404, 404), (409, 409), (422, 422), (429, 429),
+    (401, 502), (403, 502), (503, 502),
+])
+@pytest.mark.parametrize("method, resource, body", [
+    ("GET", "drafts/5", None),
+    ("GET", "media/m-9", None),
+    ("POST", "drafts", json.dumps({"platforms": PLATFORMS})),
+    ("PATCH", "drafts/5", json.dumps({"platforms": PLATFORMS})),
+])
+def test_agent_distinguishes_caller_errors_from_provider_failures(
+    monkeypatch, provider_status, expected_status, method, resource, body,
 ):
     from src.dapier.api.agent import typefully as agent_typefully
 
@@ -340,7 +348,7 @@ def test_agent_distinguishes_missing_resources_from_provider_failures(
 
     monkeypatch.setattr(plugin.base.urllib.request, "urlopen", reject)
     path = f"/api/agent/typefully/social-sets/182343/{resource}"
-    response = agent_typefully.route_typefully(_agent_event("GET", path), "GET", path)
+    response = agent_typefully.route_typefully(_agent_event(method, path, body), method, path)
     assert response["statusCode"] == expected_status
     assert json.loads(response["body"])["error"].startswith(f"Typefully returned HTTP {provider_status}")
     assert "private" not in response["body"]
