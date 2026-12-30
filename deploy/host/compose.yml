@@ -47,6 +47,7 @@ x-worker-health: &worker-health
   interval: 30s
   timeout: 10s
   start_period: 60s
+  start_interval: 2s
 
 x-bridge: &bridge
   <<: *service
@@ -128,6 +129,7 @@ services:
       interval: 30s
       timeout: 10s
       start_period: 60s
+      start_interval: 2s
 
   dapier-render-worker:
     <<: *service
@@ -159,6 +161,7 @@ services:
       interval: 30s
       timeout: 10s
       start_period: 30s
+      start_interval: 2s
 
   # The services below have no health file. If one stops, Docker starts it again; if one hangs,
   # the database alarms report late schedules, a silent job runner and old messages.
