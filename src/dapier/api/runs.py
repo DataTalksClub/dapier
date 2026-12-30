@@ -1222,9 +1222,7 @@ def replay_event(run_id, steps):
 
 
 def _queue():
-    import boto3
-
-    return boto3.client("sqs")
+    return store.queue()
 
 
 def _resume_key():

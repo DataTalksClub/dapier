@@ -168,7 +168,8 @@ occurrence_finish(rule, due_at, token, ok, error) → bool
 - `message_attributes` keeps the SQS API shape (`StringValue`). The worker reads
   the Lambda shape (`stringValue`), so the consumer converts it and also sets
   `ApproximateReceiveCount`, `SenderId` and `eventSourceARN`.
-- Receipts outlive messages and are kept through the longest rollback window.
+- Receipts outlive messages: 15 days, one more than SQS can keep a message. Handled
+  messages go after a day, dead ones after 14 days (`expiry.sql`).
 
 **Bridge.** After cutover a small poller long-polls the existing EventQueue,
 writes each message with `queue_send(.., 'sqs:' || MessageId, ..)`, commits, and
@@ -178,8 +179,10 @@ into `system_attributes`, because `email_provenance.has_valid_provenance`
 decides on exactly those. The poller accepts nothing over HTTP.
 
 **Scheduler.** One process reads the poll and schedule tables, computes due
-times in UTC and claims `(rule, due_at)`. Rate rules skip missed ticks. Cron
-rules run one catch-up for the latest missed tick inside an explicit window.
+times in UTC and claims `(rule, due_at)`. Cron rules, and rates longer than the
+catch-up window of 15 minutes, run once for the latest tick missed inside it. Shorter
+rates wait for their next tick. A rate counts from the last save of its trigger, not
+from when EventBridge last fired, so its first run can come earlier or later.
 A failed occurrence can be claimed again at once, so the scheduler must limit
 it to three attempts with backoff, as Lambda does for asynchronous invokes.
 A tick is queued in the direct-invoke shape (`{"trigger": "poll", ...}`), so the

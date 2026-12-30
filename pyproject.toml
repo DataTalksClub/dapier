@@ -17,7 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Only for hosts that serve the tables from PostgreSQL (src/dapier/postgres).
-postgres = ["psycopg[binary]>=3.2,<4", "boto3>=1.43.108,<2"]
+postgres = ["psycopg[binary,pool]>=3.2,<4", "boto3>=1.43.108,<2"]
 
 [project.scripts]
 dapier = "dapier_cli.main:main"

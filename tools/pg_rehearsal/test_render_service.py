@@ -19,10 +19,13 @@ psycopg = pytest.importorskip("psycopg")
 pytest.importorskip("cryptography")
 pytest.importorskip("banner_generator", reason="needs the renderer's source on PYTHONPATH")
 
+from src.dapier import store
 from src.dapier.connectors import ingress
 from src.dapier.engine import rpc_socket
 from src.dapier.engine.actions.render import run_render_job
+from src.dapier.postgres.queue import PgQueue
 from tools.pg_rehearsal import render_box, render_service, worker_service
+from tools.pg_rehearsal.scratch import allow_owner_to_send
 
 ADAPTER = "tools.pg_rehearsal.test_render_service"
 DATABASE = "dapier_service_rehearsal_3"
@@ -79,7 +82,8 @@ def files(tmp_path, monkeypatch):
         pytest.skip("requires the render rehearsal role")
     with worker_service.connect() as connection:
         connection.execute(f"SET dapier.render_role = '{RENDER}'")
-        connection.execute((HERE / "render.sql").read_text())
+        for name in ("service", "render"):
+            connection.execute((HERE / f"{name}.sql").read_text())
         connection.execute("TRUNCATE dapier_v1.queue_messages, dapier_v1.queue_receipts")
     folder = tmp_path / "files"
     folder.mkdir()
@@ -115,9 +119,12 @@ def pdf(options, html):
 def submit(monkeypatch, files, event_id="evt:1", html="<p>Receipt 42</p>"):
     """Dapier's real action, with the queue in PostgreSQL."""
     with worker_service.connect() as connection:
-        sqs = worker_service.LocalSqs(connection, {"RenderQueue": "RenderQueue"}, "", "worker")
+        allow_owner_to_send(connection)
         with monkeypatch.context() as patch:
-            patch.setattr(boto3, "client", lambda name: {"s3": files, "sqs": sqs}[name])
+            patch.setattr(boto3, "client", lambda name: {"s3": files}[name])
+            patch.setenv("DAPIER_STORE", "postgres")
+            patch.setenv("RENDER_QUEUE_URL", "RenderQueue")
+            patch.setattr(store, "_queue", PgQueue(lambda: nullcontext(connection)))
             return run_render_job({"id": "pdf", "input_field": "html"},
                                   {"id": event_id, "correlation_id": "c1", "data": {"html": {"value": html}}}, "invoices")
 

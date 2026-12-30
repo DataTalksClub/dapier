@@ -1,6 +1,7 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from threading import Barrier
 
 import pytest
@@ -10,7 +11,7 @@ psycopg = pytest.importorskip("psycopg")
 from psycopg.types.json import Jsonb
 
 from tools.pg_rehearsal.journal_apply import suppress_reverse
-from tools.pg_rehearsal.scheduler import Scheduler, enqueue_tick, latest_due
+from src.dapier.postgres.scheduler import Scheduler, enqueue_tick, latest_due
 
 MINUTE = timedelta(minutes=1)
 WINDOW = 10 * MINUTE
@@ -48,6 +49,13 @@ def test_rate_only_fires_current_tick():
     assert due("rate(1 day)", day, anchor) == day
 
 
+def test_a_long_rate_does_not_lose_its_tick_to_a_short_outage():
+    anchor = fixed_time(8, 0)
+    day = anchor + timedelta(days=1)
+    assert due("rate(1 day)", day + 9 * MINUTE, anchor) == day
+    assert due("rate(1 day)", day + 11 * MINUTE, anchor) is None
+
+
 def test_cron_latest_catch_up_and_window():
     expr = "cron(0/4 8 ? MAR SUN 2030)"
     assert due(expr, fixed_time(8, 11)) == fixed_time(8, 8)
@@ -60,6 +68,7 @@ def test_cron_latest_catch_up_and_window():
 @pytest.fixture
 def database():
     with connect() as connection:
+        connection.execute((Path(__file__).parent / "service.sql").read_text())
         yield connection
         with connection.transaction():
             suppress_reverse(connection)

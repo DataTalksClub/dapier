@@ -1,14 +1,25 @@
-"""Plan and enqueue due EventBridge-style ticks on the rehearsal database."""
+"""Fire schedule and poll triggers, in place of their EventBridge rules.
 
+It reads the trigger tables themselves, so saving, pausing or deleting a trigger is
+all it takes. Two schedulers may run at once: each tick is enqueued once.
+"""
+
+import argparse
 import json
+import logging
+import signal
+import threading
 from datetime import datetime, timedelta, timezone
 
+import psycopg
 from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
 
-from src.dapier.triggers import schedule_times
+from ..triggers import schedule_times
+from . import connect
+from .table import decode_item
 
-from .import_snapshot import decode, strings
+logger = logging.getLogger(__name__)
 
 THREE_ATTEMPTS = 3
 LEASE_SECONDS = 60
@@ -22,10 +33,12 @@ def latest_due(expression, now, anchor, *, cron_window, rate_grace):
         period = timedelta(seconds=schedule)
         periods = (now - anchor) // period
         due = anchor + periods * period
-        return due if periods > 0 and now - due <= rate_grace else None
+        # A short rate just waits for its next tick. A long one must not lose a day.
+        late = max(rate_grace, cron_window) if period > cron_window else rate_grace
+        return due if periods > 0 and now - due <= late else None
 
     if schedule.tz_name.upper() != "UTC":
-        raise schedule_times.ExpressionError("The rehearsal scheduler requires UTC cron")
+        raise schedule_times.ExpressionError("Cron times are UTC")
     start = now - cron_window
     if anchor is not None:
         start = max(start, anchor)
@@ -67,30 +80,20 @@ class Scheduler:
         with self.connection.transaction():
             # Serialize scheduler decisions with other schedulers and disables.
             # Row locks also protect the absent-occurrence case before claim.
-            rows = self.connection.execute(
-                """
-                SELECT source, item, nul_escaped FROM dapier_v1.items
-                WHERE source IN ('PollTriggersTable', 'ScheduleTriggersTable')
-                    AND coalesce((item #>> '{enabled,BOOL}')::boolean, true)
-                ORDER BY source, pk
-                FOR UPDATE
-                """
-            ).fetchall()
+            rows = self.connection.execute("SELECT source, item, nul_escaped FROM dapier_v1.schedule_rules()").fetchall()
 
             plans = []
             payloads = {}
             for source, stored, escaped in rows:
-                item = strings(stored, decode) if escaped else stored
+                item = decode_item(stored, escaped)
                 kind = "poll" if source == "PollTriggersTable" else "schedule"
                 id_field = f"{kind}_id"
-                rule_id = item[id_field]["S"]
+                rule_id = item[id_field]
                 rule = f"dapier-{kind}-{rule_id}"
-                anchor = schedule_times.parse_time(
-                    item.get("updated_at", {}).get("S") or item.get("created_at", {}).get("S")
-                )
+                anchor = schedule_times.parse_time(item.get("updated_at") or item.get("created_at"))
                 try:
                     due = latest_due(
-                        item.get("expression", {}).get("S"), now, anchor,
+                        item.get("expression"), now, anchor,
                         cron_window=self.cron_window, rate_grace=self.rate_grace,
                     )
                 except (schedule_times.ExpressionError, OverflowError):
@@ -165,3 +168,37 @@ class Scheduler:
         if not finished:
             raise RuntimeError("The occurrence lease expired before scheduler settlement")
         return outcome
+
+
+def serve(stop, *, interval=5, cron_window=timedelta(minutes=15), connect=connect):
+    """Tick until ``stop`` is set. A lost database is retried and never ends the service."""
+    while not stop.is_set():
+        try:
+            with connect() as connection:
+                scheduler = Scheduler(connection, cron_window=cron_window)
+                while not stop.is_set():
+                    counts = scheduler.tick()
+                    if any(counts.values()):
+                        logger.info("scheduler %s", json.dumps(counts))
+                    stop.wait(interval)
+        except (psycopg.Error, RuntimeError) as error:
+            logger.warning("scheduler retries after %s", type(error).__name__)
+            stop.wait(interval)
+
+
+def until_stopped(run):
+    """Run a service loop until SIGTERM or SIGINT."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    stop = threading.Event()
+    for name in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(name, lambda *_: stop.set())
+    run(stop)
+
+
+def main():
+    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
+    until_stopped(serve)
+
+
+if __name__ == "__main__":
+    main()

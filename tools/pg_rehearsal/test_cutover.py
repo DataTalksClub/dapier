@@ -31,12 +31,13 @@ from tools.pg_rehearsal.import_snapshot import (
 )
 from tools.pg_rehearsal.journal_apply import wire_image
 from tools.pg_rehearsal.queue_return import ReturnRefused, return_messages
+from tools.pg_rehearsal.scratch import ROLES as SERVICE_ROLES, install_access, restricted as as_role
 from tools.pg_rehearsal.reverse_apply import comparable, replay, sdk_value
 from tools.pg_rehearsal.test_freeze import APPROVAL, finish_unfreeze, fixture as freeze_fixture  # noqa: F401
 
 DATABASE = "dapier_dress_rehearsal"
 WORKER, RENDER = "dapier_worker_rehearsal", "dapier_render_rehearsal"
-ROLES = [WORKER, RENDER]
+ROLES = [RENDER, *SERVICE_ROLES.values()]
 HERE = Path(__file__).parent
 QUEUES = ("EventQueue", "RenderQueue", "DropboxQueue", "DeadLetterQueue")
 CREDENTIALS = ("CredentialsTable", "ApiTokensTable", "DeviceSessionsTable")
@@ -51,10 +52,10 @@ def database(monkeypatch):
     with worker_service.connect() as connection:
         connection.execute("DROP SCHEMA IF EXISTS dapier_v1 CASCADE")
         connection.execute("DROP TABLE IF EXISTS service_effects, service_attempts")
-        connection.execute(f"SET dapier.worker_role = '{WORKER}'")
         connection.execute(f"SET dapier.render_role = '{RENDER}'")
-        for name in ("schema", "journal", "queue", "service", "render", "access", "expiry"):
+        for name in ("schema", "journal", "queue", "service", "render", "expiry"):
             connection.execute((HERE / f"{name}.sql").read_text())
+        install_access(connection)
         connection.execute("""
             CREATE TABLE service_effects (effect text NOT NULL);
             CREATE TABLE service_attempts (effect text NOT NULL, pid integer NOT NULL);
@@ -306,7 +307,7 @@ def test_the_runbook_in_order(database, aws, freeze_fixture, tmp_path, monkeypat
     for name in ("EventQueue", "RenderQueue", "DropboxQueue"):
         monkeypatch.setattr(sqs, "receive_message", lambda real=type(sqs).receive_message, **request: real(
             sqs, **{**request, "WaitTimeSeconds": 0}))
-        assert SqsBridge(sqs, connect, urls[name], allow_consume=True, queue=name).poll_once() == 1
+        assert SqsBridge(sqs, as_role(connect, "bridge"), urls[name], allow_consume=True, queue=name).poll_once() == 1
     work(tmp_path, codec, lambda: scalar(connect, "SELECT count(*) FROM service_effects") == 1, monkeypatch)
     monkeypatch.setenv("DAPIER_STORE", "postgres")
     monkeypatch.setenv("CREDENTIALS_TABLE", "CredentialsTable")

@@ -349,7 +349,7 @@ def test_slack_hook_route_dispatches_signed_challenge(monkeypatch):
     stored["oauth#slack-conn"] = {"token": "xoxb-" + "t" * 20,
                                   "signing_secret": "faslack-signing-secret-000"}
     monkeypatch.setenv("CONNECTIONS_TABLE", "connections")
-    monkeypatch.setattr(ingress.boto3, "resource", lambda _: type(
+    monkeypatch.setattr("boto3.resource", lambda _: type(
         "Resource", (), {"Table": lambda self, name: table})())
     body, headers = signed({"type": "url_verification", "challenge": "chALLENGe-123"})
     response = ingress.handler({

@@ -41,6 +41,11 @@ class Table:
     def put_item(self, Item, **kwargs):
         self.items[Item["schedule_id"]] = dict(Item)
 
+    def update_item(self, Key, UpdateExpression, ExpressionAttributeValues, **kwargs):
+        assert UpdateExpression == "SET #fires = :fires"
+        assert kwargs["ConditionExpression"] == "attribute_exists(schedule_id)"
+        self.items[Key["schedule_id"]]["fires"] = ExpressionAttributeValues[":fires"]
+
     def delete_item(self, Key):
         self.items.pop(Key["schedule_id"], None)
 
@@ -159,6 +164,20 @@ def test_record_fire_keeps_newest_first_capped_and_replaces_a_retry():
     fires = table.items["s"]["fires"]
     assert [fire["outcome"] for fire in fires[:2]] == ["ran", "ran"]
     assert sum(1 for fire in fires if fire["event_id"] == retry["id"]) == 1
+
+
+def test_record_fire_keeps_a_pause_made_while_the_run_was_finishing():
+    table = Table([{"schedule_id": "s", "expression": "rate(1 hour)", "enabled": True}])
+    read = table.get_item
+
+    def pause_after_the_read(Key):
+        found = read(Key)
+        table.items["s"]["enabled"] = False
+        return found
+
+    table.get_item = pause_after_the_read
+    assert schedule_triggers.record_fire(schedule_triggers.fire_event("s", now=NOW), "ran", ["w"], table_ref=table)
+    assert table.items["s"]["enabled"] is False and len(table.items["s"]["fires"]) == 1
 
 
 def test_record_fire_never_recreates_a_deleted_schedule():

@@ -13,7 +13,7 @@ from pathlib import Path
 from src.dapier.postgres.credentials import KeyFileError, check as open_credentials, load_codec
 
 FUNCTIONS = ("queue_claim", "event_queue_claim", "queue_send", "render_claim", "record_reverse_journal",
-             "delete_expired")
+             "delete_expired", "delete_finished", "service_send", "schedule_rules")
 CREDENTIAL_TABLES = ("CredentialsTable", "ApiTokensTable", "DeviceSessionsTable")
 # DynamoDB exports an incremental window of 15 minutes to 24 hours.
 WINDOW = timedelta(minutes=15), timedelta(hours=24)
@@ -28,8 +28,8 @@ def installed(connection, roles):
         WHERE part.isleaf AND NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid = part.relid
             AND tgname = 'record_reverse_journal' AND tgenabled = 'O')""")]
     yield "rollback journal active on every table", not off, off
-    secured, = connection.execute(
-        "SELECT relrowsecurity FROM pg_class WHERE oid = 'dapier_v1.items'::regclass").fetchone()
+    secured, = connection.execute("""SELECT bool_and(relrowsecurity) FROM pg_class
+        WHERE oid IN ('dapier_v1.items'::regclass, 'dapier_v1.queue_messages'::regclass)""").fetchone()
     yield "row security on", secured, None
     known = {name: strong for name, strong in connection.execute("""
         SELECT rolname, rolsuper OR rolbypassrls OR pg_has_role(oid, (SELECT relowner FROM pg_class

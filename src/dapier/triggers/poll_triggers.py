@@ -42,7 +42,7 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from . import poll_sources, seen
 from .email_triggers import NAME_PATTERN, TriggerError
-from .schedule_triggers import validate_expression
+from .schedule_triggers import in_database, validate_expression
 from .dynamo import decode_numbers, scan_all
 
 logger = logging.getLogger(__name__)
@@ -238,6 +238,8 @@ def get_item(name, table_ref=None):
 
 def sync_rule(item, *, events_client=None, target_arn=None):
     """Create or update the EventBridge rule and its worker target."""
+    if in_database(item["expression"], events_client):
+        return
     events = _events(events_client)
     rule = rule_name(item["poll_id"])
     state = "ENABLED" if item.get("enabled", True) else "DISABLED"
@@ -259,6 +261,8 @@ def sync_rule(item, *, events_client=None, target_arn=None):
 
 def remove_rule(poll_id, *, events_client=None):
     """Best-effort teardown of the rule; a missing rule is already gone."""
+    if in_database(None, events_client):
+        return
     from botocore.exceptions import ClientError
 
     events = _events(events_client)
@@ -737,9 +741,9 @@ def api_check(name, *, table_ref=None, queue=None):
     if not queue_url:
         return 503, {"error": "the event queue is not configured"}
     if queue is None:
-        import boto3
+        from .. import store
 
-        queue = boto3.client("sqs")
+        queue = store.queue()
     queue.send_message(QueueUrl=queue_url, MessageBody=json.dumps(
         {POLL_NOW_KEY: {"poll_id": item["poll_id"]}}))
     return 202, {"accepted": True, "poll_id": item["poll_id"]}

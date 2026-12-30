@@ -140,6 +140,24 @@ def _events(events_client=None):
     return boto3.client("events")
 
 
+def in_database(expression, events_client=None):
+    """Whether the scheduler reads the trigger row itself, so there is no rule to sync.
+
+    It then refuses what ``PutRule`` refuses: a schedule that nothing could ever fire."""
+    from .. import store
+
+    if events_client is not None or not store.owns_schedules():
+        return False
+    if expression is not None:
+        try:
+            kind, parsed = schedule_times._parse(expression)
+        except schedule_times.ExpressionError as exc:
+            raise TriggerError(f"schedule expression is not valid: {exc}") from None
+        if kind == "cron" and parsed.tz_name.upper() != "UTC":
+            raise TriggerError("schedule expression must not name a timezone; times are UTC")
+    return True
+
+
 def load_items(table_ref=None):
     return sorted(
         ({key: decode_numbers(value) for key, value in item.items()}
@@ -160,6 +178,8 @@ def sync_rule(item, *, events_client=None, target_arn=None):
     ``PutRule`` with the same name reprograms the schedule in place; the
     constant target input is what tells the worker which trigger fired.
     """
+    if in_database(item["expression"], events_client):
+        return
     events = _events(events_client)
     rule = rule_name(item["schedule_id"])
     state = "ENABLED" if item.get("enabled", True) else "DISABLED"
@@ -182,6 +202,8 @@ def sync_rule(item, *, events_client=None, target_arn=None):
 
 def remove_rule(schedule_id, *, events_client=None):
     """Best-effort teardown of the rule; a missing rule is already gone."""
+    if in_database(None, events_client):
+        return
     from botocore.exceptions import ClientError
 
     events = _events(events_client)
@@ -227,8 +249,16 @@ def record_fire(event, outcome, workflows=None, error=None, *, table_ref=None):
         if not stored:
             return None
         entry = fire_entry(event, outcome, workflows, error)
-        stored["fires"] = _with_entry(decode_numbers(stored.get("fires") or []), entry)
-        table.put_item(Item=stored)
+        # Only the history: writing the whole row back would undo a pause, an edit
+        # or a delete made since the read.
+        table.update_item(
+            Key={"schedule_id": schedule_id},
+            UpdateExpression="SET #fires = :fires",
+            ConditionExpression="attribute_exists(schedule_id)",
+            ExpressionAttributeNames={"#fires": "fires"},
+            ExpressionAttributeValues={
+                ":fires": _with_entry(decode_numbers(stored.get("fires") or []), entry)},
+        )
         return entry
     except Exception:
         logger.warning("schedule fire record failed", extra={"schedule_id": schedule_id})
@@ -464,9 +494,9 @@ def api_upcoming(hours=24, table_ref=None, *, now=None, workflows=None):
 
 
 def _sqs():
-    import boto3
+    from .. import store
 
-    return boto3.client("sqs")
+    return store.queue()
 
 
 def api_run_now(name, operator, *, table_ref=None, queue=None, now=None):

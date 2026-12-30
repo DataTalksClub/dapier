@@ -96,4 +96,49 @@ BEGIN
 END;
 $$;
 
+-- Which role may send to which queue, and the sender its messages carry. Inbound mail is
+-- trusted partly by sender, so the database stamps it, as SQS does. A caller cannot choose it.
+CREATE TABLE IF NOT EXISTS dapier_v1.queue_senders (
+    role name NOT NULL,
+    queue text NOT NULL REFERENCES dapier_v1.queue_config,
+    sender text NOT NULL CHECK (sender ~ '^[^:]+:[^:]+$'),
+    PRIMARY KEY (role, queue)
+);
+
+CREATE OR REPLACE FUNCTION dapier_v1.service_send(
+    queue text, body text, message_attributes jsonb, delay_seconds integer
+) RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    -- current_user is the owner in here. This is the role the session selected, or its login.
+    caller name := coalesce(nullif(current_setting('role'), 'none'), session_user);
+    stamped text;
+BEGIN
+    SELECT allowed.sender INTO stamped FROM dapier_v1.queue_senders AS allowed
+    WHERE allowed.role = caller AND allowed.queue = $1;
+    IF stamped IS NULL THEN
+        RAISE EXCEPTION '% may not send to %', caller, $1 USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN dapier_v1.queue_send($1, $2, $3, $4, NULL, jsonb_build_object('SenderId', stamped));
+END;
+$$;
+
+-- The scheduler's view of the trigger tables: enabled rows, locked so that a pause and a
+-- tick cannot cross. Its role needs no other access to the rows.
+CREATE OR REPLACE FUNCTION dapier_v1.schedule_rules()
+RETURNS TABLE (source text, item jsonb, nul_escaped boolean)
+LANGUAGE sql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+    SELECT rule.source, rule.item, rule.nul_escaped FROM dapier_v1.items AS rule
+    WHERE rule.source IN ('PollTriggersTable', 'ScheduleTriggersTable')
+        AND coalesce((rule.item #>> '{enabled,BOOL}')::boolean, true)
+    ORDER BY rule.source, rule.pk
+    FOR UPDATE
+$$;
+
+REVOKE ALL ON FUNCTION dapier_v1.service_send(text, text, jsonb, integer), dapier_v1.schedule_rules() FROM PUBLIC;
+
 COMMIT;

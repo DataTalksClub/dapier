@@ -22,11 +22,12 @@ from psycopg.types.json import Jsonb
 
 from tools.pg_rehearsal import worker_service as service
 from tools.pg_rehearsal.bridge import SqsBridge
+from tools.pg_rehearsal.scratch import allow_owner_to_send
 from src.dapier.postgres.table import PgDynamo
 
 
 ADAPTER = "tools.pg_rehearsal.test_worker_service"
-DATABASE = "dapier_service_rehearsal_2"
+DATABASES = "dapier_service_rehearsal_2", "dapier_service_rehearsal_4"  # two halves may run at once
 
 
 def install(connection):
@@ -93,7 +94,7 @@ def query(statement, *params):
 
 @pytest.fixture
 def database():
-    if (os.getenv("PGDATABASE") != DATABASE or os.getenv("PGHOST") != "127.0.0.1"
+    if (os.getenv("PGDATABASE") not in DATABASES or os.getenv("PGHOST") != "127.0.0.1"
             or os.getenv("PGPORT") != "55605"):
         pytest.skip("load the dedicated service rehearsal database environment")
     here = Path(__file__).parent
@@ -108,6 +109,7 @@ def database():
             TRUNCATE dapier_v1.items, dapier_v1.queue_messages, dapier_v1.queue_receipts,
                 dapier_v1.schedule_occurrences, service_effects, service_attempts
         """)
+        allow_owner_to_send(conn)
 
 
 def publish(workflow, connector, event):
@@ -311,7 +313,7 @@ class FakeBridgeQueue:
 
 
 def test_real_schedule_poll_and_forged_bridge_tick(database, tmp_path):
-    from tools.pg_rehearsal.scheduler import Scheduler, enqueue_tick
+    from src.dapier.postgres.scheduler import Scheduler, enqueue_tick
 
     publish("schedule-fixture", "schedule", "schedule.triggered")
     publish("poll-fixture", "service-poll", "item")
@@ -439,7 +441,7 @@ def test_sqs_shape():
         "message_attributes": {"retry_attempt": {"DataType": "Number", "StringValue": "1"}},
         "system_attributes": {"SenderId": "role:fixture", "SentTimestamp": "44", "eventSourceARN": "record-arn"},
     }
-    assert service.event_for(row, queue_arn="default", sender_id="default") == {"Records": [{
+    assert service.event_for(row, queue_arn="default") == {"Records": [{
         "messageId": str(message_id), "receiptHandle": str(token), "eventSource": "aws:sqs",
         "eventSourceARN": "record-arn", "body": body,
         "attributes": {"SenderId": "role:fixture", "SentTimestamp": "44", "ApproximateReceiveCount": "3"},

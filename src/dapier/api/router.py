@@ -13,14 +13,13 @@ from urllib.parse import parse_qs
 
 from .. import store
 from ..secrets import value as secret_value
-import boto3
 
 from . import admin
 from ..connections.providers import oauth_clients
 from ..http import header
 
 
-queue = boto3.client("sqs")
+queue = store.queue()
 _youtube_secret = None
 
 

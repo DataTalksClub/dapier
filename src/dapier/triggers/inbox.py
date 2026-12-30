@@ -846,6 +846,6 @@ def api_replay(inbox_id, *, queue=None, table_ref=None):
 
 
 def _sqs():
-    import boto3
+    from .. import store
 
-    return boto3.client("sqs")
+    return store.queue()

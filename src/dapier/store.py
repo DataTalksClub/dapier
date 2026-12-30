@@ -1,13 +1,14 @@
-"""Where the application's tables live.
+"""Where the application's tables, queue and schedules live.
 
-DynamoDB is the default. A host that runs on PostgreSQL sets
-``DAPIER_STORE=postgres`` and calls ``postgres.install()``, which hands its table
-factory to ``use()``, before it serves anything. Nothing falls back from one store to the other.
+AWS is the default: DynamoDB, SQS and EventBridge. A host that runs on PostgreSQL sets
+``DAPIER_STORE=postgres`` and calls ``postgres.install()``, which hands its tables
+and queue to ``use()``, before it serves anything. Nothing falls back from one store to the other.
 """
 import os
 
 SETTING = "DAPIER_STORE"
 _factory = None
+_queue = None
 
 
 def _kind():
@@ -17,12 +18,12 @@ def _kind():
     return kind
 
 
-def use(factory):
-    """Install the PostgreSQL table factory: an object with ``Table(name)``."""
-    global _factory
+def use(factory, queue=None):
+    """Install the PostgreSQL store: an object with ``Table(name)`` and one with ``send_message``."""
+    global _factory, _queue
     if _kind() != "postgres":
         raise RuntimeError(f"{SETTING}=postgres is required to use the PostgreSQL store")
-    _factory = factory
+    _factory, _queue = factory, queue
 
 
 def database():
@@ -40,3 +41,19 @@ def table(setting):
     """The table named by the environment variable ``setting``."""
     name = os.environ[setting]
     return database().Table(name)
+
+
+def queue():
+    """Something with SQS's ``send_message``. The queue URLs come from the environment."""
+    if _kind() == "dynamodb":
+        import boto3
+
+        return boto3.client("sqs")
+    if _queue is None:
+        raise RuntimeError("The PostgreSQL queue is selected but not installed")
+    return _queue
+
+
+def owns_schedules():
+    """Whether the scheduler reads the trigger tables itself, so no EventBridge rule exists."""
+    return _kind() == "postgres"

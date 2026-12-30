@@ -21,7 +21,7 @@ from src.dapier.http import _json_default
 
 from src.dapier.postgres.credentials import KeyFileError
 from src.dapier.postgres import connect, open_key_file
-from .worker_service import QUEUE_ARN, SENDER_ID, install_aws, isolate_network
+from .worker_service import QUEUE_ARN, install_aws, isolate_network
 
 FAILED = {"rpc_error": "Worker could not complete the connection operation"}
 UNKNOWN = {"rpc_error": "Unknown worker operation"}
@@ -39,7 +39,7 @@ def answer(connection, adapter, codec):
         return UNKNOWN
     with connect() as database:
         isolate_network()
-        install_aws(database, adapter, QUEUE_ARN, SENDER_ID, codec)
+        install_aws(database, adapter, QUEUE_ARN, codec)
         from src.dapier.engine.worker import handler
 
         return handler(event, None)

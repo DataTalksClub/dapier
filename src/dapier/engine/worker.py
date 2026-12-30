@@ -383,9 +383,9 @@ def execute(event, before_action=None, after_action=None, on_action_error=None):
 
 
 def _sqs():
-    import boto3
+    from .. import store
 
-    return boto3.client("sqs")
+    return store.queue()
 
 
 def _enqueue_resume(workflow_id, event, resume_at, segments, step_outputs,

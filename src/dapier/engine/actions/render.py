@@ -113,6 +113,8 @@ def _visible_text(document):
 def run_render_job(action, event, workflow_id, steps=None):
     import boto3
 
+    from ... import store
+
     data = event.get("data", {})
     job_id = f"{event['id']}:{workflow_id}:{action.get('id', 'render')}"
     source = _offline_document(_render_source(action, event, data, steps))
@@ -135,7 +137,7 @@ def run_render_job(action, event, workflow_id, steps=None):
         "pdf": action.get("pdf", {"page_format": "A4", "print_background": True}),
         "context": {"source_event": event},
     }
-    boto3.client("sqs").send_message(QueueUrl=os.environ["RENDER_QUEUE_URL"], MessageBody=json.dumps(job))
+    store.queue().send_message(QueueUrl=os.environ["RENDER_QUEUE_URL"], MessageBody=json.dumps(job))
     return {"job_id": job_id, "output": {"bucket": output_bucket, "key": key}}
 
 

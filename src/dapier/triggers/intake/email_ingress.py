@@ -4,9 +4,11 @@ from email import policy
 from email.parser import BytesParser
 import boto3
 
+from ... import store
+
 
 s3 = boto3.client("s3")
-queue = boto3.client("sqs")
+queue = store.queue()
 
 # The decoded body rides the event so workflows can read what the message
 # said; capped per part so an ordinary message stays under the trigger-input

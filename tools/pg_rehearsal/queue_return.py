@@ -16,7 +16,7 @@ import math
 
 from psycopg.rows import dict_row
 
-from .worker_service import QUEUE_ARN, SENDER_ID, event_for
+from .worker_service import QUEUE_ARN, event_for
 
 MAX_DELAY = 900  # SQS allows no longer delay.
 
@@ -45,7 +45,7 @@ def problem(row):
         return "tick"  # EventBridge makes its own when its rules are enabled again.
     try:
         payload = json.loads(row["body"])
-        record, = event_for({**row, "lease_token": None}, queue_arn=QUEUE_ARN, sender_id=SENDER_ID)["Records"]
+        record, = event_for({**row, "lease_token": None}, queue_arn=QUEUE_ARN)["Records"]
         trusted = not isinstance(payload, dict) or has_valid_provenance(payload, record)
     except Exception:
         return "unreadable"
@@ -97,6 +97,9 @@ def main():
     import boto3
     import psycopg
 
+    from src.dapier.postgres.queue import trust_local_senders
+
+    trust_local_senders()
     try:
         with psycopg.connect(autocommit=True) as connection:
             print(json.dumps(return_messages(connection, boto3.client("sqs"), dict(url.split("=", 1) for url in args.url),

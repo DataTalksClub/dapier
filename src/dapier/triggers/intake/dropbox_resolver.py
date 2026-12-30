@@ -23,8 +23,6 @@ import logging
 import os
 import time
 
-import boto3
-
 from ... import store
 from ...clock import now_iso
 from ...connections import tokens
@@ -262,7 +260,7 @@ def _publish(event_type, data, *, event_id, occurred_at, correlation_id):
         "occurred_at": occurred_at,
         "data": data,
     }
-    boto3.client("sqs").send_message(
+    store.queue().send_message(
         QueueUrl=os.environ["EVENT_QUEUE_URL"],
         MessageBody=json.dumps(envelope),
     )

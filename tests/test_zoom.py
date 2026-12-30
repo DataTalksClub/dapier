@@ -366,7 +366,7 @@ def test_console_and_agent_apis_share_zoom_setup(monkeypatch):
 def test_zoom_hook_route_dispatches_signed_challenge(monkeypatch):
     table, _ = setup(monkeypatch)
     monkeypatch.setenv("CONNECTIONS_TABLE", "connections")
-    monkeypatch.setattr(ingress.boto3, "resource", lambda _: type(
+    monkeypatch.setattr("boto3.resource", lambda _: type(
         "Resource", (), {"Table": lambda self, name: table})())
     body, headers = signed({"event": "endpoint.url_validation", "payload": {"plainToken": "challenge"}})
     response = ingress.handler({
@@ -417,7 +417,7 @@ def test_zoom_refused_deliveries_reach_the_inbox(monkeypatch):
     invisibly."""
     table, _ = setup(monkeypatch)
     monkeypatch.setenv("CONNECTIONS_TABLE", "connections")
-    monkeypatch.setattr(ingress.boto3, "resource", lambda _: type(
+    monkeypatch.setattr("boto3.resource", lambda _: type(
         "Resource", (), {"Table": lambda self, name: table})())
     from src.dapier.triggers import inbox
     recorded, ignored = [], []

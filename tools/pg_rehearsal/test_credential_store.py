@@ -17,6 +17,7 @@ from src.dapier.postgres.credentials import (
 )
 from src.dapier.postgres.table import PgTable
 from tools.pg_rehearsal.credential_store import main
+from tools.pg_rehearsal.scratch import install_access
 
 DATABASE = "dapier_cutover_rehearsal"
 WORKER = "dapier_worker_rehearsal"
@@ -48,11 +49,12 @@ def app(key_file, monkeypatch):
         pytest.skip("requires the synthetic cutover database")
     with connect() as connection:
         connection.execute("DELETE FROM dapier_v1.items")
+        connection.commit()
+        connection.autocommit = True
         if connection.execute("SELECT to_regclass('dapier_v1.queue_config')").fetchone()[0] is None:
-            connection.commit()
-            connection.autocommit = True
-            for name in ("queue.sql", "service.sql"):
-                connection.execute((HERE / name).read_text())
+            connection.execute((HERE / "queue.sql").read_text())
+        for name in ("service.sql", "expiry.sql"):
+            connection.execute((HERE / name).read_text())
     codec = load_codec(key_file)
 
     def no_aws(*_, **__):
@@ -150,10 +152,7 @@ def test_the_worker_role_keeps_its_iam_limits(app):
     with connect() as connection:
         if connection.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (WORKER,)).fetchone() is None:
             pytest.skip("requires the worker rehearsal role")
-        connection.execute(f"SET dapier.worker_role = '{WORKER}'")
-        connection.commit()
-        connection.autocommit = True
-        connection.execute((HERE / "access.sql").read_text())
+        install_access(connection, "worker")
     credentials.put_credential("slack", {"token": "synthetic-operator"}, provider="slack")
     credentials.put_credential("oauth#c1", {"access_token": "old"}, provider="google")
     api_tokens.create({"token_id": "t1", "agent": "a1"}, "synthetic-operator")
@@ -177,7 +176,9 @@ def test_the_worker_role_keeps_its_iam_limits(app):
         connection.execute("SELECT * FROM dapier_v1.apitokenstable")
     PgTable("ExecutionsTable", connect_worker).put_item(Item={"execution_id": "e1"})
     with connect_worker() as connection:
-        connection.execute("SELECT dapier_v1.queue_send('EventQueue','{}','{}',0,NULL,'{}')")
+        connection.execute("SELECT dapier_v1.service_send('EventQueue','{}','{}',0)")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            connection.execute("SELECT dapier_v1.queue_send('EventQueue','{}','{}',0,NULL,'{}')")
 
     app(connect)
     assert credentials.get_credential("slack")["token"] == "synthetic-operator"

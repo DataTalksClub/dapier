@@ -17,7 +17,6 @@ import tempfile
 import time
 
 import boto3
-import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
@@ -30,7 +29,6 @@ LEASE_SECONDS = 900
 HANDLERS = {"EventQueue": ("src.dapier.engine.worker", 900),
             "DropboxQueue": ("src.dapier.triggers.intake.dropbox_resolver", 600)}
 QUEUE_ARN = "arn:aws:sqs:eu-west-1:000000000000:staging-events"
-SENDER_ID = "AROA_STAGING:worker"
 ATTRIBUTE_NAMES = {
     "StringValue": "stringValue",
     "DataType": "dataType",
@@ -48,7 +46,7 @@ class RefusedTick(ValueError):
     pass
 
 
-def event_for(row, *, queue_arn, sender_id):
+def event_for(row, *, queue_arn):
     body = row["body"]
     key = row["dedupe_key"] or ""
     try:
@@ -78,7 +76,7 @@ def event_for(row, *, queue_arn, sender_id):
         "eventSource": "aws:sqs",
         "eventSourceARN": system.get("eventSourceARN", "" if key.startswith("sqs:") else queue_arn),
         "attributes": {
-            "SenderId": "" if key.startswith("sqs:") else sender_id,
+            "SenderId": "",  # the message brings its own, or nothing trusts it
             "SentTimestamp": str(int(row["enqueued_at"].timestamp() * 1000)),
             **{name: value for name, value in system.items() if name != "eventSourceARN"},
             "ApproximateReceiveCount": str(row["receive_count"]),
@@ -87,26 +85,7 @@ def event_for(row, *, queue_arn, sender_id):
     }]}
 
 
-class LocalSqs:
-    def __init__(self, connection, queue_urls, queue_arn, sender_id):
-        self.connection = connection
-        self.queue_urls = queue_urls
-        self.queue_arn = queue_arn
-        self.sender_id = sender_id
-
-    def send_message(self, *, QueueUrl, MessageBody, MessageAttributes=None, DelaySeconds=0):
-        queue = self.queue_urls[QueueUrl]
-        system = {"SenderId": self.sender_id}
-        if queue == "EventQueue":
-            system["eventSourceARN"] = self.queue_arn
-        message, = self.connection.execute(
-            "SELECT dapier_v1.queue_send(%s,%s,%s,%s,NULL,%s)",
-            (queue, MessageBody, Jsonb(MessageAttributes or {}), DelaySeconds, Jsonb(system)),
-        ).fetchone()
-        return {"MessageId": str(message)}
-
-
-def install_aws(connection, adapter, queue_arn, sender_id, codec=None):
+def install_aws(connection, adapter, queue_arn, codec=None):
     from botocore.session import Session
 
     os.environ["DAPIER_SKIP_CONFIG_DB"] = "1"
@@ -115,26 +94,15 @@ def install_aws(connection, adapter, queue_arn, sender_id, codec=None):
     # This process is the worker. With either switch set it would call itself.
     os.environ.pop("WORKER_FUNCTION_ARN", None)
     os.environ.pop("WORKER_RPC_SOCKET", None)
-    os.environ.setdefault("EMAIL_PUBLISHER_ROLE_IDS", sender_id.split(":")[0])
 
     @contextmanager
     def reuse_connection():
         yield connection
 
     postgres.install(codec, reuse_connection)
-    for name in ("EVENT_QUEUE_URL", "RENDER_QUEUE_URL", "DROPBOX_QUEUE_URL"):
-        os.environ.setdefault(name, {"EVENT_QUEUE_URL": "EventQueue", "RENDER_QUEUE_URL": "RenderQueue",
-                                    "DROPBOX_QUEUE_URL": "DropboxQueue"}[name])
-    sqs = LocalSqs(connection, {
-        os.environ["EVENT_QUEUE_URL"]: "EventQueue",
-        os.environ["RENDER_QUEUE_URL"]: "RenderQueue",
-        os.environ["DROPBOX_QUEUE_URL"]: "DropboxQueue",
-    }, queue_arn, sender_id)
     clients = {}
 
     def client(service_name, *args, **kwargs):
-        if service_name == "sqs":
-            return sqs
         try:
             return clients[service_name]
         except KeyError:
@@ -182,7 +150,7 @@ def isolate_network():
         seccomp.seccomp_release(context)
 
 
-def run_job(row, parent, deadline, adapter, queue_arn, sender_id, codec=None, queue="EventQueue"):
+def run_job(row, parent, deadline, adapter, queue_arn, codec=None, queue="EventQueue"):
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     libc = ctypes.CDLL(None, use_errno=True)
@@ -190,7 +158,7 @@ def run_job(row, parent, deadline, adapter, queue_arn, sender_id, codec=None, qu
         os._exit(HANDLER_EXCEPTION)
     signal.setitimer(signal.ITIMER_REAL, max(0.000001, deadline - time.monotonic()))
     try:
-        event = event_for(row, queue_arn=queue_arn, sender_id=sender_id)
+        event = event_for(row, queue_arn=queue_arn)
         with connect() as connection:
             if "Records" not in event:
                 kind = event["trigger"]
@@ -206,7 +174,7 @@ def run_job(row, parent, deadline, adapter, queue_arn, sender_id, codec=None, qu
                     raise RefusedTick("No committed scheduler occurrence")
             isolate_network()
             logging.disable(logging.CRITICAL)
-            install_aws(connection, adapter, queue_arn, sender_id, codec)
+            install_aws(connection, adapter, queue_arn, codec)
             result = importlib.import_module(HANDLERS[queue][0]).handler(event, None)
         code = BATCH_FAILURE if result.get("batchItemFailures") else 0
     except RefusedTick:
@@ -234,7 +202,7 @@ class Supervisor:
     """
 
     def __init__(self, *, health_file, jobs=4, source_slots=None, timeout=300, grace=30,
-                 adapter=None, interval=0.1, queue_arn=QUEUE_ARN, sender_id=SENDER_ID, codec=None, queue="EventQueue"):
+                 adapter=None, interval=0.1, queue_arn=QUEUE_ARN, codec=None, queue="EventQueue"):
         self.queue = queue
         if queue != "EventQueue":
             self.LEASE = HANDLERS[queue][1]
@@ -256,7 +224,6 @@ class Supervisor:
         self.adapter = adapter
         self.codec = codec
         self.queue_arn = queue_arn
-        self.sender_id = sender_id
         self.active = {}
         self.last_claim = None
         self.stopping = None
@@ -277,7 +244,7 @@ class Supervisor:
         ).fetchall()
 
     def _run_job(self, row, parent, deadline):
-        run_job(row, parent, deadline, self.adapter, self.queue_arn, self.sender_id, self.codec, self.queue)
+        run_job(row, parent, deadline, self.adapter, self.queue_arn, self.codec, self.queue)
 
     def _claim(self):
         used = Counter(job.row["source"] for job in self.active.values())
@@ -400,11 +367,10 @@ def main():
     args = vars(parser.parse_args())
     key_file = args.pop("key_file")
     queue_arn = os.environ.get("INBOUND_EMAIL_QUEUE_ARN", QUEUE_ARN)
-    sender_id = os.environ.get("DAPIER_STAGING_SENDER_ID", SENDER_ID)
     os.environ.setdefault("INBOUND_EMAIL_QUEUE_ARN", queue_arn)
     try:
         codec = postgres.open_key_file(key_file) if key_file else None
-        Supervisor(**args, codec=codec, queue_arn=queue_arn, sender_id=sender_id).run()
+        Supervisor(**args, codec=codec, queue_arn=queue_arn).run()
     except KeyFileError as error:
         parser.exit(1, f"{error}\n")
     except Exception as error:

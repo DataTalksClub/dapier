@@ -21,6 +21,7 @@ from src.dapier.connections import credentials
 from src.dapier.connectors import ai
 from src.dapier.engine import rpc_socket, runtime_rpc
 from tools.pg_rehearsal import rpc_service, worker_service
+from tools.pg_rehearsal.scratch import install_access
 from src.dapier.postgres.credentials import CredentialDynamo, create_key_file, load_codec
 
 ADAPTER = "tools.pg_rehearsal.test_rpc_service"
@@ -212,10 +213,9 @@ def test_the_real_command_serves_under_the_restricted_database_role(codec, tmp_p
     with worker_service.connect() as database:
         if database.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (WORKER,)).fetchone() is None:
             pytest.skip("requires the worker rehearsal role")
-        database.execute(f"SET dapier.worker_role = '{WORKER}'")
-        database.commit()
-        database.autocommit = True
-        database.execute((Path(__file__).parent / "access.sql").read_text())
+        for name in ("service.sql", "expiry.sql"):
+            database.execute((Path(__file__).parent / name).read_text())
+        install_access(database, "worker")
     path = tmp_path / "rpc"
     monkeypatch.setenv("WORKER_RPC_SOCKET", str(path))
     process = command("rpc_service", "--socket", path, "--allow-uid", os.getuid(), "--key-file", tmp_path / "keys",
