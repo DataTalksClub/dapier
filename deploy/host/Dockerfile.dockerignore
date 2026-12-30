@@ -1,0 +1,8 @@
+**
+!deploy/host/requirements.txt
+!src
+!plugins
+!workflows
+**/tests
+**/__pycache__
+**/*.pyc
