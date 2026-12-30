@@ -324,6 +324,28 @@ def _operator(monkeypatch):
     monkeypatch.setattr(agent_api, "audit", type("A", (), {"emit": staticmethod(lambda *a, **k: None)}))
 
 
+@pytest.mark.parametrize("provider_status, expected_status", [(404, 404), (401, 502), (503, 502)])
+@pytest.mark.parametrize("resource", ["drafts/5", "media/m-9"])
+def test_agent_distinguishes_missing_resources_from_provider_failures(
+    monkeypatch, provider_status, expected_status, resource,
+):
+    from src.dapier.api.agent import typefully as agent_typefully
+
+    _operator(monkeypatch)
+    monkeypatch.setattr(credentials, "get_credential", lambda _: {"api_key": "private-key"})
+
+    def reject(request, timeout):
+        raise HTTPError(request.full_url, provider_status, "private reason", {},
+                        io.BytesIO(b"private provider response"))
+
+    monkeypatch.setattr(plugin.base.urllib.request, "urlopen", reject)
+    path = f"/api/agent/typefully/social-sets/182343/{resource}"
+    response = agent_typefully.route_typefully(_agent_event("GET", path), "GET", path)
+    assert response["statusCode"] == expected_status
+    assert json.loads(response["body"])["error"].startswith(f"Typefully returned HTTP {provider_status}")
+    assert "private" not in response["body"]
+
+
 def test_agent_routes_cover_media_and_patch(monkeypatch):
     from src.dapier.api.agent import typefully as agent_typefully
     _operator(monkeypatch)

@@ -29,6 +29,8 @@ def _params(event, extra=None):
 
 def _error(exc):
     message = str(exc) or "Typefully request failed"
+    if isinstance(exc, _plugin().TypefullyHTTPError) and exc.status == 404:
+        return _json_response(404, {"error": message})
     # Never echo provider/credential material; keep generic for transport failures.
     if "HTTP" in message or "unreachable" in message or "invalid JSON" in message:
         return _json_response(502, {"error": message})
