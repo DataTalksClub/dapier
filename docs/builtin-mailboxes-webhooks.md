@@ -169,7 +169,7 @@ trigger:
 
 | Address | Webhook | Workflow | Destination |
 | --- | --- | --- | --- |
-| `dev@dtcdev.click` | `/hooks/webhook/dev` | `dev-mailbox` | Direct oncall ingest always; Developer bot webhook (or Dev sticky Hub session when GrokBot usage < 1%) only for `[principal-ping]`, `[bot-msg]` and user-facing outage mail |
+| `dev@dtcdev.click` | `/hooks/webhook/dev` | `dev-mailbox` | Direct oncall ingest (`oncall_webhook_url`) always (except suppressed episode/flood noise and `[oncall-down]` health pages); Dev Hub session (`agent:dev` via `POST /api/messages`) for principal mail, `[principal-ping]`, `[bot-msg]`, `[oncall-down]`, `[hub-drain-down]`, and user-facing outage mail (legacy Grok Bot Cursor `wake-webhook` retired) |
 | `tofu@dtcdev.click` | `/hooks/webhook/tofu` | `tofu-mailbox` | Tofu Grok bot webhook (or Tofu sticky Hub session when GrokBot usage < 1%) |
 | `orin@dtcdev.click` | `/hooks/webhook/orin` | `orin-mailbox` | Orin Grok bot webhook (or Orin sticky Hub session when GrokBot usage < 1%) |
 | `freelancer@dtcdev.click` | `/hooks/webhook/freelancer` | `freelancer-mailbox` | Freelancer Grok bot webhook (or Freelancer sticky Hub session when GrokBot usage < 1%). Sender policy is `anyone` so Gmail-forwarded marketplace mail (Upwork, Fiverr, Contra, Malt, Freelancer.com) is accepted; wildcards are not supported on allowlists. |
@@ -224,11 +224,14 @@ subject or body such as "prod is down", "production is down", "site is down",
 Markers are deliberately narrow: a false wake pages the Developer bot, while
 a false routine still reaches oncall through the ingest.
 
-`dev-mailbox` reads `webhook_url` / `webhook_token` for the existing
-Developer/Grok endpoint and `oncall_webhook_url` / `oncall_webhook_token` for
-Hub2. Keep all values in workflow storage. The tofu and orin workflows still
-read only their own `webhook_url` / `webhook_token` keys and post to their own
-Grok webhooks. Each webhook payload includes `from`, `to`, `subject`,
+`dev-mailbox` reads `oncall_webhook_url` / `oncall_webhook_token` for Hub2
+direct oncall ingest and `hub_messages_url` / `hub_api_token` /
+`hub_recipient` (`agent:dev`) / `hub_refresh_url` / `hub_refresh_token` for
+Developer Hub session wakes (its legacy Grok Bot Cursor `wake-webhook` target
+`webhook_url` / `webhook_token` was retired after Grok Bot routines were
+paused in December 2026). Keep all values in workflow storage. The tofu, orin,
+and freelancer workflows still read their own `webhook_url` / `webhook_token`
+keys and post to their own bot webhooks. Each payload includes `from`, `to`, `subject`,
 `snippet` (first 200 chars of the plain-text body), `text` (full body), `date`,
 `message_id`, and attachments metadata (filename, content_type, size, plus
 checksum/content_id when present).
@@ -357,8 +360,6 @@ dapier emails from anyone freelancer
 # (EventDeadLetterAlarm). Set once per mailbox, re-set after a storage TTL
 # expiry or when rotating the token. The token is accepted with or without a
 # leading "Bearer " prefix; values are never printed in logs or reports.
-dapier storage set dev-mailbox webhook_url "https://api2.cursor.sh/automations/webhook/<target-id>"
-dapier storage set dev-mailbox webhook_token "<developer-bot-bearer-token>"
 # Hub2 setup creates one-time ingest and poll tokens through
 # POST https://hub.dtcdev.click/api/oncall-alerts/config. Store the ingest
 # token only in Dapier; store the poll token in the Hub host's private
