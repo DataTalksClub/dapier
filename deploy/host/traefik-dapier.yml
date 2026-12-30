@@ -1,0 +1,56 @@
+# The public address of a Dapier host, as a Traefik file-provider configuration.
+# Replace API_ADDRESS with the address and port of src.dapier.postgres.api_server, and
+# the two certificate paths. Tested with Traefik 3.7 by tools/pg_rehearsal/test_address.py.
+http:
+  routers:
+    dapier:
+      entryPoints: [https]
+      rule: Host(`dapier.dtcdev.click`)
+      middlewares: [dapier-body]
+      service: dapier
+      tls:
+        options: dapier
+      # Paths and queries hold hook tokens and sign-in codes. The API server writes its own
+      # log without them.
+      observability:
+        accessLogs: false
+    dapier-http:
+      entryPoints: [http]
+      rule: Host(`dapier.dtcdev.click`)
+      middlewares: [dapier-https]
+      service: noop@internal
+      observability:
+        accessLogs: false
+
+  middlewares:
+    dapier-https:
+      redirectScheme:
+        scheme: https
+        permanent: true
+    # The API server has one process per running request. Traefik takes in the whole body
+    # first, so a slow sender cannot hold a process. The limit is Lambda's.
+    dapier-body:
+      buffering:
+        maxRequestBodyBytes: 6000000
+
+  services:
+    dapier:
+      loadBalancer:
+        serversTransport: dapier
+        servers:
+          - url: http://API_ADDRESS
+
+  serversTransports:
+    dapier:
+      forwardingTimeouts:
+        dialTimeout: 5s
+        # A request may run for 30 seconds, after waiting for a free process.
+        responseHeaderTimeout: 60s
+
+tls:
+  options:
+    dapier:
+      minVersion: VersionTLS12
+  certificates:
+    - certFile: CERTIFICATE_FILE
+      keyFile: KEY_FILE

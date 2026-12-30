@@ -12,12 +12,13 @@ export API that writes the real file layout. It has not run against live AWS.
 
 These block a real cutover.
 
-- Every part has a service off Lambda in staging. The queue worker, API-to-worker calls,
-  renderer and bridge are still rehearsal tools with a blocked network and fake AWS clients.
-- The public address must move to the API server: a TLS proxy on the host and a DNS change.
-  Neither is prepared.
-- The alarms watch SQS and Lambda, which are idle after the cutover. Queue age, dead
-  letters and failed jobs in PostgreSQL need their own alarms.
+- Every part is application code now, but has only run with a blocked network and fake AWS
+  clients.
+- The public address has a tested proxy file and a plan ([ADDRESS.md](ADDRESS.md)). The host,
+  the certificate and the DNS change are missing.
+- **Alarm mail goes through Dapier itself.** The operator address is a Dapier mailbox, so a
+  stopped worker also stops the mail about it. The same is true on AWS today. Before the
+  window, set `DAPIER_NOTIFY_EXTRA_EMAILS` to one address that does not pass through Dapier.
 - No service has a real AWS identity yet ([ACCESS.md](ACCESS.md), section 3).
 - The credential key and its escrow copy do not exist. `credentials_copy.py` refuses a
   live client until this is settled, so step 6 below has no live command.
@@ -34,7 +35,7 @@ file, `T` the freeze second. Database access comes from the `PG*` variables.
 | # | Step | Go on when |
 |---|---|---|
 | 1 | Load the baseline: `import_snapshot --paced`. Move it forward so that it is under 24 hours old at the freeze, and at least 15 minutes | It reports every range matched |
-| 2 | Install `journal.sql`, `queue.sql`, `service.sql`, `expiry.sql`, `render.sql`, then `access.sql` with the name of every service role | |
+| 2 | Install `journal.sql`, `queue.sql`, `service.sql`, `expiry.sql`, `alarms.sql`, `render.sql`, then `access.sql` with the name of every service role | |
 | 3 | Back up the database, restore it elsewhere, open the credentials there with the escrow copy of the key | Restore matches |
 | 4 | Pick a time away from the 03:00 UTC backup. Stop deploys and rule edits. Tell API and CLI users | Agreed in writing |
 | 5 | `freeze plan --stack <stack>` | Inventory is as expected |
@@ -52,8 +53,24 @@ file, `T` the freeze second. Database access comes from the `PG*` variables.
 | 6 | Copy the three credential tables. It can be repeated | Counts match | 1 min |
 | 7 | `freeze verify` again | T is unchanged | |
 | 8 | `cutover_check open --freeze-second T --key-file KEYS --role <each>` | It prints GO | |
-| 9 | Start the workers, then `src.dapier.postgres.scheduler` and `src.dapier.postgres.jobs`, then one bridge per queue (`--queue EventQueue`, `RenderQueue`, `DropboxQueue`), then `src.dapier.postgres.api_server` | Point of no simple return | |
+| 9 | Start the services in the order below | Point of no simple return | |
 | 10 | `freeze release --stack <stack> --state STATE --execute --confirm-stack <stack>`. Mail that SES stored in S3 reaches the queue again. AWS drops it after six hours | It names two functions | |
+
+| 11 | Move the public address ([ADDRESS.md](ADDRESS.md)) | Every sender reaches the host | 5 min |
+
+Services, all `python -m src.dapier.postgres.<name>`, each with its own database role:
+
+1. `worker --queue EventQueue`, `worker --queue DropboxQueue`, `render_worker` with the
+   render box, and `worker_calls`. `INBOUND_EMAIL_QUEUE_ARN` must be the real queue's ARN.
+   Without it the first refuses to start.
+2. `scheduler`, then `jobs`. After five minutes, `alarms`: it reports a job runner that has
+   not finished anything yet. `alarms --once` prints what is wrong and mails nothing.
+3. `bridge --queue-url URL --queue NAME --allow-consume` for `EventQueue`, `RenderQueue` and
+   `DropboxQueue`.
+4. `api_server`.
+
+The host's service manager must restart them and wait 60 seconds for a stop. A worker
+finishes or returns its messages in 30 seconds, a bridge ends its poll in 20.
 
 **Stop rule.** If a step before 9 fails and a repeat does not fix it, run
 `freeze unfreeze --stack <stack> --state STATE --execute --confirm-stack <stack>` and
@@ -62,7 +79,7 @@ only paused.
 
 ## After opening
 
-1. Check queue age, dead letters and one run of each trigger type. Compare the next run
+1. Run `alarms --once`. Check one run of each trigger type. Compare the next run
    of every rate schedule with its last run on AWS: rates count from the last save.
 2. Reconcile what the senders may not have retried: Zoom recordings, Slack history,
    the Dropbox cursor, Telegram pending updates, failed GitHub deliveries.
@@ -70,7 +87,7 @@ only paused.
 
 ## Rollback after opening
 
-1. Stop the bridges, scheduler, clock jobs and API. New mail then waits in SQS again.
+1. Stop the bridges, scheduler, clock jobs, alarms and API. New mail then waits in SQS again.
 2. Let the workers finish what they hold, then stop them. The queue need not be empty.
 3. `reverse_apply --freeze-state STATE --key-file KEYS --execute`. Repeat it if it
    stops. A `ReplayConflict` means something else wrote to DynamoDB: find out what
@@ -78,7 +95,7 @@ only paused.
 4. Run `python -m src.dapier.postgres.expire`, replay once more, then compare every row on both sides. AWS
    may already have dropped a row, or not yet dropped one, whose expiry has passed.
    Any other difference stops the rollback.
-5. `queue_return --url QUEUE=URL ...` for the three queues and their dead-letter
+5. Set `INBOUND_EMAIL_QUEUE_ARN`, then `queue_return --url QUEUE=URL ...` for the three queues and their dead-letter
    queues. It only counts. Read the counts, then add `--execute`.
    - Mail that was not trusted with its original sender stays behind and is counted.
      SQS would stamp a trusted sender on it.
@@ -86,7 +103,7 @@ only paused.
      during the outage does not come back: start it by hand.
 6. `cutover_check rollback`. It prints GO when every change is replayed and no message
    is left. Untrusted mail keeps it at NO-GO until someone has looked at it.
-7. `freeze unfreeze`, as in the stop rule.
+7. `freeze unfreeze`, as in the stop rule. Then restore the public address.
 
 In rehearsal the replay ran at 80 to 100 changes a second against a local DynamoDB
 held to one core, so a day of changes took about 11 minutes. Real DynamoDB has not
