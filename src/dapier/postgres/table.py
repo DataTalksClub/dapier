@@ -54,6 +54,8 @@ INDEX_PROJECTIONS = {
     "runs-by-workflow-started": WORKFLOW_PROJECTION,
     "by-status": HOST_TASK_PROJECTION,
 }
+# What an index does not project and is most of a row. The database leaves it out.
+UNPROJECTED = {"runs-by-workflow-started": ["input", "output"]}
 MISSING = object()
 SERIALIZER = TypeSerializer()
 DESERIALIZER = TypeDeserializer()
@@ -467,6 +469,22 @@ class PgTable:
     def scan(self, **kwargs):
         return self._page(**kwargs)
 
+    def index_values(self, index):
+        """Every partition key in the index, in order. It reads one index entry for each."""
+        present = sql.SQL("source = {} AND ").format(sql.Literal(self.source)) + sql.SQL(" AND ").join(
+            sql.SQL("dapier_v1.item_key(item, {}, nul_escaped) IS NOT NULL").format(sql.Literal(name))
+            for name in INDEXES[self.source, index])
+        statement = sql.SQL("""
+            WITH RECURSIVE found AS (
+                (SELECT {key} AS value FROM dapier_v1.items WHERE {present} ORDER BY {key} LIMIT 1)
+                UNION ALL
+                SELECT (SELECT {key} FROM dapier_v1.items WHERE {present} AND {key} > found.value ORDER BY {key} LIMIT 1)
+                FROM found WHERE found.value IS NOT NULL)
+            SELECT value FROM found WHERE value IS NOT NULL""").format(present=present, key=sql.SQL(
+                '(dapier_v1.item_key(item, {}, nul_escaped) COLLATE "C")').format(sql.Literal(INDEXES[self.source, index][0])))
+        with self.connect() as conn:
+            return [value for value, in conn.execute(statement)]
+
     def _page(self, *, key_expression=None, index=None, forward=True, Limit=None,
               ExclusiveStartKey=None, FilterExpression=None, ProjectionExpression=None,
               ExpressionAttributeNames=None, ExpressionAttributeValues=None, Select=None,
@@ -522,8 +540,9 @@ class PgTable:
         # One bounded page, including a lookahead to detect another page.
         page_size = min(Limit, 500) if Limit is not None else 500
         statement = sql.SQL(
-            "SELECT item,nul_escaped FROM dapier_v1.items WHERE {} ORDER BY {} LIMIT %s"
-        ).format(sql.SQL(" AND ").join(where),
+            "SELECT {},nul_escaped FROM dapier_v1.items WHERE {} ORDER BY {} LIMIT %s"
+        ).format(sql.SQL("item - {}::text[]").format(sql.Literal(UNPROJECTED[index])) if index in UNPROJECTED
+                 else sql.SQL("item"), sql.SQL(" AND ").join(where),
                  sql.SQL(", ").join(sql.SQL("{} {}").format(columns[name], direction) for name in order_keys))
         with self.connect() as conn:
             rows = conn.execute(statement, (*params, page_size + 1)).fetchall()

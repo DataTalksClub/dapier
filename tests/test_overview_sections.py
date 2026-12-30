@@ -35,15 +35,15 @@ def stores(monkeypatch):
     ]))
 
     def scan(table):
-        section = 'activity' if table == 'executions' else 'connections'
-        calls.append(section)
-        return [{'workflow_id': 'mail', 'started_at': '2026-10-01'}] if section == 'activity' else []
+        assert table == 'connections'
+        calls.append('connections')
+        return []
 
     monkeypatch.setattr(overview, '_scan', scan)
     monkeypatch.setattr(overview, '_connection_views', lambda items: items)
     monkeypatch.setattr(overview.connection_usage, 'attach', lambda items: items)
-    monkeypatch.setattr(overview.runs, 'recent', read('activity', []))
-    monkeypatch.setattr(overview.runs, 'latest_by_workflow', read('activity', {}))
+    monkeypatch.setattr(overview.runs, 'activity', read('activity', {
+        'executions': [{'workflow_id': 'mail', 'started_at': '2026-10-01'}], 'runs': [], 'latest_runs': {}}))
     monkeypatch.setattr(overview, '_usage', read('usage', []))
     monkeypatch.setattr(overview, '_quota', read('usage', None))
     monkeypatch.setattr(overview, '_credential_status', read('credentials', {}))

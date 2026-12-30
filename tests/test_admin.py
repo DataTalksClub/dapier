@@ -1333,8 +1333,7 @@ def test_overview_q_filters_the_workflow_list(monkeypatch):
     monkeypatch.setattr(overview_api.api_tokens, "list_all", lambda: [])
     monkeypatch.setattr(overview_api, "_email_triggers",
                         lambda: {"domain": "", "triggers": [], "managed_routes": []})
-    monkeypatch.setattr(overview_api.runs, "recent", lambda *args, **kwargs: [])
-    monkeypatch.setattr(overview_api.runs, "latest_by_workflow", lambda: {})
+    monkeypatch.setattr(overview_api.runs, "activity", lambda limit: {"executions": [], "runs": [], "latest_runs": {}})
     monkeypatch.delenv("TASK_USAGE_TABLE", raising=False)
     event = operator_request("GET", "/api/admin/overview")
     event["queryStringParameters"] = {"q": "Slack"}
@@ -1384,8 +1383,7 @@ def test_overview_connections_carry_token_health(monkeypatch):
     monkeypatch.setattr(overview_api.api_tokens, "list_all", lambda: [])
     monkeypatch.setattr(overview_api, "_email_triggers",
                         lambda: {"domain": "", "triggers": [], "managed_routes": []})
-    monkeypatch.setattr(overview_api.runs, "recent", lambda *args, **kwargs: [])
-    monkeypatch.setattr(overview_api.runs, "latest_by_workflow", lambda: {})
+    monkeypatch.setattr(overview_api.runs, "activity", lambda limit: {"executions": [], "runs": [], "latest_runs": {}})
     monkeypatch.delenv("TASK_USAGE_TABLE", raising=False)
 
     payload = json.loads(overview_api.overview(operator_request("GET", "/api/admin/overview"))["body"])
@@ -1406,11 +1404,8 @@ def test_overview_executions_are_newest_first_by_started_at(monkeypatch):
         {"execution_id": "wf:act:evt-5", "started_at": "2026-09-27T10:00:00+00:00"},
     ]
 
-    def fake_scan(table_name, limit=50):
-        return executions if table_name == "executions" else []
-
     monkeypatch.setattr(overview_api, "_workflows", lambda *args, **kwargs: [])
-    monkeypatch.setattr(overview_api, "_scan", fake_scan)
+    monkeypatch.setattr(overview_api, "_scan", lambda table_name: [])
     monkeypatch.setenv("EXECUTIONS_TABLE", "executions")
     monkeypatch.setenv("CONNECTIONS_TABLE", "connections")
     monkeypatch.setattr(overview_api, "_credential_status", lambda provider: {"provider": provider})
@@ -1418,8 +1413,10 @@ def test_overview_executions_are_newest_first_by_started_at(monkeypatch):
     monkeypatch.setattr(overview_api.api_tokens, "list_all", lambda: [])
     monkeypatch.setattr(overview_api, "_email_triggers",
                         lambda: {"domain": "", "triggers": [], "managed_routes": []})
-    monkeypatch.setattr(overview_api.runs, "recent", lambda *args, **kwargs: [])
-    monkeypatch.setattr(overview_api.runs, "latest_by_workflow", lambda: {})
+    monkeypatch.setattr(overview_api.runs, "_newest_items", lambda steps: (executions, False))
+    monkeypatch.setattr(overview_api.runs, "_whole", lambda steps: steps)
+    monkeypatch.setattr(overview_api.runs, "recent", lambda limit, window: [])
+    monkeypatch.setattr(overview_api.runs, "latest_by_workflow", lambda window: {})
     monkeypatch.delenv("TASK_USAGE_TABLE", raising=False)
 
     payload = json.loads(overview_api.overview(operator_request("GET", "/api/admin/overview"))["body"])

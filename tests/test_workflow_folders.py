@@ -418,8 +418,7 @@ def test_overview_surfaces_folder_and_filters_by_it(monkeypatch):
     monkeypatch.setattr(overview_api.api_tokens, "list_all", lambda: [])
     monkeypatch.setattr(overview_api, "_email_triggers",
                         lambda: {"domain": "", "triggers": [], "managed_routes": []})
-    monkeypatch.setattr(overview_api.runs, "recent", lambda *args, **kwargs: [])
-    monkeypatch.setattr(overview_api.runs, "latest_by_workflow", lambda: {})
+    monkeypatch.setattr(overview_api.runs, "activity", lambda limit: {"executions": [], "runs": [], "latest_runs": {}})
     monkeypatch.delenv("TASK_USAGE_TABLE", raising=False)
     event = admin_request("GET", "/api/admin/overview")
 

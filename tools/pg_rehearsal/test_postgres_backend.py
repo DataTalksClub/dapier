@@ -1,6 +1,7 @@
 """The application's own store calls through `postgres.install`, and row expiry."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import os
 import time
 
@@ -16,7 +17,7 @@ from src.dapier import postgres, store
 from src.dapier.connections import credentials
 from src.dapier.postgres.credentials import CredentialCodec
 from src.dapier.postgres.expire import sweep
-from src.dapier.postgres.table import PgTable
+from src.dapier.postgres.table import PgDynamo, PgTable
 from tools.pg_rehearsal.journal_apply import suppress_reverse
 from tools.pg_rehearsal.reverse_apply import EXPIRY
 from tools.pg_rehearsal.test_journal import connect
@@ -131,6 +132,40 @@ def test_index_queries_read_one_page_in_index_order(database, source, index, key
         plan = "\n".join(line for line, in database.execute(sql.SQL("EXPLAIN ") + statement, params))
     assert f"using {name}" in plan
     assert "Incremental Sort" in plan or "Sort" not in plan or len(keys) == 1
+
+
+def test_run_history_sees_the_newest_steps_of_every_workflow(database, monkeypatch):
+    """A bounded scan in key order showed only the first workflows of the alphabet."""
+    from src.dapier.api import runs
+
+    table = PgTable("ExecutionsTable", lambda: nullcontext(database))
+
+    monkeypatch.setenv("EXECUTIONS_TABLE", "ExecutionsTable")
+    monkeypatch.setattr(runs.store, "database", lambda: PgDynamo(lambda: nullcontext(database)))
+    monkeypatch.setattr(runs.store, "table", lambda name: table)
+    for name, minutes, status in (("a-chatty", range(40), "completed"), ("m-quiet", (5, 6), "completed"),
+                                  ("z-last", (41, 42), "failed"), ("z-parked", (1,), "delayed")):
+        for minute in minutes:
+            table.put_item(Item={
+                "execution_id": f"{name}:s:{minute}", "run_id": f"{name}:{minute}", "workflow_id": name, "action_id": "s",
+                "status": status, "started_at": f"2026-12-30T10:{minute:02}:00", "finished_at": f"2026-12-30T10:{minute:02}:01",
+                "input": {"subject": f"mail {minute}"}, "output": {"resume_at": "2027-01-01T00:00:00"}})
+    assert table.index_values("runs-by-workflow-started") == ["a-chatty", "m-quiet", "z-last", "z-parked"]
+    monkeypatch.setattr(runs, "NEWEST_OVERVIEW_STEPS", 10)
+    monkeypatch.setattr(runs, "NEWEST_STEPS", 10)
+    seen = runs.activity(5)
+    newest = ["z-last:42", "z-last:41", "a-chatty:39", "a-chatty:38", "a-chatty:37"]
+    assert [row["run_id"] for row in seen["runs"]] == newest
+    assert [step["run_id"] for step in seen["executions"]] == newest
+    assert seen["executions"][0]["input"] == {"subject": "mail 42"} and seen["runs"][0]["event_summary"] == "mail 42"
+    assert {name: run["run_id"] for name, run in seen["latest_runs"].items()} == {
+        "a-chatty": "a-chatty:39", "m-quiet": "m-quiet:6", "z-last": "z-last:42", "z-parked": "z-parked:1"}
+    assert [row["run_id"] for row in runs.recent(5)] == newest
+    assert [row["run_id"] for row in runs.recent(9, status="problems", since="2026-12-30T10:42")] == ["z-last:42"]
+    assert [row["run_id"] for row in runs.recent(2, before="2026-12-30T10:05")] == ["a-chatty:4", "a-chatty:3"]
+    assert runs.delayed_runs("z-parked") == [{"run_id": "z-parked:1", "delayed_until": "2027-01-01T00:00:00"}]
+    assert runs.delayed_runs("a-chatty") == []
+    assert runs.api_list(5)[1]["paging"]["bounded"] is True
 
 
 def test_the_sweeper_role_can_do_nothing_else(database):

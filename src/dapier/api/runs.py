@@ -115,6 +115,13 @@ MAX_SCAN_PAGES = 10
 # important query — the failures list — would have the smallest window.
 MAX_FILTERED_SCAN_PAGES = 20
 
+# PostgreSQL reads a table in key order, which here is alphabetical by workflow, so a
+# bounded scan would see only the first few workflows. There the window is the newest
+# steps of every workflow instead, this many of each.
+NEWEST_STEPS = 300
+NEWEST_FILTERED_STEPS = 1000
+NEWEST_OVERVIEW_STEPS = 150
+
 # The delayed-run gate on workflow delete walks more pages than a list (a
 # parked run can sit up to 90 days back), but still never reads the whole
 # ledger: 60 pages of 300 covers the freshest ~18k executions, far past any
@@ -133,6 +140,14 @@ def delayed_runs(workflow_id, limit=25):
     """
     table = _table()
     found = {}
+    newest = _newest_items(300 * MAX_DELAYED_SCAN_PAGES, workflow_id=workflow_id)
+    if newest is not None:
+        parked = [item for item in newest[0] if item.get("status") == "delayed"]
+        payloads = _step_payloads(parked)
+        for item in parked:
+            output = payloads.get(item["execution_id"], {}).get("output") or {}
+            found.setdefault(run_id_of(item), {"run_id": run_id_of(item), "delayed_until": output.get("resume_at")})
+        return sorted(found.values(), key=lambda run: run["run_id"])[:limit]
     kwargs = {
         "Limit": 300,
         "FilterExpression": Attr("workflow_id").eq(workflow_id) & Attr("status").eq("delayed"),
@@ -419,6 +434,37 @@ _LEAN_SCAN = {
 }
 
 
+def _newest_items(per_workflow, *, workflow_id=None, since=None, before=None):
+    """The newest steps of every workflow, or of one, without their payloads: ``(items, bounded)``.
+
+    None where the store cannot list the workflows of its index: DynamoDB.
+    ``bounded`` says that a workflow has more steps than were read.
+    """
+    table = _table()
+    values = getattr(table, "index_values", None)
+    if values is None:
+        return None
+    items, bounded = [], False
+    for name in [workflow_id] if workflow_id else values(WORKFLOW_INDEX):
+        condition = Key("workflow_id").eq(name)
+        if before:
+            condition &= Key("started_at").lt(str(before))
+        kwargs = {"IndexName": WORKFLOW_INDEX, "KeyConditionExpression": condition, "ScanIndexForward": False}
+        left = per_workflow
+        while left:
+            page = table.query(Limit=min(left, 500), **kwargs)
+            found = page.get("Items", [])
+            wanted = [item for item in found if not since or str(item["started_at"]) >= str(since)]
+            items += wanted
+            left -= len(found)
+            if len(wanted) < len(found) or not page.get("LastEvaluatedKey"):
+                break
+            kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+        else:
+            bounded = True
+    return items, bounded
+
+
 def _scan_items(filtered=False, lean=False, workflow_id=None, since=None, before=None):
     """The scanned window for a list call: ``(items, bounded)``.
 
@@ -445,7 +491,14 @@ def _scan_items(filtered=False, lean=False, workflow_id=None, since=None, before
     of full payloads and times out before the API responds. Client-side
     filtering stays authoritative — the server filter is a conservative
     superset (legacy rows without ``workflow_id`` still come back).
+
+    On PostgreSQL the window is the newest steps of every workflow (_newest_items).
     """
+    # Whole steps are slow to read and to search, so there are fewer of them.
+    newest = _newest_items(NEWEST_FILTERED_STEPS if filtered and lean else NEWEST_STEPS,
+                           workflow_id=workflow_id, since=since, before=before)
+    if newest is not None:
+        return newest if lean else (_whole(newest[0]), newest[1])
     table = _table()
     items = []
     kwargs = {"Limit": SCAN_PAGE_SIZE, **(_LEAN_SCAN if lean else {})}
@@ -513,7 +566,13 @@ def _workflow_items(workflow_id, max_pages=None, table=None):
         raise
 
 
-def _step_payloads(steps):
+def _whole(steps):
+    """The steps with every attribute, in the same order."""
+    found = _step_payloads(steps, whole=True)
+    return [found[step["execution_id"]] for step in steps if step["execution_id"] in found]
+
+
+def _step_payloads(steps, whole=False):
     """Read input/output by primary key, including old steps without run_id."""
     db = store.database()
     name = os.environ["EXECUTIONS_TABLE"]
@@ -524,6 +583,8 @@ def _step_payloads(steps):
             "ProjectionExpression": "execution_id, #input, #output",
             "ExpressionAttributeNames": {"#input": "input", "#output": "output"},
         }}
+        if whole:
+            request = {name: {"Keys": request[name]["Keys"]}}
         for attempt in range(6):
             result = db.batch_get_item(RequestItems=request)
             payloads.update((item["execution_id"], item)
@@ -597,7 +658,7 @@ def _hydrate_page(page_runs):
     return page_runs
 
 
-def _export_window(max_rows):
+def _export_window(max_rows, workflow_id=None):
     """The scanned window for an export: paged scan pulls sized so the row
     cap is plausibly covered.
 
@@ -606,6 +667,9 @@ def _export_window(max_rows):
     table's end, and a filtered export may clip early — the same
     bounded-window trade the list makes.
     """
+    newest = _newest_items(max_rows * 2 if workflow_id else NEWEST_FILTERED_STEPS, workflow_id=workflow_id)
+    if newest is not None:
+        return _whole(newest[0])
     table = _table()
     items = []
     kwargs = {"Limit": 600}
@@ -692,8 +756,19 @@ def _search_blob(run_id, items):
     return json.dumps(parts, default=str).lower()
 
 
+def activity(limit=25):
+    """The overview's three views of one window: newest steps, newest runs, and
+    each workflow's newest run."""
+    window = _newest_items(NEWEST_OVERVIEW_STEPS) or _scan_items(filtered=True, lean=True)
+    # execution_id is ``workflow:action:event``, so its order is not chronological.
+    steps = sorted(window[0], key=lambda item: (str(item.get("started_at") or ""), str(item.get("execution_id") or "")),
+                   reverse=True)
+    return {"executions": _whole(steps[:limit]), "runs": recent(limit, window=window),
+            "latest_runs": latest_by_workflow(window)}
+
+
 def recent(limit=25, workflow_id=None, status=None, since=None, before=None,
-           lean=False):
+           lean=False, window=None):
     """The most recent runs, newest first, optionally filtered.
 
     Workflow history is queried by workflow; the global scan is bounded.
@@ -704,11 +779,11 @@ def recent(limit=25, workflow_id=None, status=None, since=None, before=None,
     window returns nothing.
     """
     status_code, payload = api_list(limit, workflow_id=workflow_id, status=status,
-                                    since=since, before=before, lean=lean)
+                                    since=since, before=before, lean=lean, window=window)
     return payload["runs"] if status_code == 200 else []
 
 
-def latest_by_workflow():
+def latest_by_workflow(window=None):
     """``{workflow_id: run summary}``: each workflow's newest run in the
     scanned window.
 
@@ -717,7 +792,7 @@ def latest_by_workflow():
     "No runs yet". This asks per workflow instead, over the bounded
     global scan with the larger filtered page budget.
     """
-    items, _ = _scan_items(filtered=True, lean=True)
+    items, _ = window or _scan_items(filtered=True, lean=True)
     grouped = _grouped(items)
     runs = [run_summary(run_id, group) for run_id, group in grouped.items()]
     _derive_recovered(runs)
@@ -731,7 +806,7 @@ def latest_by_workflow():
 
 
 def api_list(limit=25, workflow_id=None, status=None, since=None, before=None,
-             q=None, next_token=None, lean=False):
+             q=None, next_token=None, lean=False, window=None):
     """The list response: runs plus a ``paging`` block.
 
     ``next`` carries the last returned row's sort key; the follow-up call
@@ -754,6 +829,8 @@ def api_list(limit=25, workflow_id=None, status=None, since=None, before=None,
     because "no failures" and "no failures in the part we looked at" are
     different answers and only the caller knows which one it got.
 
+    ``window`` is a lean window that the caller has already read.
+
     Every caller sees every run: there are no per-identity views.
     """
     limit = max(1, min(_int(limit) or DEFAULT_LIMIT, MAX_LIMIT))
@@ -768,7 +845,7 @@ def api_list(limit=25, workflow_id=None, status=None, since=None, before=None,
     if not indexed:
         # Keep the bounded global path, also used during index creation.
         # Workflow date filters must still be applied after grouping.
-        items, clipped = _scan_items(filtered=narrowed, lean=not query,
+        items, clipped = window or _scan_items(filtered=narrowed, lean=not query,
                                      workflow_id=workflow_id,
                                      since=since if not workflow_id else None,
                                      before=before if not workflow_id else None)
@@ -789,7 +866,9 @@ def api_list(limit=25, workflow_id=None, status=None, since=None, before=None,
                 if query in _search_blob(run["run_id"], grouped[run["run_id"]])]
     page = runs[:limit]
     more = len(runs) > limit
-    if not indexed and not query and not lean:
+    if window and not lean:
+        _hydrate_workflow_runs(page, grouped, "", limit)  # One read, not one for each run.
+    elif not indexed and not query and not lean:
         _hydrate_page(page)
     return 200, {
         "runs": page,
@@ -835,7 +914,7 @@ def api_export(max_rows=EXPORT_DEFAULT_ROWS, workflow_id=None, status=None,
         max_rows = max(1, min(int(max_rows), EXPORT_MAX_ROWS))
     except (TypeError, ValueError):
         max_rows = EXPORT_DEFAULT_ROWS
-    grouped = _grouped(_export_window(max_rows))
+    grouped = _grouped(_export_window(max_rows, workflow_id))
     rows = [run_summary(run_id, group) for run_id, group in grouped.items()]
     _derive_recovered(rows)
     rows = [row for row in rows
@@ -1118,7 +1197,7 @@ def api_get(run_id):
     # run; the recovering evidence is whatever completed run of the same
     # workflow the list scan reads, so reuse that bounded walk.
     if not run.get("resolved") and run.get("status") in RESOLVED_STATUSES:
-        window, _ = _scan_items(filtered=True)
+        window, _ = _scan_items(filtered=True, lean=True, workflow_id=run.get("workflow_id"))
         candidates = _derive_recovered([run] + _group_runs(window))
         run = next((row for row in candidates if row["run_id"] == run_id), run)
     return 200, {

@@ -205,16 +205,7 @@ def overview(event=None):
         payload.update(workflows=workflows, workflow_tags=workflow_tags,
                        workflow_folders=workflow_folders)
     if "activity" in selected:
-        # Newest first by the moment each step actually started — execution_id
-        # is ``workflow:action:event``, so its string order is not chronological.
-        executions = sorted(
-            _scan(os.environ["EXECUTIONS_TABLE"]),
-            key=lambda item: (str(item.get("started_at") or ""),
-                              str(item.get("execution_id") or "")),
-            reverse=True,
-        )
-        payload.update(executions=executions[:25], runs=runs.recent(25),
-                       latest_runs=runs.latest_by_workflow())
+        payload.update(runs.activity(25))
     if "usage" in selected:
         payload.update(usage=_usage(), quota=_quota())
     if "connections" in selected:
