@@ -60,6 +60,14 @@ class SqsBridge:
         return len(received.get("Messages", []))
 
 
+def sqs_client(longest=25):
+    """An answer that got lost ends the poll soon after its 20 seconds. ``serve`` tries again."""
+    import boto3
+    from botocore.config import Config
+
+    return boto3.client("sqs", config=Config(connect_timeout=5, read_timeout=longest, retries={"total_max_attempts": 1}))
+
+
 def serve(open_bridge, stop, *, pause=5, longest=60):
     """Poll until ``stop`` is set. SQS keeps the messages while either side is away."""
     bridge, wait = None, pause
@@ -90,13 +98,11 @@ def main(argv=None, *, sqs=None):
         parser.error("--queue-url must be nonempty")
 
     def open_bridge():
-        import boto3
-
-        return SqsBridge(sqs or boto3.client("sqs"), connect, args.queue_url,
+        return SqsBridge(sqs or sqs_client(), connect, args.queue_url,
                          allow_consume=args.allow_consume, queue=args.queue)
 
     log_to_stderr()
-    # A stop waits for the running poll, 20 seconds at most.
+    # A stop waits for the running poll: 20 seconds, or 25 if the answer is lost.
     until_stopped(lambda stop: serve(open_bridge, stop))
 
 

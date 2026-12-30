@@ -1,12 +1,14 @@
 import json
+import socket
 import sys
 from unittest.mock import Mock, call
 
+from botocore.exceptions import ReadTimeoutError
 import pytest
 
 pytest.importorskip("psycopg")
 
-from src.dapier.postgres.bridge import SqsBridge, main
+from src.dapier.postgres.bridge import SqsBridge, main, sqs_client
 
 QUEUE_URL = "https://sqs.example.invalid/fixture"
 QUEUE_ARN = "arn:aws:sqs:us-east-1:000000000000:fixture"
@@ -139,3 +141,20 @@ def test_empty_poll(harness):
     assert bridge.poll_once() == 0
     events.connect.assert_not_called()
     events.sqs.delete_message.assert_not_called()
+
+
+def test_a_lost_answer_ends_the_poll_without_a_hidden_retry(monkeypatch):
+    """boto3's own defaults are 60 seconds and several attempts, and a stop would wait for them."""
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-1")
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        monkeypatch.setenv("AWS_ENDPOINT_URL", f"http://127.0.0.1:{silent.getsockname()[1]}")
+        assert sqs_client().meta.config.read_timeout == 25
+        client = sqs_client(longest=0.3)
+        silent.settimeout(1)
+        with pytest.raises(ReadTimeoutError):
+            client.receive_message(QueueUrl=QUEUE_URL)
+        silent.accept()[0].close()
+        with pytest.raises(TimeoutError):  # no second attempt
+            silent.accept()
