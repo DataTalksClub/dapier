@@ -4,7 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Dapier runs on a host since 30 December 2026 (deploy/host). A push only runs the tests.
+  # The AWS stack is frozen and kept for a rollback: deploying it could wake it up.
   workflow_dispatch:
+    inputs:
+      deploy_frozen_aws_stack:
+        description: 'Type dapier to deploy the frozen AWS stack. Only during a rollback'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -87,7 +94,7 @@ jobs:
       - run: make plugin-test PLUGIN=${{ matrix.plugin }}
 
   deploy:
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_frozen_aws_stack == 'dapier'
     needs: test
     runs-on: ${{ fromJSON(vars.CI_RUNNER_MODE == 'contabo' && '["self-hosted","contabo"]' || '["ubuntu-24.04"]') }}
     permissions:
