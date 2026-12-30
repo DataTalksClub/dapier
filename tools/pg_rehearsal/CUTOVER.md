@@ -34,7 +34,7 @@ file, `T` the freeze second. Database access comes from the `PG*` variables.
 
 | # | Step | Go on when |
 |---|---|---|
-| 1 | Load the baseline: `import_snapshot --paced`. Move it forward so that it is under 24 hours old at the freeze, and at least 15 minutes | It reports every range matched |
+| 1 | Load the baseline: `import_snapshot --paced`. Move it forward on the day of the window, so that it is about 5 hours old at the freeze. The tool accepts 15 minutes to 24 hours, but the final delta is applied in one go, without the WAL pacing of the first load. About 20 hours of changes wrote 230 MB of WAL within about a minute, above the 200 MB per minute the paced load allows itself | It reports every range matched |
 | 2 | Install `journal.sql`, `queue.sql`, `service.sql`, `expiry.sql`, `alarms.sql`, `render.sql`, then `access.sql` with the name of every service role | |
 | 3 | Back up the database, restore it elsewhere, open the credentials there with the escrow copy of the key | Restore matches |
 | 4 | Pick a time away from the 03:00 UTC backup. Stop deploys and rule edits. Tell API and CLI users | Agreed in writing |
@@ -42,6 +42,12 @@ file, `T` the freeze second. Database access comes from the `PG*` variables.
 | 6 | `cutover_check ready --role <each service role>` | It prints GO |
 
 ## Window, about 35 minutes
+
+`timed_window.py` ran steps 1 to 10 in real time on synthetic rows of production size: 31 minutes
+to the open gate. Step 5 took a third of the time of the earlier runs on real rows, so plan with
+those. AWS was fake there, and the export time and
+the file copy were waits of a given length. Steps 1 and 2 always take about 26 minutes, because
+the tool waits out the longest function limit even if nothing runs. Step 11 was not part of it.
 
 | # | Step | Go on when | Time |
 |---|---|---|---|
@@ -55,7 +61,6 @@ file, `T` the freeze second. Database access comes from the `PG*` variables.
 | 8 | `cutover_check open --freeze-second T --key-file KEYS --role <each>` | It prints GO | |
 | 9 | Start the services in the order below | Point of no simple return | |
 | 10 | `freeze release --stack <stack> --state STATE --execute --confirm-stack <stack>`. Mail that SES stored in S3 reaches the queue again. AWS drops it after six hours | It names two functions | |
-
 | 11 | Move the public address ([ADDRESS.md](ADDRESS.md)) | Every sender reaches the host | 5 min |
 
 Services, all `python -m src.dapier.postgres.<name>`, each with its own database role:
