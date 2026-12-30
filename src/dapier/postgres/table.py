@@ -472,19 +472,29 @@ class PgTable:
     def scan(self, **kwargs):
         return self._page(**kwargs)
 
-    def newest(self, index, texts=(), **kwargs):
+    def newest(self, index, texts=(), since=None, **kwargs):
         """One page of the whole index, last entry first. DynamoDB has no such read.
 
-        ``texts`` are ``(attributes, comparison, text)``: the attributes, joined by spaces, are
-        equal to, start with or contain the text, whatever the case. The page has only such rows.
+        ``since`` is the first key to include. ``texts`` are ``(attributes, comparison, text)``:
+        the attributes, joined by spaces, are equal to, start with or contain the text, whatever
+        the case. The page has every such row, and may have a few others.
         """
         where, params = [], []
+        if since is not None:
+            where.append(sql.SQL('(dapier_v1.item_key(item, {}, nul_escaped) COLLATE "C") >= %s').format(
+                sql.Literal(INDEXES[self.source, index][0])))
+            params.append(_escape(since))
         for attributes, comparison, text in texts:
-            joined = sql.SQL(" || ' ' || ").join(sql.SQL("coalesce(dapier_v1.item_key(item, {}, nul_escaped), '')").format(
-                sql.Literal(name)) for name in attributes)
-            where.append(sql.SQL(TEXTS[comparison]).format(joined))
-            params.append(_escape(text))
+            # item_key for each attribute takes three times as long.
+            joined = sql.SQL(" || ' ' || ").join(sql.SQL("coalesce(item #>> {}::text[], '')").format(
+                sql.Literal([name, "S"])) for name in attributes)
+            where.append(sql.SQL("(nul_escaped OR {})").format(sql.SQL(TEXTS[comparison]).format(joined)))
+            params.append(text)
         return self._page(index=index, forward=False, extra=(where, params), **kwargs)
+
+    def oldest(self, index):
+        """The first entry of the index, or None."""
+        return next(iter(self._page(index=index, Limit=1)["Items"]), None)
 
     def index_values(self, index):
         """Every partition key in the index, in order. It reads one index entry for each."""

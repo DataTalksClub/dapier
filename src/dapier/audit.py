@@ -13,7 +13,7 @@ import logging
 import os
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from .connections.providers.oauth_providers import redact
 from .clock import parse_ts
@@ -81,6 +81,7 @@ MAX_LIMIT = 200
 MAX_SCAN_PAGES = 4
 TIME_INDEX = "by-time"
 NEWEST_PAGE = 500
+WEEK = timedelta(days=7)
 SEARCH_FIELDS = ("action", "connection_id", "actor_subject", "agent", "outcome", "error")
 EXPORT_DEFAULT_ROWS = 1000
 EXPORT_MAX_ROWS = 5000
@@ -218,27 +219,37 @@ def _texts(filters):
 
 
 def _newest(table, filters, wanted, token_key):
-    """The first ``wanted`` matches of a walk back in time from the page token or ``before``."""
-    since, before = parse_ts(filters.get("since")), parse_ts(filters.get("before"))
+    """The first ``wanted`` matches of a walk back in time from the page token or ``before``.
+
+    One query covers a week, so that a rare match cannot run into the store's time limit.
+    """
+    first = table.oldest(TIME_INDEX)
+    if first is None:
+        return []
+    end = max(filter(None, (parse_ts(first["timestamp"]), parse_ts(filters.get("since")))))
+    before = parse_ts(filters.get("before"))
     starts = [token_key] if token_key else []
     if before:
-        starts.append((before.astimezone(timezone.utc).isoformat(), ""))
-    kwargs, found = {"Limit": min(wanted, NEWEST_PAGE), "texts": list(_texts(filters))}, []
-    if starts:
-        stamp, audit_id = min(starts)
-        kwargs["ExclusiveStartKey"] = {"timestamp": stamp, "audit_id": audit_id}
+        starts.append((before.isoformat(), ""))
+    start, found, texts = min(starts, default=None), [], list(_texts(filters))
+    moment = start and parse_ts(start[0]) or datetime.now(timezone.utc)
     while True:
-        page = table.newest(TIME_INDEX, **kwargs)
-        items = page.get("Items", [])
-        found += [item for item in items if _matches(item, **filters)]
-        last = page.get("LastEvaluatedKey")
-        if len(found) >= wanted or not last:
-            break
-        oldest = parse_ts(items[-1]["timestamp"])
-        if since and oldest and oldest < since:
-            break
-        kwargs["ExclusiveStartKey"] = last
-    return found
+        moment -= WEEK
+        kwargs = {"Limit": min(wanted, NEWEST_PAGE), "texts": texts, "since": moment.isoformat()}
+        while True:
+            if start:
+                kwargs["ExclusiveStartKey"] = {"timestamp": start[0], "audit_id": start[1]}
+            page = table.newest(TIME_INDEX, **kwargs)
+            found += [item for item in page["Items"] if _matches(item, **filters)]
+            last = page.get("LastEvaluatedKey")
+            if len(found) >= wanted:
+                return found
+            if not last:
+                break
+            start = (last["timestamp"], last["audit_id"])
+        if moment <= end:
+            return found
+        start = (moment.isoformat(), "")
 
 
 def _collect(table, filters, *, page_size, max_pages, wanted, token_key=None):

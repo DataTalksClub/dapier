@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from datetime import timedelta
 import os
 import time
 
@@ -216,6 +217,12 @@ def test_the_audit_list_walks_back_in_time(database, monkeypatch):
     assert seen(action="CONN", limit=1) == [] and seen(action="Connect", limit=1) == expected[:1]
     assert seen(outcome="error", action="conn", query="ERR") == [] and seen(query="op  ERR") == ["a#03#1", "a#03#0"]
     assert seen(connection_id="a", limit=100) == expected[60:]
+    # Queries of 7 minutes: the same answers across their borders, and over empty ones.
+    monkeypatch.setattr(audit, "WEEK", timedelta(minutes=7))
+    before = "2026-12-30T11:30"
+    assert seen(limit=200, before=before) == expected
+    assert seen(outcome="error", before=before) == ["a#03#1", "a#03#0"] and seen(outcome="none", before=before) == []
+    assert seen(since="2026-12-30T10:20", before=before, limit=200) == expected[:80]
     assert seen(since="2026-12-30T10:58", before="2026-12-30T12:59+02:00") == ["z#58#1", "z#58#0"]
     status, export = audit.api_export(max_rows=5, table=table)
     assert (status, export["count"], export["truncated"]) == (200, 5, True) and expected[4] in export["csv"]
