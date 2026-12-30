@@ -91,29 +91,35 @@ class RpcService:
                 self.active.remove(pid)
 
     def step(self, wait=0.05):
+        """Returns False when no caller waits."""
         self._reap()
-        if self.stopping or len(self.active) >= self.jobs:
+        if len(self.active) >= self.jobs:
             time.sleep(wait)  # Callers wait in the socket's backlog.
-            return
+            return True
         if not select.select([self.listener], [], [], wait)[0]:
-            return
+            return False
         connection, _ = self.listener.accept()
         with connection:
             if peer_uid(connection) not in self.allowed_uids:
-                return
+                return True
             parent = os.getpid()
             pid = os.fork()
             if pid == 0:
                 self.listener.close()
                 run_request(connection, parent, self.timeout, self.prepare, self.codec)
             self.active.add(pid)
+        return True
 
     def run(self):
         handlers = {sig: signal.signal(sig, self.stop) for sig in (signal.SIGTERM, signal.SIGINT)}
         try:
             # Each request has its own time limit, so the drain is bounded.
-            while not self.stopping or self.active:
+            while not self.stopping:
                 self.step()
+            # Nobody can connect once the path is gone. Who already has still gets an answer.
+            Path(self.listener.getsockname()).unlink(missing_ok=True)
+            while self.step() or self.active:
+                pass
         finally:
             self.listener.close()
             for sig, previous in handlers.items():

@@ -63,9 +63,18 @@ skips the proxy can invent its address in `X-Forwarded-For`, which rate limits a
 API, workers, worker calls and render box have health checks. Scheduler, jobs, alarms and bridges
 have none: Docker restarts them if they stop, and the database alarms notice silence.
 
+## Deploy
+
+`deploy.sh SSH_HOST COMMIT` builds the image and runs `switch.sh` on the host. That starts
+`dapier-api-next` with the new version, replaces `dapier-api` and then every other service, and
+removes `dapier-api-next`. A stopping API answers whoever has connected. A stopping worker-calls
+service does too, and new callers wait up to 10 seconds for the next one. If the new API does
+not start, nothing changes.
+
 ## Smoke test
 
     deploy/host/smoke/run.sh COMMIT /absolute/new/folder
+    deploy/host/smoke/deploy.sh COMMIT /absolute/new/folder    a deploy under load, through Traefik
     deploy/host/smoke/down.sh /absolute/new/folder
 
 It runs `compose.yml` unchanged against a throwaway PostgreSQL and a fake AWS, on a network

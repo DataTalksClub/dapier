@@ -5,8 +5,10 @@ import os
 import socket
 import stat
 import struct
+import time
 
 MAX_BYTES = 6_000_000  # Lambda's limit for a synchronous call, so nothing grows by accident.
+RESTART_SECONDS = 10  # How long a caller waits for a service that is being replaced.
 LENGTH = struct.Struct("!I")
 
 
@@ -33,10 +35,26 @@ def receive(connection, *, limit=MAX_BYTES):
     return _read(connection, size)
 
 
+def _connect(path, timeout):
+    deadline = time.monotonic() + RESTART_SECONDS
+    while True:
+        connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            connection.settimeout(timeout)
+            connection.connect(path)
+            return connection
+        except (FileNotFoundError, ConnectionRefusedError):
+            connection.close()  # Nothing was sent, so trying again is safe.
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
+        except BaseException:
+            connection.close()
+            raise
+
+
 def request(path, raw, *, timeout=65):
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-        connection.settimeout(timeout)
-        connection.connect(path)
+    with _connect(path, timeout) as connection:
         send(connection, raw)
         return json.loads(receive(connection))
 

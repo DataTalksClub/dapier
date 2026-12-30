@@ -181,6 +181,22 @@ def test_requests_wait_for_a_free_slot_and_a_stop_drains(start):
     assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
 
 
+def test_callers_wait_while_the_service_is_replaced(start):
+    from concurrent.futures import ThreadPoolExecutor
+
+    pid = start(jobs=1)
+    with ThreadPoolExecutor(8) as pool:
+        early = [pool.submit(ask, f"n{n}") for n in range(4)]  # One runs, three wait in the backlog.
+        time.sleep(0.15)
+        os.kill(pid, signal.SIGTERM)
+        assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+        late = [pool.submit(ask, f"n{n}") for n in range(4, 8)]
+        time.sleep(0.3)
+        assert not any(reply.done() for reply in late)
+        start()
+        assert [reply.result(15)["text"] for reply in early + late] == [f"echo n{n}" for n in range(8)]
+
+
 def test_the_socket_is_private_and_never_taken_from_a_live_service(tmp_path):
     path = tmp_path / "rpc"
     first = worker_calls.listen(path)

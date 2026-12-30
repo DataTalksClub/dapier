@@ -237,8 +237,12 @@ class Server:
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         request = type("Bound", (Request,), {"handler": staticmethod(self.prepare()), "seconds": self.seconds})
         self.listener.setblocking(False)
-        while not stopping and not request.spent and os.getppid() == parent:
-            if not select.select([self.listener], [], [], 0.5)[0]:
+        while not request.spent and os.getppid() == parent:
+            # A caller who has connected before the stop still gets an answer.
+            last = bool(stopping)
+            if not select.select([self.listener], [], [], 0 if last else 0.5)[0]:
+                if last:
+                    return
                 continue
             try:
                 connection, address = self.listener.accept()

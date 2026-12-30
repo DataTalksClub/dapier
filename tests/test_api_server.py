@@ -143,6 +143,15 @@ def test_a_request_over_its_time_ends_and_its_process_is_replaced(port):
         assert {status for status, _, _ in threads.map(lambda _: ask(port, "GET", "/health"), range(30))} == {200}
 
 
+def test_a_stop_answers_who_is_already_connected(port):
+    """Nine requests on three processes: six still wait to be accepted when the stop comes."""
+    with ThreadPoolExecutor(9) as threads:
+        running = [threads.submit(ask, port, "POST", "/hooks/webhook/short", "{}") for _ in range(9)]
+        time.sleep(0.15)
+        os.kill(int(os.environ["API_SERVER_PID"]), signal.SIGTERM)
+        assert [answer.result()[0] for answer in running] == [200] * 9
+
+
 def test_a_stop_finishes_running_requests(port):
     with ThreadPoolExecutor(1) as threads:
         running = threads.submit(ask, port, "POST", "/hooks/webhook/short", "{}")
