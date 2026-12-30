@@ -3,6 +3,9 @@
 Dapier's sandbox Lambda workflow worker can use AWS-signed identity tokens
 to authenticate to the direct Anthropic API. The LLM plugin connects this identity to `ai_complete` through a verified
 connection stored in Dapier. The host-based `agent` runner uses its own auth.
+Since the 2026-12-30 cutover the workflow worker runs on a host under an
+IAM Roles Anywhere role instead; see [Host worker](#host-worker-contabo-b-since-2026-12-30)
+below for its inventory and the second federation rule it needs.
 
 ## Configuration inventory
 
@@ -87,6 +90,84 @@ rule and service account. If a later job runs in a separate Lambda, provision
 its own restricted token policy and a rule for its exact role; it does not
 inherit this worker's trust. Update the rule if SAM replaces the worker role.
 
+## Host worker (contabo-b, since 2026-12-30)
+
+The application no longer runs on Lambda. The workflow worker on the host
+holds a certificate and exchanges it through IAM Roles Anywhere for sessions
+of a dedicated role (`deploy/host/README.md`, `tools/pg_rehearsal/ACCESS.md`
+section 3). The STS identity token's subject is that role's ARN, so the
+Lambda rule above does not match it: a second federation rule and service
+account are required, and the stored connection must point at them (the
+connection stores the rule and service-account IDs; both change at cutover
+and change back on rollback).
+
+| Setting | Value |
+| --- | --- |
+| IAM role | `arn:aws:iam::817685572750:role/dapier-host-worker` |
+| Trust anchor | `arn:aws:rolesanywhere:eu-west-1:817685572750:trust-anchor/2dc29fa7-ae19-48f1-87eb-ea0a9b53fc83` |
+| Profile | `arn:aws:rolesanywhere:eu-west-1:817685572750:profile/030ca4a1-4c03-44fc-8141-ad471fd2f04a` |
+| STS issuer / audience | Same account issuer as above; `https://api.anthropic.com` |
+| Federation rule / service account | **Not yet created** (see the incident below) |
+
+Incident, 2026-12-30: after the cutover, `newsletter-sponsors` runs failed at
+the first `ai_complete` step with `Anthropic OIDC authentication failed`
+(run `newsletter-sponsors:ad83d02c…36236`), while the same workflow had
+completed on Lambda the day before. Verified on the host worker at the time:
+
+- STS minting works: the token's `sub` is
+  `arn:aws:iam::817685572750:role/dapier-host-worker`, the issuer and
+  audience are as configured, and the role's IAM policy allows
+  `sts:GetWebIdentityToken` for exactly this audience, RS256 and 900 s.
+- Exchanging that token with the stored (Lambda) rule and service-account
+  IDs returns HTTP 401 `authentication_error` from Anthropic: the rule
+  matches only the Lambda worker role ARN.
+- The live `llm` connection still stores the Lambda IDs
+  (`fdrl_01JT2rGCPQUmBh6M7gBntwxS`, `svac_01PPpcCtmeRMQzJwHDA3stzC`,
+  unchanged since 2026-10-13).
+
+Fix (Claude Console → Workload identity → Connect workload → AWS, by an
+operator with an organization-admin login; creating the rule in the Console
+is a deliberate human action and cannot be bootstrapped from a workload):
+
+1. Reuse the registered AWS issuer `fdis_01PL2UKqx6kfWWhokFKy4r69`.
+2. Create a service account named `dapier-host-worker` (developer role) and
+   add it to the `dapier` workspace `wrkspc_01Nd6VYVAfdo9zSvk8VoA1Zn`.
+3. Create a federation rule named `dapier-host-worker` targeting that
+   service account, matching the exact subject
+   `arn:aws:iam::817685572750:role/dapier-host-worker` (no trailing
+   wildcard) and the Anthropic audience, scoped to the `dapier` workspace,
+   `workspace:developer`, 600-second token lifetime.
+4. Point the connection at the new IDs and verify through the worker:
+
+   ```json
+   {
+     "auth_type": "anthropic_oidc",
+     "base_url": "https://api.anthropic.com/v1",
+     "model": "claude-sonnet-5-5",
+     "federation_rule_id": "<new fdrl_...>",
+     "organization_id": "bebaed24-6ac5-4b50-832d-c02be9706f2a",
+     "service_account_id": "<new svac_...>",
+     "workspace_id": "wrkspc_01Nd6VYVAfdo9zSvk8VoA1Zn"
+   }
+   ```
+
+   ```sh
+   dapier connections import llm --provider llm --config-file llm.json
+   dapier connections test llm
+   ```
+
+   Saving verifies authentication and model access on the worker before
+   storing anything, so a wrong ID stores nothing.
+5. Replay the failed run (`dapier runs replay
+   newsletter-sponsors:ad83d02c…36236`). It failed at the first step, so it
+   never forwarded anything to DataOps; the replay is its first completion.
+
+Until step 3 exists, `dapier connections test llm` fails and every
+`ai_complete` step fails the same way. Do not work around this by trusting
+the Lambda role from the host worker or by storing a long-lived API key:
+the host role must stay confined to its own permissions, and the keyed
+fallback is a fallback only (`tools/pg_rehearsal/ACCESS.md` section 3).
+
 ## LLM connection
 
 The application packages a recent Boto3 SDK exposing `get_web_identity_token`.
@@ -156,6 +237,10 @@ verify API authentication without generating paid inference.
 - Missing SDK method: update the packaged SDK and select regional STS.
 - Exchange denied: inspect the Console's **Authentication events**; compare
   issuer, exact subject, audience, workspace membership and resource IDs.
+  After a worker-role change (for example the Lambda-to-host cutover), the
+  old rule's exact subject no longer matches: mint a token from the new
+  worker, read its `sub`, and give that role its own rule and service
+  account, as in [Host worker](#host-worker-contabo-b-since-2026-12-30).
 - Revocation: disable/archive the Dapier rule, then remove its worker token
   permission if no longer needed. Account-wide federation may serve other
   workloads, so disabling it is a separate account decision.
