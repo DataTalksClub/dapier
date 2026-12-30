@@ -47,10 +47,27 @@ replaced that function, which is acceptable in a test and not in production.
    calls `open_key_file()` and `install()`. An unreadable key file stops the process.
    Without a key the credentials table refuses every call. Lambda code never imports
    the package, and a test checks that.
-3. **Queue and scheduler.** Send through `queue_send` instead of SQS, and write
-   schedules to the scheduler table instead of EventBridge rules.
-4. **Entry points on the host.** API server, worker, bridge, scheduler, renderer,
-   and the daily jobs that are separate Lambdas today.
+3. **Queue and schedules.** Done. `store.queue()` returns SQS, or the PostgreSQL queue
+   behind the same `send_message`. A test fails if a module makes an SQS client itself.
+   On PostgreSQL there are no EventBridge rules: the scheduler reads the trigger tables,
+   so saving, pausing or deleting a trigger is enough.
+4. **Entry points on the host.** Application code: `api_server`, `scheduler` and `jobs`
+   in `src/dapier/postgres`. Still staging tools: worker, call service, renderer, bridge.
+
+### API server
+
+`src/dapier/api/server.py` gives the router the event that API Gateway sends, from the
+same list of routes; a test compares the list with `template.yaml`. As on Lambda, each
+process takes one request at a time and has 30 s. It listens on the local machine only
+and needs a TLS proxy in front, which must append the caller to `X-Forwarded-For`.
+
+### Clock jobs
+
+`src/dapier/jobs.py` lists the scheduled functions, again compared with the template:
+YouTube renewal, refusal heartbeat, both digests and the Telegram check. The runner adds
+the clean-up of expired rows and handled messages. Each run has a time limit and three
+attempts, and two runners never repeat one. The DynamoDB backup is not among them:
+PostgreSQL has its own.
 
 Rehearsed on synthetic rows, with the application's own functions unchanged: provider
 credentials, OAuth clients, versioned token refresh, API tokens and device sessions
@@ -69,11 +86,18 @@ worker's IAM policy into row policies:
 - It cannot see API tokens, device sessions, grants or the audit log.
 - It has no direct access to the partitions, where row policies would not apply.
 
-The expiry job's role gets `EXECUTE` on `delete_expired` and nothing else.
+The API, Dropbox resolver and clock jobs get theirs the same way. A test tries every table
+under each role and compares the result with the IAM policies in `template.yaml`. One
+difference is needed: the worker can read the paid usage table, because PostgreSQL must
+see a row to replace it. The clock jobs share one role, which holds the union of their
+five policies.
 
-A forbidden `DELETE` affects no row instead of raising an error. Still to do: the
-same for the API, resolver, digest, health check, bridge and scheduler. Then run all
-worker fixtures under the restricted role. No service may log in as the table owner.
+Queues follow the same rule. The database stamps the sender of each message from the role,
+and mail is trusted only from the worker and the API. The bridge and the scheduler can add
+messages of their own kind only, and the scheduler reads no rows except enabled triggers.
+
+A forbidden `DELETE` affects no row instead of raising an error. No service may log in as
+the table owner.
 
 The reverse journal's trigger writes with its owner's rights, because a service has no
 access to the journal. Only the table owner can switch the journal off, which the copy
