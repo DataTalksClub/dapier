@@ -74,9 +74,11 @@ this is served by Hub2, the Node server on the GCP VM. Hub2 persists the
 message in its SQLite queue, then the Hub host invokes `~/bin/oncall-send`
 and `~/bin/orch-send` so the inbox copy does not depend on Developer
 forwarding it. Mail from either principal address, `[principal-ping]` mail,
-`[bot-msg]` mail, `[hub-drain-down]` watchdog mail, and explicit user-facing
-outage alerts wake Developer through the webhook or the existing low-usage Hub
-session route. Routine alerts reach oncall and orchestrator.
+`[bot-msg]` mail, `[oncall-down]` health pages, `[hub-drain-down]` watchdog
+mail, and explicit user-facing outage alerts wake Developer directly through
+the `agent:dev` Hub session (`POST /api/messages`; the legacy Grok Bot Cursor
+`wake-webhook` target was retired after Grok Bot routines were paused in
+December 2026). Routine alerts reach oncall and orchestrator.
 
 Principal mail (`route=dev`, exactly one sender, `alexey@datatalks.club` or
 `alexey.s.grigoriev@gmail.com`) additionally carries `dev_work.handler =

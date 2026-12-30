@@ -1,6 +1,6 @@
 id: dev-mailbox
 enabled: true
-description: Developer mailbox dev@dtcdev.click routes [oncall-down] pages directly to Developer. Other mail uses oncall ingest with Developer wakes for principal mail, [principal-ping], [bot-msg], [hub-drain-down], and user-facing outages or critical-flow 5xx.
+description: Developer mailbox dev@dtcdev.click routes [oncall-down] pages directly to the Developer Hub session (agent:dev). Other mail uses oncall ingest with Developer Hub session wakes for principal mail, [principal-ping], [bot-msg], [hub-drain-down], and user-facing outages or critical-flow 5xx.
 # A failed delivery leg (Hub briefly unreachable) retries as a fresh queue
 # message two minutes later. Without a policy the event waits out the event
 # queue's 900s visibility timeout per redelivery, which trips the 900s
@@ -20,13 +20,6 @@ triggers:
       hook:
         equals: dev
 actions:
-  - id: get-url
-    type: storage_get
-    key: webhook_url
-    secret: true
-  - id: get-token
-    type: storage_get
-    key: webhook_token
   - id: get-oncall-url
     type: storage_get
     key: oncall_webhook_url
@@ -35,9 +28,6 @@ actions:
     type: storage_get
     key: oncall_webhook_token
     secret: true
-  - id: get-hub-usage-url
-    type: storage_get
-    key: hub_usage_url
   - id: get-hub-messages-url
     type: storage_get
     key: hub_messages_url
@@ -61,15 +51,15 @@ actions:
   - id: format-email
     type: code
     code: |
-      # The Developer bot webhook URL/token live in this workflow's storage
-      # (keys webhook_url / webhook_token, set once by the operator). A
-      # storage_get for a never-provisioned key returns an empty value, and
-      # POSTing to an empty URL would fail every dev@ email through five
+      # The Hub2 direct oncall ingest URL/token live in this workflow's storage
+      # (keys oncall_webhook_url / oncall_webhook_token, set once by the
+      # operator). A storage_get for a never-provisioned key returns an empty
+      # value, and POSTing to an empty URL would fail every dev@ email through
       # queue redeliveries into the dead-letter queue. Fail here instead,
       # naming the missing keys, so the failure notice says what to fix.
       if isinstance(steps, dict):
           _missing_keys = []
-          for _step_id, _key in (("get-url", "webhook_url"), ("get-token", "webhook_token")):
+          for _step_id, _key in (("get-oncall-url", "oncall_webhook_url"), ("get-oncall-token", "oncall_webhook_token")):
               if _step_id in steps:
                   _output = ((steps.get(_step_id) or {}).get("output") or {})
                   if not str(_output.get("value") or "").strip():
@@ -81,14 +71,14 @@ actions:
                   + " are empty. Set them with: dapier storage set"
                     " dev-mailbox <name> <value>"
               )
-          _url_output = ((steps.get("get-url") or {}).get("output") or {})
-          _webhook_url = str(_url_output.get("value") or "").strip()
-          if _webhook_url and not _webhook_url.lower().startswith(("http://", "https://")):
+          _url_output = ((steps.get("get-oncall-url") or {}).get("output") or {})
+          _oncall_url = str(_url_output.get("value") or "").strip()
+          if _oncall_url and not _oncall_url.lower().startswith(("http://", "https://")):
               raise ValueError(
-                  "dev-mailbox is misconfigured: storage key webhook_url must be "
-                  "an http:// or https:// URL (check that webhook_url and "
-                  "webhook_token are not swapped). Correct it with: dapier storage "
-                  "set dev-mailbox webhook_url <http(s)-URL>"
+                  "dev-mailbox is misconfigured: storage key oncall_webhook_url must be "
+                  "an http:// or https:// URL (check that oncall_webhook_url and "
+                  "oncall_webhook_token are not swapped). Correct it with: dapier storage "
+                  "set dev-mailbox oncall_webhook_url <http(s)-URL>"
               )
 
       sender = input.get("sender") or {}
@@ -446,68 +436,28 @@ actions:
         content_type: application/json
         body: "{steps.dev-payload.output.result}"
         on_error: continue
-  - id: grok-fallback-armed
-    type: condition
-    # Only a wake event reads GrokBot usage: decide-grok-route ignores the
-    # check for routine/drill mail (route none) and for a failed ingest
-    # (webhook fallback), so asking Hub on every alert only spent a request
-    # and stamped each routine run with the usage check's error.
-    when:
-      steps.classify-email.output.result.wake:
-        equals: true
-      steps.classify-email.output.result.reason:
-        not_equals: oncall_health_page
-      steps.get-hub-usage-url.output.value:
-        prefix: "http"
-      steps.get-hub-messages-url.output.value:
-        prefix: "http"
-      steps.get-hub-api-token.output.value:
-        exists: true
-      steps.get-hub-recipient.output.value:
-        exists: true
-      steps.get-hub-refresh-url.output.value:
-        prefix: "http"
-      steps.get-hub-refresh-token.output.value:
-        exists: true
-    then:
-      - id: check-grokbot-usage
-        type: http_request
-        method: GET
-        url: "{steps.get-hub-usage-url.output.value}"
-        auth_type: bearer
-        auth_token: "{steps.get-hub-api-token.output.value}"
-        on_fail: continue
-    else: []
   - id: decide-grok-route
     type: code
     code: |
       # Route the formatted email. The direct oncall ingest is the primary
-      # delivery for every event. The Developer (Grok) bot webhook is woken
-      # when the classifier flagged the mail, via the webhook by default or via
-      # the Dev role's sticky Hub session (named agent recipient via Hub's
-      # POST /api/messages) when Hub's GrokBot usage export reports
-      # below_threshold on fresh evidence. When the oncall ingest failed
-      # (and is not the 409 already-delivered duplicate), fall back to the
-      # webhook regardless of classification: the mail must never be
-      # silently dropped; verify-delivery still fails the run so Dapier
-      # retries the event and the failure notice reaches dev@. Fail-safe:
-      # missing hub config or a skipped/failed usage check keeps the
-      # historical webhook delivery for wake events, so a Hub outage or a
-      # half-provisioned fallback can never divert mailbox mail into the
-      # void. The direct oncall ingest above is independent of this route
-      # and always runs.
+      # delivery for every event (except suppressed deadman/flood noise and
+      # direct [oncall-down] health pages). The legacy Grok Bot / Cursor
+      # automation wake-webhook target was retired after assistant rooms
+      # moved to Muse VMs and Grok Bot routines were paused in December 2026,
+      # so wake events (and non-drill oncall-ingest failures) route directly
+      # to the Dev role's Hub session (named agent recipient via Hub's
+      # POST /api/messages) when the hub_* wake keys are provisioned.
       def _out(step_id):
           return ((steps.get(step_id) or {}).get("output") or {})
 
       classification = _out("classify-email").get("result") or {}
       wake = classification.get("wake") is True
 
-      usage_url = str(_out("get-hub-usage-url").get("value") or "").strip()
       messages_url = str(_out("get-hub-messages-url").get("value") or "").strip()
+      api_token = str(_out("get-hub-api-token").get("value") or "").strip()
       recipient = str(_out("get-hub-recipient").get("value") or "").strip()
-      # The usage check runs inside the armed condition's then-branch,
-      # so its run-history id nests under that branch.
-      check = steps.get("grok-fallback-armed.then.check-grokbot-usage") or {}
+      hub_configured = (messages_url.lower().startswith(("http://", "https://"))
+                        and bool(api_token) and bool(recipient))
 
       ingest = steps.get("oncall-ingest-gate.else.post-oncall-ingest") or steps.get("post-oncall-ingest") or {}
       ingest_duplicate = (ingest.get("status") == "failed"
@@ -515,58 +465,63 @@ actions:
       ingest_skipped = classification.get("deliver_oncall") is False
       ingest_failed = (ingest.get("status") != "completed" and not ingest_duplicate
                        and not ingest_skipped)
+      is_drill = (classification.get("kind") == "drill_alert"
+                  or classification.get("reason") == "drill_alert")
 
-      route = "webhook"
-      reason = "routine_oncall_only"
-      direct_page = classification.get("reason") == "oncall_health_page"
-      if direct_page:
-          reason = "oncall_health_page"
-      elif ingest_failed and (classification.get("kind") == "drill_alert"
-                            or classification.get("reason") == "drill_alert"):
-          # A drill is ops-only even when the ingest fails: never fall back
-          # to the Developer webhook. verify-delivery still fails the run on
-          # the missing ingest, so Dapier retries it.
+      if ingest_failed and is_drill:
+          # A drill is ops-only even when the ingest fails: never wake
+          # Developer. verify-delivery still fails the run on the missing
+          # ingest, so Dapier retries it.
           route = "none"
           reason = "oncall_ingest_failed_drill_ops_only"
       elif ingest_failed:
-          reason = "oncall_ingest_failed_fallback"
+          route = "hub_session" if hub_configured else "none"
+          reason = ("oncall_ingest_failed_fallback" if hub_configured
+                    else "oncall_ingest_failed_hub_not_configured")
       elif not wake:
           route = "none"
           reason = "routine_oncall_only:" + str(classification.get("reason") or "unclassified")
-      elif not (usage_url and messages_url and recipient):
-          reason = "hub_fallback_not_configured"
-      elif check.get("status") != "completed":
-          reason = "grokbot_usage_unavailable"
+      elif not hub_configured:
+          route = "none"
+          reason = "hub_wake_not_configured"
       else:
-          data = check.get("output") or {}
-          data = data.get("body") if isinstance(data.get("body"), dict) else {}
-          fresh = data.get("fresh") is True
-          if data.get("below_threshold") is True and fresh:
-              route = "hub_session"
-              reason = "grokbot_below_threshold"
-          elif not fresh:
-              reason = "grokbot_usage_not_fresh"
-          else:
-              reason = "grokbot_above_threshold"
-      # An HTTP 401 from the usage check means the stored Hub bearer
-      # expired (they rotate hourly). Report it so the rotate branch can
-      # trade the stored refresh token for a fresh pair; this run still
-      # delivers via the webhook (fail-safe) and the next email uses the
-      # fresh token. Routine-only events never touch Hub, so no rotation.
-      expired = (wake and not direct_page and not ingest_failed
-                 and check.get("status") == "skipped"
-                 and "HTTP 401" in str(check.get("error") or ""))
+          route = "hub_session"
+          reason = str(classification.get("reason") or "developer_wake")
+
       output = {
           "route": route,
           "reason": reason,
           "recipient": recipient if route == "hub_session" else "",
-          "refresh_needed": expired,
       }
+  - id: route
+    type: condition
+    when:
+      steps.decide-grok-route.output.result.route:
+        equals: hub_session
+    then:
+      - id: notify-hub-session
+        type: http_request
+        method: POST
+        url: "{steps.get-hub-messages-url.output.value}"
+        auth_type: bearer
+        auth_token: "{steps.get-hub-api-token.output.value}"
+        content_type: application/json
+        body: '{"recipient": "{steps.get-hub-recipient.output.value}", "body": "Hey, check your emails.", "key": "dapier-dev-{steps.oncall-delivery-id.output.result}"}'
+        # on_fail records an auth rejection as skipped (error kept) so an
+        # expired Hub bearer can be rotated below and an unrefreshable
+        # revoked grant leaves a completed run; verify-delivery still fails
+        # the run on transient errors or malformed 4xx.
+        on_fail: continue
+    else: []
   - id: hub-token-rotate
     type: condition
     when:
-      steps.decide-grok-route.output.result.refresh_needed:
-        equals: true
+      steps.route.then.notify-hub-session.error:
+        contains: "HTTP 401"
+      steps.get-hub-refresh-url.output.value:
+        prefix: "http"
+      steps.get-hub-refresh-token.output.value:
+        exists: true
     then:
       - id: refresh-hub-token
         type: http_request
@@ -589,42 +544,17 @@ actions:
             type: storage_set
             key: hub_refresh_token
             value: "{steps.hub-token-rotate.then.refresh-hub-token.output.body.refresh_token}"
-        else: []
-    else: []
-  - id: route
-    type: condition
-    when:
-      steps.decide-grok-route.output.result.route:
-        equals: hub_session
-    then:
-      - id: notify-hub-session
-        type: http_request
-        method: POST
-        url: "{steps.get-hub-messages-url.output.value}"
-        auth_type: bearer
-        auth_token: "{steps.get-hub-api-token.output.value}"
-        content_type: application/json
-        body: '{"recipient": "{steps.get-hub-recipient.output.value}", "body": "Hey, check your emails.", "key": "dapier-dev-{steps.oncall-delivery-id.output.result}"}'
-    else:
-      - id: wake-webhook
-        type: condition
-        when:
-          steps.decide-grok-route.output.result.route:
-            equals: webhook
-        then:
-          - id: post-webhook
+          - id: retry-notify-hub-session
             type: http_request
             method: POST
-            url: "{steps.get-url.output.value}"
+            url: "{steps.get-hub-messages-url.output.value}"
             auth_type: bearer
-            auth_token: "{steps.get-token.output.value}"
+            auth_token: "{steps.hub-token-rotate.then.refresh-hub-token.output.body.access_token}"
             content_type: application/json
-            body: "{steps.dev-payload.output.result}"
-            # on_fail records a failed wake as skipped (error kept), so a
-            # webhook that permanently rejects it leaves a completed run;
-            # verify-delivery still fails the run on a transient error.
+            body: '{"recipient": "{steps.get-hub-recipient.output.value}", "body": "Hey, check your emails.", "key": "dapier-dev-{steps.oncall-delivery-id.output.result}"}'
             on_fail: continue
         else: []
+    else: []
   - id: principal-delivery-check
     type: code
     code: |
@@ -636,8 +566,8 @@ actions:
       classification = ((steps.get("classify-email") or {}).get("output") or {}).get("result") or {}
       payload = ((steps.get("format-email") or {}).get("output") or {}).get("result") or {}
       route = str(decide.get("route") or "")
-      leg = {"hub_session": "route.then.notify-hub-session",
-             "webhook": "route.else.wake-webhook.then.post-webhook"}.get(route)
+      retry_id = "hub-token-rotate.then.store-hub-tokens.then.retry-notify-hub-session"
+      leg = (retry_id if retry_id in steps else "route.then.notify-hub-session") if route == "hub_session" else None
       ingest = steps.get("oncall-ingest-gate.else.post-oncall-ingest") or steps.get("post-oncall-ingest") or {}
       ingest_ok = ingest.get("status") == "completed" or (
           ingest.get("status") == "failed" and "HTTP 409" in str(ingest.get("error") or ""))
@@ -687,39 +617,35 @@ actions:
   - id: verify-delivery
     type: code
     code: |
-      # Every event must land in the direct oncall ingest; events the
-      # classifier woke additionally land in the routed leg (the Developer
-      # webhook, or the Dev role's sticky Hub session when GrokBot usage
-      # was below threshold). Any leg that did not complete fails the run
-      # so Dapier retries the event — and once retries are exhausted, the
-      # failure notice reaches dev@ (except a webhook that permanently
-      # rejects the wake, see wake_rejected below). A webhook fired only as
-      # the ingest fallback (route=webhook, reason oncall_ingest_failed_fallback)
-      # does not mask the ingest failure: the ingest leg is still required
-      # here, so the run stays loud.
-      route_output = ((steps.get("route") or {}).get("output") or {})
+      # Every event must land in the direct oncall ingest (unless suppressed
+      # or a direct [oncall-down] health page); events the classifier woke
+      # additionally notify the Dev role's Hub session (agent:dev) when Hub
+      # wake keys are provisioned. Any leg that failed transiently or with a
+      # malformed request fails the run so Dapier retries the event — and
+      # once retries are exhausted, the failure notice reaches dev@. A Hub
+      # session wake fired only as the ingest fallback (reason
+      # oncall_ingest_failed_fallback) does not mask the ingest failure: the
+      # ingest leg is still required here, so the run stays loud.
       decide = ((steps.get("decide-grok-route") or {}).get("output") or {}).get("result") or {}
       route = str(decide.get("route") or "")
-      leg = {"hub_session": "route.then.notify-hub-session",
-             "webhook": "route.else.wake-webhook.then.post-webhook"}.get(route)
+      retry_id = "hub-token-rotate.then.store-hub-tokens.then.retry-notify-hub-session"
+      leg = (retry_id if retry_id in steps else "route.then.notify-hub-session") if route == "hub_session" else None
       failed = []
       leg_step = (steps.get(leg) or {}) if leg is not None else {}
-      # A Developer webhook that rejects the wake with a permanent 4xx (the
-      # Cursor automation behind webhook_url answers HTTP 400 "Automation
-      # ... is disabled" while it is switched off; 401/403/404 for a
-      # revoked token or deleted automation) is a dead target: retrying the
-      # event cannot fix it, and the mail is already in Hub through the
-      # oncall ingest. Record it instead of failing the run; principal
-      # mail still raises the [dev-mail-undelivered] alert above. Timeouts,
-      # 5xx, 408 and 429 stay loud so a transient outage is retried.
+      # When the stored Hub human-device grant is expired or revoked (HTTP
+      # 401/403 and refresh-hub-token could not renew it), queue retries
+      # cannot fix the credential. Record the rejected wake instead of
+      # failing every wake run into a retry storm; principal mail still
+      # raises the [dev-mail-undelivered] alert above. Malformed requests
+      # (400/404/422), rate limits (429), timeouts (408/network), and 5xx
+      # stay loud so bugs and transient Hub outages are retried.
       import re as _re
       _code = _re.search(r"HTTP (\d{3})", str(leg_step.get("error") or ""))
-      wake_rejected = (route == "webhook" and decide.get("reason") != "oncall_health_page"
+      wake_rejected = (route == "hub_session"
                        and leg_step.get("status") in ("failed", "skipped")
                        and _code is not None
-                       and 400 <= int(_code.group(1)) < 500
-                       and int(_code.group(1)) not in (408, 429))
-      if route not in ("hub_session", "webhook", "none"):
+                       and int(_code.group(1)) in (401, 403))
+      if route not in ("hub_session", "none"):
           failed.append("decide-grok-route")
       elif leg is not None and leg_step.get("status") != "completed" and not wake_rejected:
           failed.append(leg)

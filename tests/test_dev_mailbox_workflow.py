@@ -87,36 +87,47 @@ def test_bot_mailbox_definition(workflow_id, route, address):
     assert http_actions, f"{workflow_id} must deliver over http_request"
 
     storage_keys = sorted(a.get("key") for a in actions if a.get("type") == "storage_get")
-    expected_storage_keys = [
-        "webhook_token", "webhook_url",
-        # GrokBot <1% quota fallback (Hub export + sticky-session notify).
-        "hub_api_token", "hub_messages_url", "hub_recipient", "hub_usage_url",
-        # Hub bearer rotation (access tokens expire hourly).
-        "hub_refresh_token", "hub_refresh_url",
-    ]
     if workflow_id == "dev-mailbox":
-        expected_storage_keys += ["oncall_webhook_token", "oncall_webhook_url", "wake_state"]
-    assert storage_keys == sorted(expected_storage_keys)
-    assert next(a for a in actions if a.get("key") == "webhook_url")["secret"] is True
-    assert next(a for a in actions if a.get("key") == "hub_api_token")["secret"] is True
-    assert "secret" not in next(a for a in actions if a.get("key") == "hub_recipient")
-    if workflow_id == "dev-mailbox":
+        expected_storage_keys = [
+            "oncall_webhook_token", "oncall_webhook_url", "wake_state",
+            "hub_api_token", "hub_messages_url", "hub_recipient",
+            "hub_refresh_token", "hub_refresh_url",
+        ]
+        assert storage_keys == sorted(expected_storage_keys)
         assert next(a for a in actions if a.get("key") == "oncall_webhook_url")["secret"] is True
         assert next(a for a in actions if a.get("key") == "oncall_webhook_token")["secret"] is True
-
-    webhook_action = next(a for a in http_actions if a.get("id") == "post-webhook")
-    assert webhook_action["method"] == "POST"
-    assert webhook_action["auth_type"] == "bearer"
+        assert next(a for a in actions if a.get("key") == "hub_api_token")["secret"] is True
+        assert "secret" not in next(a for a in actions if a.get("key") == "hub_recipient")
+        assert all(a.get("id") not in ("wake-webhook", "post-webhook") for a in steps)
+    else:
+        expected_storage_keys = [
+            "webhook_token", "webhook_url",
+            # GrokBot <1% quota fallback (Hub export + sticky-session notify).
+            "hub_api_token", "hub_messages_url", "hub_recipient", "hub_usage_url",
+            # Hub bearer rotation (access tokens expire hourly).
+            "hub_refresh_token", "hub_refresh_url",
+        ]
+        assert storage_keys == sorted(expected_storage_keys)
+        assert next(a for a in actions if a.get("key") == "webhook_url")["secret"] is True
+        assert next(a for a in actions if a.get("key") == "hub_api_token")["secret"] is True
+        assert "secret" not in next(a for a in actions if a.get("key") == "hub_recipient")
+        webhook_action = next(a for a in http_actions if a.get("id") == "post-webhook")
+        assert webhook_action["method"] == "POST"
+        assert webhook_action["auth_type"] == "bearer"
 
     # Ensure no secrets or tokens are committed in the YAML
     assert "crsr_" not in raw_yaml
     assert "https://api2.cursor.sh" not in raw_yaml
 
-    # The fail-fast guard must name this workflow's storage keys.
+    # The fail-fast guard must name this workflow's required storage keys.
     code_action = next(a for a in actions if a.get("type") == "code")
     assert workflow_id in code_action["code"]
-    assert "webhook_url" in code_action["code"]
-    assert "webhook_token" in code_action["code"]
+    if workflow_id == "dev-mailbox":
+        assert "oncall_webhook_url" in code_action["code"]
+        assert "oncall_webhook_token" in code_action["code"]
+    else:
+        assert "webhook_url" in code_action["code"]
+        assert "webhook_token" in code_action["code"]
 
 
 def test_dev_mailbox_definition():
@@ -134,24 +145,23 @@ def test_dev_mailbox_definition():
     assert email_trigger["event"] == "message.received"
     assert email_trigger["filters"]["route"]["equals"] == "dev"
 
-    # Actions verify: NO agent step exists
+    # Actions verify: NO agent step exists, NO retired wake-webhook/post-webhook
     actions = wf.get("actions", [])
     action_types = [a.get("type") for a in actions]
     assert "agent" not in action_types, "dev-mailbox must not run an agent step"
     assert all("hub intake" not in str(a).lower() for a in actions)
 
-    # Actions must include storage_get for url/token, code format, and http_request
+    # Actions must include storage_get, code format, and http_request
     assert "storage_get" in action_types
     assert "code" in action_types
     steps = list(_iter_steps(wf))
     assert [a["id"] for a in steps if a.get("type") == "http_request"] == [
-        "post-oncall-ingest", "check-grokbot-usage", "refresh-hub-token",
-        "notify-hub-session", "post-webhook",
+        "post-oncall-ingest", "notify-hub-session",
+        "refresh-hub-token", "retry-notify-hub-session",
     ]
     assert next(a for a in steps if a.get("id") == "post-oncall-ingest")["on_error"] == "continue"
-    # A rejected wake reads skipped, so the run completes (verify-delivery
-    # still fails it on a transient webhook error).
-    assert next(a for a in steps if a.get("id") == "post-webhook")["on_fail"] == "continue"
+    assert next(a for a in steps if a.get("id") == "notify-hub-session")["on_fail"] == "continue"
+    assert next(a for a in steps if a.get("id") == "retry-notify-hub-session")["on_fail"] == "continue"
     oncall_action = next(a for a in steps if a.get("id") == "post-oncall-ingest")
     assert oncall_action["url"] == "{steps.get-oncall-url.output.value}"
     assert oncall_action["headers"]["X-Delivery-Id"] == "{steps.oncall-delivery-id.output.result}"
@@ -159,12 +169,13 @@ def test_dev_mailbox_definition():
     verify_action = next(a for a in wf["actions"] if a.get("id") == "verify-delivery")
     assert verify_action["type"] == "code"
 
-    # The classifier sits between payload formatting and delivery, and the
-    # webhook leg is gated on it (route=webhook only wakes for principal-
-    # ping / user-facing outage / oncall-ingest fallback; routine alerts
-    # ride the ingest alone via route=none).
+    # The classifier sits between payload formatting and delivery; the
+    # retired Grok Bot wake-webhook leg is removed and wake events route
+    # directly to the Developer Hub session (agent:dev).
     step_ids = [a["id"] for a in steps]
     assert "classify-email" in step_ids
+    assert "wake-webhook" not in step_ids
+    assert "post-webhook" not in step_ids
     assert step_ids.index("format-email") < step_ids.index("classify-email") \
         < step_ids.index("post-oncall-ingest")
     classify = next(a for a in steps if a.get("id") == "classify-email")
@@ -172,13 +183,8 @@ def test_dev_mailbox_definition():
     route_action = next(a for a in wf["actions"] if a.get("id") == "route")
     assert route_action["when"] == {
         "steps.decide-grok-route.output.result.route": {"equals": "hub_session"}}
-    nested = route_action.get("else") or []
-    assert [a.get("id") for a in nested] == ["wake-webhook"]
-    assert nested[0]["type"] == "condition"
-    assert nested[0]["when"] == {
-        "steps.decide-grok-route.output.result.route": {"equals": "webhook"}}
-    assert [a.get("id") for a in nested[0]["then"]] == ["post-webhook"]
-    assert nested[0]["else"] == []
+    assert [a.get("id") for a in route_action["then"]] == ["notify-hub-session"]
+    assert route_action.get("else") == []
 
     # Ensure no secrets or tokens are committed in the YAML
     assert "crsr_" not in raw_yaml
@@ -467,7 +473,7 @@ def test_dev_mailbox_code_action_with_s3_body_pointer():
     assert result["text"] == "Materialized text content from S3"
 
 
-@pytest.mark.parametrize("workflow_id", ["dev-mailbox", "tofu-mailbox", "orin-mailbox", "freelancer-mailbox"])
+@pytest.mark.parametrize("workflow_id", ["tofu-mailbox", "orin-mailbox", "freelancer-mailbox"])
 def test_bot_mailbox_http_request_delivery(workflow_id):
     _, wf = _load(workflow_id)
     http_action = next(a for a in _iter_steps(wf) if a.get("id") == "post-webhook")
@@ -489,9 +495,6 @@ def test_bot_mailbox_http_request_delivery(workflow_id):
         "get-url": {"status": "completed", "output": {"value": "https://example.invalid/hook"}},
         "get-token": {"status": "completed", "output": {"value": "secret-token"}},
         "format-email": {"status": "completed", "output": {"result": payload}},
-        # dev-mailbox posts its dev-payload step (the formatted mail, plus
-        # dev_work for principal mail); the bot mailboxes post format-email.
-        "dev-payload": {"status": "completed", "output": {"result": payload}},
     }
 
     captured = {}
@@ -514,29 +517,17 @@ def test_bot_mailbox_http_request_delivery(workflow_id):
     assert sent_data["text"] == "Hello webhook"
 
 
-def test_dev_mailbox_http_request_delivery():
+def test_dev_mailbox_hub_session_wake_delivery():
     wf_path = Path(__file__).parent.parent / "workflows/dev-mailbox.yaml"
     wf = yaml.safe_load(wf_path.read_text())
-    http_action = next(a for a in _iter_steps(wf) if a.get("id") == "post-webhook")
+    http_action = next(a for a in _iter_steps(wf) if a.get("id") == "notify-hub-session")
 
     event = {"connector": "email", "data": {}}
-    payload = {
-        "from": "alexey@datatalks.club",
-        "to": "dev@dtcdev.click",
-        "subject": "Webhook test",
-        "date": "2026-10-20T02:00:00Z",
-        "message_id": "<wh-1@test>",
-        "message-id": "<wh-1@test>",
-        "text": "Hello developer webhook",
-        "attachments": []
-    }
     steps = {
-        "get-url": {"status": "completed", "output": {"value": "https://api2.cursor.sh/automations/webhook/target-id"}},
-        "get-token": {"status": "completed", "output": {"value": "crsr_test_secret_token"}},
-        "format-email": {"status": "completed", "output": {"result": payload}},
-        # dev-mailbox posts its dev-payload step (the formatted mail, plus
-        # dev_work for principal mail); the bot mailboxes post format-email.
-        "dev-payload": {"status": "completed", "output": {"result": payload}},
+        "get-hub-messages-url": {"status": "completed", "output": {"value": "https://hub.dtcdev.click/api/messages"}},
+        "get-hub-api-token": {"status": "completed", "output": {"value": "hub_test_secret_token"}},
+        "get-hub-recipient": {"status": "completed", "output": {"value": "agent:dev"}},
+        "oncall-delivery-id": {"status": "completed", "output": {"result": "c" * 64}},
     }
 
     captured = {}
@@ -545,18 +536,21 @@ def test_dev_mailbox_http_request_delivery():
         captured["url"] = url
         captured["headers"] = headers
         captured["body"] = body
-        return 200, b'{"received": true}', {"content-type": "application/json"}
+        return 200, b'{"id": "msg-1"}', {"content-type": "application/json"}
 
     res = run_http_request(http_action, event, steps=steps, transport=mock_transport)
     assert res["status"] == 200
-    assert res["body"] == {"received": True}
+    assert res["body"] == {"id": "msg-1"}
     assert captured["method"] == "POST"
-    assert captured["url"] == "https://api2.cursor.sh/automations/webhook/target-id"
-    assert captured["headers"]["authorization"] == "Bearer crsr_test_secret_token"
+    assert captured["url"] == "https://hub.dtcdev.click/api/messages"
+    assert captured["headers"]["authorization"] == "Bearer hub_test_secret_token"
     assert captured["headers"]["content-type"] == "application/json"
     sent_data = json.loads(captured["body"].decode("utf-8"))
-    assert sent_data["subject"] == "Webhook test"
-    assert sent_data["text"] == "Hello developer webhook"
+    assert sent_data == {
+        "recipient": "agent:dev",
+        "body": "Hey, check your emails.",
+        "key": "dapier-dev-" + "c" * 64,
+    }
 
 
 def test_dev_mailbox_oncall_http_request_delivery():
@@ -600,27 +594,28 @@ def _verify_dev(steps):
     return run_code(verify_action, {"connector": "email", "data": {}}, steps=steps)
 
 
-def _decide_step(route, reason="grokbot_above_threshold"):
+def _decide_step(route, reason="principal_ping"):
     return {"status": "completed", "output": {"result": {"route": route, "reason": reason}}}
 
 
 def test_dev_mailbox_delivery_verifier_requires_ingest_and_routed_leg():
-    """The verifier fails the run unless oncall ingest AND the routed leg
-    (webhook or sticky-session notify) both completed; a classifier-driven
-    ``none`` route needs only the ingest."""
+    """The verifier fails the run unless oncall ingest AND the routed Hub
+    session leg both completed; a classifier-driven ``none`` route needs
+    only the ingest."""
     completed = {"status": "completed", "output": {}}
     failed = {"status": "failed", "output": {}}
-    # Webhook route taken, webhook leg failed.
+    # Hub session route taken, notify leg failed with a transient error.
     steps = {
-        "route": completed | {"output": {"branch": "else"}},
-        "route.else.wake-webhook.then.post-webhook": failed,
-        "decide-grok-route": _decide_step("webhook"),
+        "route": completed | {"output": {"branch": "then"}},
+        "route.then.notify-hub-session": {"status": "skipped", "output": {},
+                                          "error": "http_request returned HTTP 503"},
+        "decide-grok-route": _decide_step("hub_session"),
         "post-oncall-ingest": completed,
     }
-    with pytest.raises(RuntimeError, match="post-oncall-ingest|post-webhook") as exc_info:
+    with pytest.raises(RuntimeError, match="notify-hub-session") as exc_info:
         _verify_dev(dict(steps))
-    assert "post-webhook" in str(exc_info.value)
-    # Sticky-session route taken, notify leg completed, ingest failed.
+    assert "notify-hub-session" in str(exc_info.value)
+    # Hub session route taken, notify leg completed, ingest failed.
     steps = {
         "route": completed | {"output": {"branch": "then"}},
         "route.then.notify-hub-session": completed,
@@ -629,20 +624,22 @@ def test_dev_mailbox_delivery_verifier_requires_ingest_and_routed_leg():
     }
     with pytest.raises(RuntimeError, match="post-oncall-ingest"):
         _verify_dev(steps)
-    # No decide output recorded at all.
+    # No decide output recorded at all (or retired "webhook" route).
     steps = {"post-oncall-ingest": completed}
     with pytest.raises(RuntimeError, match="decide-grok-route"):
         _verify_dev(steps)
-    # Everything completed on the webhook route.
+    with pytest.raises(RuntimeError, match="decide-grok-route"):
+        _verify_dev({"post-oncall-ingest": completed, "decide-grok-route": _decide_step("webhook")})
+    # Everything completed on the hub_session route.
     steps = {
-        "route": completed | {"output": {"branch": "else"}},
-        "route.else.wake-webhook.then.post-webhook": completed,
-        "decide-grok-route": _decide_step("webhook", "oncall_ingest_failed_fallback"),
+        "route": completed | {"output": {"branch": "then"}},
+        "route.then.notify-hub-session": completed,
+        "decide-grok-route": _decide_step("hub_session", "principal_ping"),
         "post-oncall-ingest": completed,
     }
     result = _verify_dev(steps)["result"]
-    assert result["routed_to"] == "webhook"
-    assert result["decide_reason"] == "oncall_ingest_failed_fallback"
+    assert result["routed_to"] == "hub_session"
+    assert result["decide_reason"] == "principal_ping"
     assert result["oncall_ingest"] == "completed"
     # Routine alert: no routed leg runs, only the ingest is required.
     steps = {
@@ -652,12 +649,12 @@ def test_dev_mailbox_delivery_verifier_requires_ingest_and_routed_leg():
     }
     result = _verify_dev(steps)["result"]
     assert result["routed_to"] == "none"
-    # The ingest fallback (webhook fired because ingest failed) does not
+    # The ingest fallback (Hub session woken because ingest failed) does not
     # mask the ingest failure: the run still fails loudly.
     steps = {
-        "route": completed | {"output": {"branch": "else"}},
-        "route.else.wake-webhook.then.post-webhook": completed,
-        "decide-grok-route": _decide_step("webhook", "oncall_ingest_failed_fallback"),
+        "route": completed | {"output": {"branch": "then"}},
+        "route.then.notify-hub-session": completed,
+        "decide-grok-route": _decide_step("hub_session", "oncall_ingest_failed_fallback"),
         "post-oncall-ingest": failed | {"error": "http_request returned HTTP 503"},
     }
     with pytest.raises(RuntimeError, match="post-oncall-ingest"):
@@ -665,59 +662,79 @@ def test_dev_mailbox_delivery_verifier_requires_ingest_and_routed_leg():
 
 
 @pytest.mark.parametrize("leg_status", ["skipped", "failed"])
-@pytest.mark.parametrize("code", [400, 401, 403, 404, 410])
-def test_dev_mailbox_verifier_tolerates_a_dead_developer_webhook(code, leg_status):
-    """A webhook that permanently rejects the wake (the Cursor automation
-    behind webhook_url answers HTTP 400 "Automation ... is disabled") must
-    not fail the run when the mail already reached Hub: retries cannot fix
-    it and every wake mail would raise a Run failed alert."""
+@pytest.mark.parametrize("code", [401, 403])
+def test_dev_mailbox_verifier_tolerates_unrefreshable_hub_auth_rejection(code, leg_status):
+    """When the stored Hub device grant is expired or revoked and token
+    refresh could not renew it, queue retries cannot fix the credential —
+    record the rejected wake rather than failing every wake run (including
+    direct [oncall-down] health pages) into a retry storm."""
     completed = {"status": "completed", "output": {}}
     steps = {
-        "route": completed | {"output": {"branch": "else"}},
-        "route.else.wake-webhook.then.post-webhook": {
+        "route": completed | {"output": {"branch": "then"}},
+        "route.then.notify-hub-session": {
             "status": leg_status, "output": {},
             "error": f"http_request returned HTTP {code}"},
-        "decide-grok-route": _decide_step("webhook", "grokbot_usage_unavailable"),
+        "decide-grok-route": _decide_step("hub_session", "principal_ping"),
         "post-oncall-ingest": completed,
     }
     result = _verify_dev(steps)["result"]
-    assert result["routed_to"] == "webhook"
+    assert result["routed_to"] == "hub_session"
     assert result["oncall_ingest"] == "completed"
     assert result["developer_wake"] == f"rejected (http_request returned HTTP {code})"
-    # The mail is not in Hub either: the ingest failure still fails the run.
+    # Direct [oncall-down] health pages skip oncall ingest and also complete cleanly.
+    page_steps = {
+        **steps,
+        "classify-email": {"status": "completed", "output": {
+            "result": {"wake": True, "reason": "oncall_health_page", "deliver_oncall": False}}},
+        "decide-grok-route": _decide_step("hub_session", "oncall_health_page"),
+    }
+    page_steps.pop("post-oncall-ingest")
+    page_result = _verify_dev(page_steps)["result"]
+    assert page_result["oncall_ingest"] == "skipped"
+    assert page_result["developer_wake"] == f"rejected (http_request returned HTTP {code})"
+    # The mail is not in Hub either: an ingest failure still fails the run.
     steps["post-oncall-ingest"] = {"status": "failed", "output": {},
                                    "error": "http_request returned HTTP 503"}
     with pytest.raises(RuntimeError, match="post-oncall-ingest") as exc_info:
         _verify_dev(steps)
-    assert "post-webhook" not in str(exc_info.value)
+    assert "notify-hub-session" not in str(exc_info.value)
+
+
+def test_dev_mailbox_verifier_accepts_retried_hub_notify_after_token_refresh():
+    completed = {"status": "completed", "output": {}}
+    steps = {
+        "route": completed | {"output": {"branch": "then"}},
+        "route.then.notify-hub-session": {
+            "status": "skipped", "output": {},
+            "error": "http_request returned HTTP 401"},
+        "hub-token-rotate.then.store-hub-tokens.then.retry-notify-hub-session": completed,
+        "decide-grok-route": _decide_step("hub_session", "oncall_health_page"),
+        "classify-email": {"status": "completed", "output": {
+            "result": {"wake": True, "reason": "oncall_health_page", "deliver_oncall": False}}},
+        "principal-delivery-check": {"status": "completed", "output": {
+            "result": {"developer_wake": "completed", "work_handler": ""}}},
+    }
+    result = _verify_dev(steps)["result"]
+    assert result["routed_to"] == "hub_session"
+    assert result["oncall_ingest"] == "skipped"
+    assert result["developer_wake"] == "completed"
 
 
 @pytest.mark.parametrize("error", [
+    "http_request returned HTTP 400",
+    "http_request returned HTTP 404",
     "http_request returned HTTP 503",
     "http_request returned HTTP 429",
     "http_request returned HTTP 408",
     "The read operation timed out",
 ])
-def test_dev_mailbox_verifier_retries_a_transient_webhook_failure(error):
-    completed = {"status": "completed", "output": {}}
-    steps = {
-        "route": completed | {"output": {"branch": "else"}},
-        "route.else.wake-webhook.then.post-webhook": {
-            "status": "skipped", "output": {}, "error": error},
-        "decide-grok-route": _decide_step("webhook"),
-        "post-oncall-ingest": completed,
-    }
-    with pytest.raises(RuntimeError, match="post-webhook"):
-        _verify_dev(steps)
-
-
-def test_dev_mailbox_verifier_keeps_a_failed_hub_session_notify_loud():
+def test_dev_mailbox_verifier_keeps_transient_or_malformed_hub_notify_loud(error):
     completed = {"status": "completed", "output": {}}
     steps = {
         "route": completed | {"output": {"branch": "then"}},
-        "route.then.notify-hub-session": {"status": "failed", "output": {},
-                                          "error": "http_request returned HTTP 400"},
-        "decide-grok-route": _decide_step("hub_session", "grokbot_below_threshold"),
+        "route.then.notify-hub-session": {
+            "status": "skipped", "output": {}, "error": error},
+        "decide-grok-route": _decide_step("hub_session", "principal_ping"),
         "post-oncall-ingest": completed,
     }
     with pytest.raises(RuntimeError, match="notify-hub-session"):
@@ -730,9 +747,9 @@ def test_dev_mailbox_verifier_counts_oncall_409_as_already_delivered():
     Hub's queue, so the run must not fail into 900s queue redeliveries."""
     completed = {"status": "completed", "output": {}}
     steps = {
-        "route": completed | {"output": {"branch": "else"}},
-        "route.else.wake-webhook.then.post-webhook": completed,
-        "decide-grok-route": _decide_step("webhook"),
+        "route": completed | {"output": {"branch": "then"}},
+        "route.then.notify-hub-session": completed,
+        "decide-grok-route": _decide_step("hub_session"),
         "post-oncall-ingest": {"status": "failed", "output": {},
                                "error": "http_request returned HTTP 409"},
     }
@@ -826,15 +843,15 @@ def test_dev_classifier_drill_never_wakes_whoever_sends_it(data, subject, text):
     assert result == {"wake": False, "reason": "drill_alert", "kind": "drill_alert"}
 
 
-def test_decide_drill_alert_never_falls_back_to_the_developer_webhook():
+def test_decide_drill_alert_never_falls_back_to_developer_wake():
     failed = {"status": "failed", "output": {}, "error": "http_request returned HTTP 503"}
     drill = {"wake": False, "reason": "drill_alert", "kind": "drill_alert"}
     result = _decide(drill, failed)
     assert result["route"] == "none"
     assert result["reason"] == "oncall_ingest_failed_drill_ops_only"
-    # Non-drill mail keeps the fail-safe webhook fallback.
+    # Non-drill mail keeps the fail-safe Developer Hub session wake fallback.
     routine = _decide({"wake": False, "reason": "routine_alert"}, failed)
-    assert (routine["route"], routine["reason"]) == ("webhook", "oncall_ingest_failed_fallback")
+    assert (routine["route"], routine["reason"]) == ("hub_session", "oncall_ingest_failed_fallback")
 
 
 def test_dev_classifier_drill_sender_without_a_marker_is_routine():
@@ -848,14 +865,16 @@ def test_dev_classifier_wakes_developer_when_the_hub_drain_is_down():
 
 
 @pytest.mark.parametrize("event", ["DOWN", "ESCALATION", "RECOVERED"])
-def test_oncall_health_page_bypasses_the_drain_and_hub_wake(event):
+def test_oncall_health_page_bypasses_the_drain_and_wakes_developer_hub_session(event):
     data = {"route": "dev", "sender": {"addresses": ["alerts@dtcdev.click"]},
             "recipients": {"matched": ["dev@dtcdev.click"]}}
     subject = f"[oncall-down] {event} — Hetzner oncall inbox"
     classification = _classify(subject, data=data)
     assert classification == {"wake": True, "reason": "oncall_health_page", "deliver_oncall": False}
-    assert _decide(classification) == {"route": "webhook", "reason": "oncall_health_page",
-                                       "recipient": "", "refresh_needed": False}
+    assert _decide(classification) == {"route": "hub_session", "reason": "oncall_health_page",
+                                       "recipient": "agent:dev"}
+    assert _decide(classification, hub_configured=False) == {
+        "route": "none", "reason": "hub_wake_not_configured", "recipient": ""}
     assert not _classify(subject, data={**data, "sender": {"addresses": ["other@example.com"]}})["wake"]
     assert not _classify(subject, text="[DRILL]", data=data)["wake"]
 
@@ -879,18 +898,24 @@ def test_dev_payload_marks_principal_mail_for_the_hetzner_work_session():
     assert routine == {"from": "a@b", "subject": "S", "message_id": "<m@x>", "text": "T"}
 
 
-def _decide(classification, ingest=None):
+def _decide(classification, ingest=None, *, hub_configured=True):
     _, wf = _load("dev-mailbox")
     action = next(a for a in wf["actions"] if a.get("id") == "decide-grok-route")
     steps = {"classify-email": {"status": "completed", "output": {"result": classification}},
              "post-oncall-ingest": ingest or {"status": "completed", "output": {}}}
+    if hub_configured:
+        steps.update({
+            "get-hub-messages-url": {"status": "completed", "output": {"value": "https://hub.dtcdev.click/api/messages"}},
+            "get-hub-api-token": {"status": "completed", "output": {"value": "hub-token"}},
+            "get-hub-recipient": {"status": "completed", "output": {"value": "agent:dev"}},
+        })
     return run_code(action, {"connector": "email", "data": {}}, steps=steps)["result"]
 
 
 def test_decide_drill_alert_routes_nowhere():
     result = _decide({"wake": False, "reason": "drill_alert", "kind": "drill_alert"})
     assert result["route"] == "none"
-    assert _decide({"wake": True, "reason": "principal_mail", "principal": True})["route"] == "webhook"
+    assert _decide({"wake": True, "reason": "principal_mail", "principal": True})["route"] == "hub_session"
 
 
 def _principal_check(classification, decide, extra=None):
@@ -908,23 +933,30 @@ def _principal_check(classification, decide, extra=None):
 
 def test_principal_mail_routed_nowhere_alerts_dev_and_alexey():
     principal = {"wake": True, "reason": "principal_mail", "principal": True}
-    result = _principal_check(principal, ("none", "routine_oncall_only:routine_alert"))
+    result = _principal_check(principal, ("none", "hub_wake_not_configured"))
     assert result["alert"] is True
     assert "[dev-mail-undelivered]" in result["subject"]
     assert "route=none" in result["text"]
     assert result["work_handler"] == "hetzner_session"
     assert result["developer_wake"] == "not_delivered"
-    # Failed webhook leg also alerts; the ingest failure says no session was requested.
-    failed = _principal_check(principal, ("webhook",), {
-        "route.else.wake-webhook.then.post-webhook": {"status": "failed", "output": {}},
+    # Failed Hub session wake leg also alerts; the ingest failure says no session was requested.
+    failed = _principal_check(principal, ("hub_session",), {
+        "route.then.notify-hub-session": {"status": "skipped", "output": {}, "error": "HTTP 401"},
         "post-oncall-ingest": {"status": "failed", "output": {}, "error": "HTTP 503"}})
     assert failed["alert"] is True
     assert "NOT requested" in failed["text"]
     assert failed["work_handler"] == "none"
-    delivered = _principal_check(principal, ("webhook",), {
-        "route.else.wake-webhook.then.post-webhook": {"status": "completed", "output": {}}})
+    delivered = _principal_check(principal, ("hub_session",), {
+        "route.then.notify-hub-session": {"status": "completed", "output": {}}})
     assert delivered["alert"] is False
     assert delivered["developer_wake"] == "completed"
+    # Retried wake after hourly Hub token refresh also counts as delivered.
+    refreshed = _principal_check(principal, ("hub_session",), {
+        "route.then.notify-hub-session": {"status": "skipped", "output": {}, "error": "HTTP 401"},
+        "hub-token-rotate.then.store-hub-tokens.then.retry-notify-hub-session": {
+            "status": "completed", "output": {}}})
+    assert refreshed["alert"] is False
+    assert refreshed["developer_wake"] == "completed"
 
 
 def test_routine_mail_routed_nowhere_does_not_alert():
@@ -1047,12 +1079,13 @@ def test_mailbox_workflows_retry_failed_delivery_before_queue_redelivery(workflo
 ])
 def test_http_request_bearer_accepts_optional_bearer_prefix(token_value):
     _, wf = _load("dev-mailbox")
-    http_action = next(a for a in _iter_steps(wf) if a.get("id") == "post-webhook")
+    http_action = next(a for a in _iter_steps(wf) if a.get("id") == "post-oncall-ingest")
     event = {"connector": "email", "data": {}}
     steps = {
-        "get-url": {"status": "completed", "output": {"value": "https://example.invalid/hook"}},
-        "get-token": {"status": "completed", "output": {"value": token_value}},
-        "format-email": {"status": "completed", "output": {"result": {"hi": 1}}},
+        "get-oncall-url": {"status": "completed", "output": {"value": "https://example.invalid/hook"}},
+        "get-oncall-token": {"status": "completed", "output": {"value": token_value}},
+        "dev-payload": {"status": "completed", "output": {"result": {"hi": 1}}},
+        "oncall-delivery-id": {"status": "completed", "output": {"result": "a" * 64}},
     }
     captured = {}
     def mock_transport(method, url, headers=None, body=None, timeout=None):
@@ -1062,14 +1095,14 @@ def test_http_request_bearer_accepts_optional_bearer_prefix(token_value):
     assert captured["headers"]["authorization"] == "Bearer secret-token"
 
 
-@pytest.mark.parametrize("workflow_id,route", [
-    ("dev-mailbox", "dev"),
-    ("tofu-mailbox", "tofu"),
-    ("orin-mailbox", "orin"),
-    ("freelancer-mailbox", "freelancer"),
+@pytest.mark.parametrize("workflow_id,route,url_step,url_key,token_step,token_key", [
+    ("dev-mailbox", "dev", "get-oncall-url", "oncall_webhook_url", "get-oncall-token", "oncall_webhook_token"),
+    ("tofu-mailbox", "tofu", "get-url", "webhook_url", "get-token", "webhook_token"),
+    ("orin-mailbox", "orin", "get-url", "webhook_url", "get-token", "webhook_token"),
+    ("freelancer-mailbox", "freelancer", "get-url", "webhook_url", "get-token", "webhook_token"),
 ])
-def test_bot_mailbox_guard_missing_storage_keys(workflow_id, route):
-    """Unprovisioned webhook_url/webhook_token fail fast with a clear error.
+def test_bot_mailbox_guard_missing_storage_keys(workflow_id, route, url_step, url_key, token_step, token_key):
+    """Unprovisioned primary delivery URL/token fail fast with a clear error.
 
     Regression test for the EventDeadLetterAlarm: with the storage keys
     never set, storage_get returns "", and without this guard the workflow
@@ -1085,10 +1118,10 @@ def test_bot_mailbox_guard_missing_storage_keys(workflow_id, route):
         "data": {"from": "a@example.com", "subject": "hi", "body": {"text": "hi"}},
     }
     steps = {
-        "get-url": {"status": "completed", "output": {"key": "webhook_url", "value": "", "found": False}},
-        "get-token": {"status": "completed", "output": {"key": "webhook_token", "value": "", "found": False}},
+        url_step: {"status": "completed", "output": {"key": url_key, "value": "", "found": False}},
+        token_step: {"status": "completed", "output": {"key": token_key, "value": "", "found": False}},
     }
-    with pytest.raises(RuntimeError, match="webhook_url.*webhook_token"):
+    with pytest.raises(RuntimeError, match=f"{url_key}.*{token_key}"):
         run_code(code_action, event, steps=steps)
     # The error names this workflow so the operator knows which storage to set.
     try:
@@ -1097,14 +1130,14 @@ def test_bot_mailbox_guard_missing_storage_keys(workflow_id, route):
         assert workflow_id in str(exc)
 
 
-@pytest.mark.parametrize("workflow_id,route", [
-    ("dev-mailbox", "dev"),
-    ("tofu-mailbox", "tofu"),
-    ("orin-mailbox", "orin"),
-    ("freelancer-mailbox", "freelancer"),
+@pytest.mark.parametrize("workflow_id,route,url_step,url_key,token_step,token_key", [
+    ("dev-mailbox", "dev", "get-oncall-url", "oncall_webhook_url", "get-oncall-token", "oncall_webhook_token"),
+    ("tofu-mailbox", "tofu", "get-url", "webhook_url", "get-token", "webhook_token"),
+    ("orin-mailbox", "orin", "get-url", "webhook_url", "get-token", "webhook_token"),
+    ("freelancer-mailbox", "freelancer", "get-url", "webhook_url", "get-token", "webhook_token"),
 ])
 @pytest.mark.parametrize("bad_url", ["crsr_test-not-a-real-secret", "ftp://example.invalid/hook"])
-def test_bot_mailbox_guard_rejects_non_http_webhook_url(workflow_id, route, bad_url):
+def test_bot_mailbox_guard_rejects_non_http_webhook_url(workflow_id, route, url_step, url_key, token_step, token_key, bad_url):
     """A credential key or other scheme cannot reach the webhook URL slot."""
     _, wf = _load(workflow_id)
     code_action = next(a for a in wf["actions"] if a.get("type") == "code")
@@ -1114,25 +1147,17 @@ def test_bot_mailbox_guard_rejects_non_http_webhook_url(workflow_id, route, bad_
         "data": {"from": "a@example.com", "subject": "hi", "body": {"text": "hi"}},
     }
     steps = {
-        "get-url": {"status": "completed", "output": {"key": "webhook_url", "value": bad_url, "found": True}},
-        "get-token": {"status": "completed", "output": {"key": "webhook_token", "value": "test-token", "found": True}},
+        url_step: {"status": "completed", "output": {"key": url_key, "value": bad_url, "found": True}},
+        token_step: {"status": "completed", "output": {"key": token_key, "value": "test-token", "found": True}},
     }
-    with pytest.raises(RuntimeError, match="webhook_url.*http:// or https:// URL") as exc_info:
+    with pytest.raises(RuntimeError, match=f"{url_key}.*http:// or https:// URL") as exc_info:
         run_code(code_action, event, steps=steps)
     assert workflow_id in str(exc_info.value)
     assert bad_url not in str(exc_info.value)
 
 
 def test_dev_mailbox_guard_missing_storage_keys():
-    """Unprovisioned webhook_url/webhook_token fail fast with a clear error.
-
-    Regression test for the EventDeadLetterAlarm: with the storage keys
-    never set, storage_get returns "", and without this guard the workflow
-    POSTed to an empty URL — every dev@ email failed five redeliveries
-    into the DLQ. The guard names the missing keys so the failure notice
-    says what to provision.
-    """
-
+    """Unprovisioned oncall_webhook_url/oncall_webhook_token fail fast with a clear error."""
     from src.dapier.engine.actions.code import run_code
 
     wf_path = Path(__file__).parent.parent / "workflows/dev-mailbox.yaml"
@@ -1144,10 +1169,10 @@ def test_dev_mailbox_guard_missing_storage_keys():
         "data": {"from": "a@example.com", "subject": "hi", "body": {"text": "hi"}},
     }
     steps = {
-        "get-url": {"status": "completed", "output": {"key": "webhook_url", "value": "", "found": False}},
-        "get-token": {"status": "completed", "output": {"key": "webhook_token", "value": "", "found": False}},
+        "get-oncall-url": {"status": "completed", "output": {"key": "oncall_webhook_url", "value": "", "found": False}},
+        "get-oncall-token": {"status": "completed", "output": {"key": "oncall_webhook_token", "value": "", "found": False}},
     }
-    with pytest.raises(RuntimeError, match="webhook_url.*webhook_token"):
+    with pytest.raises(RuntimeError, match="oncall_webhook_url.*oncall_webhook_token"):
         run_code(code_action, event, steps=steps)
 
 
@@ -1164,8 +1189,8 @@ def test_dev_mailbox_guard_configured_keys_pass():
         "data": {"from": "a@example.com", "subject": "hi", "body": {"text": "hi"}},
     }
     steps = {
-        "get-url": {"status": "completed", "output": {"key": "webhook_url", "value": "https://example.invalid/hook", "found": True}},
-        "get-token": {"status": "completed", "output": {"key": "webhook_token", "value": "secret", "found": True}},
+        "get-oncall-url": {"status": "completed", "output": {"key": "oncall_webhook_url", "value": "https://example.invalid/hook", "found": True}},
+        "get-oncall-token": {"status": "completed", "output": {"key": "oncall_webhook_token", "value": "secret", "found": True}},
     }
     result = run_code(code_action, event, steps=steps)["result"]
     assert result["from"] == "a@example.com"
@@ -1179,13 +1204,14 @@ def test_http_request_empty_url_fails_fast():
 
     wf_path = Path(__file__).parent.parent / "workflows/dev-mailbox.yaml"
     wf = yaml.safe_load(wf_path.read_text())
-    http_action = next(a for a in _iter_steps(wf) if a.get("id") == "post-webhook")
+    http_action = next(a for a in _iter_steps(wf) if a.get("id") == "post-oncall-ingest")
 
     event = {"connector": "email", "data": {}}
     steps = {
-        "get-url": {"status": "completed", "output": {"value": ""}},
-        "get-token": {"status": "completed", "output": {"value": ""}},
-        "format-email": {"status": "completed", "output": {"result": {}}},
+        "get-oncall-url": {"status": "completed", "output": {"value": ""}},
+        "get-oncall-token": {"status": "completed", "output": {"value": ""}},
+        "dev-payload": {"status": "completed", "output": {"result": {}}},
+        "oncall-delivery-id": {"status": "completed", "output": {"result": "a" * 64}},
     }
     with pytest.raises(ValueError, match="non-empty url"):
         run_http_request(http_action, event, steps=steps)

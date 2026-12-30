@@ -33,8 +33,11 @@ from src.dapier.engine.logic_pkg.core import evaluate_rules, predicate_rules
 MAILBOXES = (
     ("orin-mailbox", "orin", "agent:orin"),
     ("tofu-mailbox", "tofu", "agent:tofu"),
-    ("dev-mailbox", "dev", "agent:dev"),
     ("freelancer-mailbox", "freelancer", "agent:freelancer"),
+)
+NOTIFY_MAILBOXES = (
+    *MAILBOXES,
+    ("dev-mailbox", "dev", "agent:dev"),
 )
 USAGE_BODY_BELOW = {
     "account": "grokbot", "provider": "grok", "remaining_percent": 0.7,
@@ -317,48 +320,41 @@ def test_decide_keeps_webhook_without_recipient(workflow_id, role, recipient):
     assert result["reason"] == "hub_fallback_not_configured"
 
 
-# --- dev-mailbox only: classifier gate and oncall-ingest fallback ------------
+# --- dev-mailbox only: retired wake-webhook, direct Hub wake + oncall ingest -
 
 
-def test_dev_decide_keeps_routine_alert_off_the_webhook():
-    """Routine alerts ride the oncall ingest only: no webhook, no Hub."""
+def test_dev_decide_keeps_routine_alert_off_hub_wake():
+    """Routine alerts ride the oncall ingest only: no Hub wake."""
     result = _decide("dev-mailbox", wake=False, check=("completed", USAGE_BODY_BELOW, ""))
     assert result == {"route": "none", "reason": "routine_oncall_only:routine_alert",
-                      "recipient": "", "refresh_needed": False}
+                      "recipient": ""}
 
 
-def test_dev_decide_wakes_on_classifier_flag():
+def test_dev_decide_wakes_hub_session_directly_on_classifier_flag():
+    """With the Grok Bot Cursor wake-webhook retired, dev-mailbox routes
+    all wake events directly to agent:dev regardless of GrokBot quota."""
     result = _decide("dev-mailbox", wake=True, check=("completed", USAGE_BODY_ABOVE, ""))
-    assert result["route"] == "webhook"
-    assert result["reason"] == "grokbot_above_threshold"
+    assert result == {"route": "hub_session", "reason": "principal_ping",
+                      "recipient": "agent:orin"}
+    unconfigured = _decide("dev-mailbox", wake=True, hub_keys=False)
+    assert unconfigured == {"route": "none", "reason": "hub_wake_not_configured",
+                            "recipient": ""}
 
 
-def test_dev_decide_falls_back_to_webhook_when_ingest_fails():
-    """A failed oncall ingest wakes the webhook regardless of classification
-    so the mail is never silently dropped."""
+def test_dev_decide_falls_back_to_hub_session_when_ingest_fails():
+    """A failed oncall ingest wakes agent:dev via Hub regardless of
+    classification so non-drill mail is never silently dropped."""
     result = _decide("dev-mailbox", wake=False, ingest_status="failed",
-                     ingest_error="http_request returned HTTP 503",
-                     check=("completed", USAGE_BODY_BELOW, ""))
-    assert result == {"route": "webhook", "reason": "oncall_ingest_failed_fallback",
-                      "recipient": "", "refresh_needed": False}
+                     ingest_error="http_request returned HTTP 503")
+    assert result == {"route": "hub_session", "reason": "oncall_ingest_failed_fallback",
+                      "recipient": "agent:orin"}
 
 
 def test_dev_decide_treats_ingest_409_duplicate_as_delivered():
     result = _decide("dev-mailbox", wake=False, ingest_status="failed",
-                     ingest_error="http_request returned HTTP 409",
-                     check=("completed", USAGE_BODY_BELOW, ""))
+                     ingest_error="http_request returned HTTP 409")
     assert result == {"route": "none", "reason": "routine_oncall_only:routine_alert",
-                      "recipient": "", "refresh_needed": False}
-
-
-def test_dev_decide_ingest_failure_does_not_mask_wake_route():
-    """Even on ingest failure the usage evidence is ignored — the fallback
-    goes straight to the webhook instead of the sticky Hub session."""
-    result = _decide("dev-mailbox", wake=True, ingest_status="failed",
-                     ingest_error="http_request returned HTTP 503",
-                     check=("completed", USAGE_BODY_BELOW, ""))
-    assert result["route"] == "webhook"
-    assert result["reason"] == "oncall_ingest_failed_fallback"
+                      "recipient": ""}
 
 
 # --- delivery: usage GET, sticky-session POST, token refresh -----------------
@@ -383,7 +379,7 @@ def test_usage_check_requests_hub_export(workflow_id, role, recipient):
     assert result["status"] == 200
 
 
-@pytest.mark.parametrize("workflow_id,role,recipient", MAILBOXES)
+@pytest.mark.parametrize("workflow_id,role,recipient", NOTIFY_MAILBOXES)
 def test_notify_posts_to_role_sticky_session(workflow_id, role, recipient):
     wf = _load(workflow_id)
     notify = _one(wf, "notify-hub-session")
@@ -627,17 +623,18 @@ def test_chain_refresh_failure_keeps_webhook_and_old_tokens(workflow_id):
     assert step_outputs["route"]["output"]["branch"] == "else"
 
 
-def test_dev_chain_diverts_but_always_ingests_oncall():
+def test_dev_chain_wakes_hub_session_and_always_ingests_oncall():
     storage = {**FULL_STORAGE, "hub_recipient": "agent:dev",
                "oncall_webhook_url": "https://hub.dtcdev.click/webhooks/oncall",
                "oncall_webhook_token": "oncall-token"}
     stop, step_outputs, calls, store = _run_chain(
-        "dev-mailbox", storage, _usage_ok(USAGE_BODY_BELOW),
+        "dev-mailbox", storage, _usage_ok(USAGE_BODY_ABOVE),
         subject="[principal-ping] Hub could not recover intake 82ce8bb6")
     assert stop is None
     assert step_outputs["route"]["output"]["branch"] == "then"
     urls = [c["url"] for c in calls]
     assert "https://bot.example.invalid/hook" not in urls
+    assert "https://hub.dtcdev.click/api/quota/grokbot" not in urls
     assert urls.count("https://hub.dtcdev.click/webhooks/oncall") == 1
     assert urls.count("https://hub.dtcdev.click/api/messages") == 1
     oncall = next(c for c in calls if c["url"] == "https://hub.dtcdev.click/webhooks/oncall")
@@ -646,26 +643,122 @@ def test_dev_chain_diverts_but_always_ingests_oncall():
     assert step_outputs["verify-delivery"]["output"]["result"]["routed_to"] == "hub_session"
 
 
-def test_dev_chain_webhook_route_when_usage_fine():
+def test_dev_chain_rotates_expired_hub_bearer_and_delivers_in_same_run():
+    """When notify-hub-session hits HTTP 401, dev-mailbox refreshes the
+    bearer, stores the fresh pair, and retries notify-hub-session in the
+    same run without touching the retired Grok Bot webhook."""
     storage = {**FULL_STORAGE, "hub_recipient": "agent:dev",
                "oncall_webhook_url": "https://hub.dtcdev.click/webhooks/oncall",
                "oncall_webhook_token": "oncall-token"}
+
+    def transport(method, url, headers=None, body=None):
+        if url.endswith("/api/messages"):
+            if (headers or {}).get("authorization") == "Bearer fresh-access":
+                return 200, b'{"id": "msg-fresh"}', {"content-type": "application/json"}
+            return 401, b'{"error": "token_expired"}', {"content-type": "application/json"}
+        if url.endswith("/api/token/refresh"):
+            return 200, json.dumps(REFRESH_RESPONSE).encode("utf-8"), {"content-type": "application/json"}
+        return 202, b'{"accepted": true}', {"content-type": "application/json"}
+
     stop, step_outputs, calls, store = _run_chain(
-        "dev-mailbox", storage, _usage_ok(USAGE_BODY_ABOVE),
-        subject="[principal-ping] Hub could not recover intake 82ce8bb6")
+        "dev-mailbox", storage, transport,
+        subject="[principal-ping] Hub credential rotation check")
     assert stop is None
-    assert step_outputs["route"]["output"]["branch"] == "else"
-    assert step_outputs["route.else.wake-webhook"]["output"]["branch"] == "then"
     urls = [c["url"] for c in calls]
-    assert urls.count("https://bot.example.invalid/hook") == 1
+    assert "https://bot.example.invalid/hook" not in urls
     assert urls.count("https://hub.dtcdev.click/webhooks/oncall") == 1
+    assert urls.count("https://hub.dtcdev.click/api/token/refresh") == 1
+    assert urls.count("https://hub.dtcdev.click/api/messages") == 2
+    assert store["hub_api_token"] == "fresh-access"
+    assert store["hub_refresh_token"] == "fresh-refresh"
     assert step_outputs["verify-delivery"]["status"] == "completed"
-    assert step_outputs["verify-delivery"]["output"]["result"]["routed_to"] == "webhook"
+    assert step_outputs["verify-delivery"]["output"]["result"]["developer_wake"] == "completed"
+
+
+def test_dev_chain_oncall_health_page_completes_without_wake_webhook():
+    """Regression for run dev-mailbox:73b34cb8c97f14aaafe20773def61dfd3b4edb68243a1c895b2ad70c4605273b:
+    [oncall-down] pages from alerts@dtcdev.click skip oncall ingest, never
+    call the retired Grok Bot wake-webhook, and complete cleanly both when
+    Hub accepts the wake and when the stored Hub grant is expired (401)."""
+    wf = _load("dev-mailbox")
+    store = {**FULL_STORAGE, "hub_recipient": "agent:dev",
+             "oncall_webhook_url": "https://hub.dtcdev.click/webhooks/oncall",
+             "oncall_webhook_token": "oncall-token"}
+    event = {
+        "connector": "email",
+        "data": {
+            "route": "dev",
+            "from": "alerts@dtcdev.click",
+            "to": "dev@dtcdev.click",
+            "sender": {"header": "alerts@dtcdev.click", "addresses": ["alerts@dtcdev.click"]},
+            "recipients": {"to": "dev@dtcdev.click", "addresses": ["dev@dtcdev.click"],
+                           "matched": ["dev@dtcdev.click"]},
+            "subject": "[oncall-down] RECOVERED — Hetzner oncall inbox",
+            "date": "2026-12-30T04:10:02+00:00",
+            "message_id": "<010001a2c5240641@email.amazonses.com>",
+            "body": {"text": "An observed inbox item moved into processed/ and health stayed green for five minutes."},
+            "attachments": [],
+        },
+    }
+
+    def _exec(http_fn):
+        calls = []
+        local_store = dict(store)
+
+        def transport(method, url, headers=None, body=None, timeout=None):
+            calls.append({"method": method, "url": url, "headers": headers, "body": body})
+            return http_fn(method, url, headers, body)
+
+        def run_action(step, ev, workflow_id, steps=None):
+            kind = step.get("type")
+            if kind == "storage_get":
+                key = step.get("key")
+                return {"key": key, "value": local_store.get(key, ""), "found": key in local_store}
+            if kind == "storage_set":
+                from src.dapier.engine.actions.templating import render
+                key = step.get("key")
+                local_store[key] = render(step.get("value"), ev, steps)
+                return {"key": key, "stored": True}
+            if kind == "code":
+                return run_code(step, ev, steps=steps)
+            if kind == "http_request":
+                return run_http_request(step, ev, steps=steps, transport=transport)
+            raise AssertionError(kind)
+
+        outputs = {}
+        stop = run_chain("dev-mailbox", wf["actions"], event, run_action, step_outputs=outputs)
+        return stop, outputs, calls
+
+    # Case 1: Hub accepts POST /api/messages -> agent:dev woken, completed.
+    stop, outputs, calls = _exec(lambda m, u, h, b: (200, b'{"id": "m1"}', {"content-type": "application/json"}))
+    assert stop is None
+    urls = [c["url"] for c in calls]
+    assert "https://bot.example.invalid/hook" not in urls
+    assert "https://hub.dtcdev.click/webhooks/oncall" not in urls
+    assert urls == ["https://hub.dtcdev.click/api/messages"]
+    assert outputs["verify-delivery"]["output"]["result"] == {
+        "routed_to": "hub_session",
+        "decide_reason": "oncall_health_page",
+        "oncall_ingest": "skipped",
+        "work_handler": "",
+        "developer_wake": "completed",
+    }
+
+    # Case 2: Both Hub bearer and refresh token return 401 -> rejected wake recorded, completed.
+    stop, outputs, calls = _exec(lambda m, u, h, b: (401, b'{"error": "expired"}', {"content-type": "application/json"}))
+    assert stop is None
+    urls = [c["url"] for c in calls]
+    assert "https://bot.example.invalid/hook" not in urls
+    assert "https://hub.dtcdev.click/webhooks/oncall" not in urls
+    assert urls == ["https://hub.dtcdev.click/api/messages", "https://hub.dtcdev.click/api/token/refresh"]
+    assert outputs["verify-delivery"]["status"] == "completed"
+    assert outputs["verify-delivery"]["output"]["result"]["oncall_ingest"] == "skipped"
+    assert "HTTP 401" in outputs["verify-delivery"]["output"]["result"]["developer_wake"]
 
 
 def test_dev_chain_routine_alert_ingests_oncall_only():
-    """A routine alert never wakes the Developer webhook nor Hub: it rides
-    the direct oncall ingest and the run completes."""
+    """A routine alert never wakes Developer on Hub: it rides the direct
+    oncall ingest and the run completes."""
     storage = {**FULL_STORAGE, "hub_recipient": "agent:dev",
                "oncall_webhook_url": "https://hub.dtcdev.click/webhooks/oncall",
                "oncall_webhook_token": "oncall-token"}
@@ -674,14 +767,10 @@ def test_dev_chain_routine_alert_ingests_oncall_only():
         subject="[infra] production release follower failed")
     assert stop is None
     assert step_outputs["route"]["output"]["branch"] == "else"
-    assert step_outputs["route.else.wake-webhook"]["output"]["branch"] == "else"
     urls = [c["url"] for c in calls]
     assert "https://bot.example.invalid/hook" not in urls
     assert "https://hub.dtcdev.click/api/messages" not in urls
-    # No GrokBot usage read either: a routine run never touches Hub, so an
-    # expired Hub bearer cannot stamp it with an HTTP 401.
     assert "https://hub.dtcdev.click/api/quota/grokbot" not in urls
-    assert step_outputs["grok-fallback-armed"]["output"]["branch"] == "else"
     assert urls.count("https://hub.dtcdev.click/webhooks/oncall") == 1
     assert step_outputs["verify-delivery"]["status"] == "completed"
     assert step_outputs["verify-delivery"]["output"]["result"]["routed_to"] == "none"
@@ -689,10 +778,10 @@ def test_dev_chain_routine_alert_ingests_oncall_only():
         "routine_oncall_only:routine_alert"
 
 
-def test_dev_chain_ingest_failure_falls_back_to_webhook_and_fails_loud():
+def test_dev_chain_ingest_failure_falls_back_to_hub_session_and_fails_loud():
     """Hub2 oncall ingest returning 503 must not silently drop the mail:
-    the Developer webhook is woken as a fallback, and the run still fails
-    so Dapier retries and the failure notice reaches dev@."""
+    agent:dev is woken via Hub as a fallback, and the run still fails so
+    Dapier retries and the failure notice reaches dev@."""
     wf = _load("dev-mailbox")
     calls = []
     store = {**FULL_STORAGE, "hub_recipient": "agent:dev",
@@ -730,10 +819,11 @@ def test_dev_chain_ingest_failure_falls_back_to_webhook_and_fails_loud():
         run_chain("dev-mailbox", wf["actions"], event, run_action, step_outputs=step_outputs)
     assert step_outputs["decide-grok-route"]["output"]["result"]["reason"] == \
         "oncall_ingest_failed_fallback"
-    assert step_outputs["route.else.wake-webhook"]["output"]["branch"] == "then"
-    assert step_outputs["route.else.wake-webhook.then.post-webhook"]["status"] == "completed"
+    assert step_outputs["route"]["output"]["branch"] == "then"
+    assert step_outputs["route.then.notify-hub-session"]["status"] == "completed"
     urls = [c["url"] for c in calls]
-    assert urls.count("https://bot.example.invalid/hook") == 1
+    assert "https://bot.example.invalid/hook" not in urls
+    assert urls.count("https://hub.dtcdev.click/api/messages") == 1
     assert urls.count("https://hub.dtcdev.click/webhooks/oncall") == 1
 
 
@@ -746,18 +836,9 @@ def _dev_storage():
             "oncall_webhook_token": "oncall-token"}
 
 
-def test_dev_chain_bot_msg_webhook_route_when_usage_fine():
+def test_dev_chain_bot_msg_routes_to_hub_session_without_cursor_webhook():
     stop, step_outputs, calls, store = _run_chain(
         "dev-mailbox", _dev_storage(), _usage_ok(USAGE_BODY_ABOVE), subject=BOT_MSG_SUBJECT)
-    assert stop is None
-    urls = [c["url"] for c in calls]
-    assert urls.count("https://bot.example.invalid/hook") == 1
-    assert step_outputs["verify-delivery"]["output"]["result"]["routed_to"] == "webhook"
-
-
-def test_dev_chain_bot_msg_diverts_to_hub_session_when_grok_below_threshold():
-    stop, step_outputs, calls, store = _run_chain(
-        "dev-mailbox", _dev_storage(), _usage_ok(USAGE_BODY_BELOW), subject=BOT_MSG_SUBJECT)
     assert stop is None
     urls = [c["url"] for c in calls]
     assert "https://bot.example.invalid/hook" not in urls
