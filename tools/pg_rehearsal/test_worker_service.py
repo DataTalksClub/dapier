@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import signal
 import socket
+import threading
 import time
 from types import SimpleNamespace
 import uuid
@@ -17,11 +18,14 @@ import botocore.session
 import pytest
 
 pytest.importorskip("psycopg")
+from psycopg import OperationalError
 from psycopg.errors import InsufficientPrivilege
 from psycopg.types.json import Jsonb
 
-from tools.pg_rehearsal import worker_service as service
-from tools.pg_rehearsal.bridge import SqsBridge
+from src.dapier.postgres import worker as service
+from src.dapier.postgres import Steady
+from src.dapier.postgres.bridge import SqsBridge, serve
+from tools.pg_rehearsal import staging
 from tools.pg_rehearsal.scratch import allow_owner_to_send
 from src.dapier.postgres.table import PgDynamo
 
@@ -165,7 +169,7 @@ def expire():
 
 @contextmanager
 def local_supervisor(tmp_path, **options):
-    supervisor = service.Supervisor(health_file=tmp_path / "health.json", adapter=ADAPTER, **options)
+    supervisor = staging.supervisor(health_file=tmp_path / "health.json", adapter=ADAPTER, **options)
     try:
         yield supervisor
     finally:
@@ -178,7 +182,7 @@ def remote_supervisor(tmp_path, **options):
     pid = os.fork()
     if pid == 0:
         try:
-            service.Supervisor(health_file=tmp_path / "health.json", adapter=ADAPTER,
+            staging.supervisor(health_file=tmp_path / "health.json", adapter=ADAPTER,
                                interval=0.02, **options).run()
         except BaseException:
             os._exit(1)
@@ -298,7 +302,7 @@ class FakeBridgeQueue:
         self.deleted = False
 
     def get_queue_attributes(self, **kwargs):
-        return {"Attributes": {"QueueArn": service.QUEUE_ARN}}
+        return {"Attributes": {"QueueArn": staging.QUEUE_ARN}}
 
     def receive_message(self, **kwargs):
         return {"Messages": [{
@@ -447,3 +451,50 @@ def test_sqs_shape():
         "attributes": {"SenderId": "role:fixture", "SentTimestamp": "44", "ApproximateReceiveCount": "3"},
         "messageAttributes": {"retry_attempt": {"dataType": "Number", "stringValue": "1"}},
     }]}
+
+
+def test_a_lost_database_neither_stops_the_worker_nor_repeats_a_job(database, tmp_path, monkeypatch):
+    publish("webhook-fixture", "webhook", "request")
+    send("quick", behavior="short")
+    away, connect = tmp_path / "away", service.connect
+
+    def sometimes():
+        if away.exists():
+            raise OperationalError("fixture outage")
+        return connect()
+
+    monkeypatch.setattr(service, "connect", sometimes)
+    with remote_supervisor(tmp_path, jobs=2) as pid:
+        wait_until(lambda: query("SELECT count(*) FROM service_attempts") == [(1,)])
+        away.touch()  # The job holds its connection. The supervisor cannot settle it now.
+        time.sleep(1.5)
+        assert os.waitpid(pid, os.WNOHANG) == (0, 0)
+        away.unlink()
+        wait_until(lambda: states() == {"done": 1})
+    assert effects() == {"quick": 1} and query("SELECT receive_count FROM dapier_v1.queue_messages") == [(1,)]
+
+
+def test_a_job_opens_a_dropped_connection_again(database):
+    steady = Steady(service.connect)
+    with steady.connection() as first, steady.connection() as nested:
+        assert first is nested
+        lost = first.info.backend_pid
+    query("SELECT pg_terminate_backend(%s)", lost)
+    time.sleep(0.2)
+    steady.used -= 60
+    with steady.connection() as second:
+        assert second.execute("SELECT pg_backend_pid()").fetchone()[0] != lost
+
+
+def test_the_bridge_goes_on_after_errors_and_stops_when_told():
+    stop, polls = threading.Event(), []
+
+    def poll():
+        polls.append(1)
+        if len(polls) < 3:
+            raise OperationalError("fixture outage")
+        stop.set()
+
+    opened = []
+    serve(lambda: opened.append(1) or SimpleNamespace(poll_once=poll), stop, pause=0.01)
+    assert (len(opened), len(polls)) == (1, 3)

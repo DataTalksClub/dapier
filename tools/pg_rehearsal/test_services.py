@@ -25,7 +25,8 @@ from src.dapier.postgres.jobs import CleanUp, Runner
 from src.dapier.postgres.table import KEYS
 from src.dapier.triggers import hook_triggers
 from src.dapier.triggers.published_workflows import publish
-from tools.pg_rehearsal import worker_service
+from src.dapier.postgres import worker
+from tools.pg_rehearsal import staging
 from tools.pg_rehearsal.scratch import ROLES, install_access, restricted
 
 DATABASE = "dapier_api_rehearsal_db"
@@ -90,8 +91,8 @@ def wait_for(found, process=None, timeout=20):
 
 def work(tmp_path, done, service="worker", **options):
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(worker_service, "connect", as_role(service))
-        supervisor = worker_service.Supervisor(health_file=tmp_path / "health.json",
+        patch.setattr(worker, "connect", as_role(service))
+        supervisor = staging.supervisor(health_file=tmp_path / "health.json",
                                                adapter="tools.pg_rehearsal.test_worker_service", **options)
         try:
             wait_for(lambda: supervisor.step() or (done() and not supervisor.active))
@@ -291,7 +292,7 @@ def test_each_service_reaches_only_its_own_queue(database):
 
 
 def test_the_dropbox_resolver_and_the_bridge_work_under_their_roles(database, tmp_path):
-    from tools.pg_rehearsal.bridge import SqsBridge
+    from src.dapier.postgres.bridge import SqsBridge
     from tools.pg_rehearsal.test_worker_service import FakeBridgeQueue
 
     for queue in ("DropboxQueue", "EventQueue"):

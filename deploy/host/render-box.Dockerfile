@@ -3,6 +3,6 @@ ARG RENDERER
 FROM ${RENDERER}
 WORKDIR /box
 COPY src/dapier/engine/rpc_socket.py src/dapier/engine/rpc_socket.py
-COPY tools/pg_rehearsal/render_box.py tools/pg_rehearsal/render_box.py
+COPY src/dapier/render_box.py src/dapier/render_box.py
 ENV PYTHONPATH=/box HOME=/tmp
-ENTRYPOINT ["python", "-m", "tools.pg_rehearsal.render_box"]
+ENTRYPOINT ["python", "-m", "src.dapier.render_box"]

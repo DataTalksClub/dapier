@@ -91,7 +91,7 @@ def test_no_module_sends_to_the_queue_itself():
     root = Path(__file__).parent.parent
     files = [*(root / "src").rglob("*.py"), *(root / "plugins").rglob("*.py")]
     assert [str(path.relative_to(root)) for path in files
-            if "tests" not in path.parts and path != root / "src/dapier/store.py"
+            if "tests" not in path.parts and path not in (root / "src/dapier/store.py", root / "src/dapier/postgres/bridge.py")
             and re.search(r"""client\(\s*["']sqs""", path.read_text(encoding="utf-8"))] == []
 
 

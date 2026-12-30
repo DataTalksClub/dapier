@@ -16,7 +16,7 @@ from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
 
 from ..triggers import schedule_times
-from . import connect
+from . import connect, log_to_stderr
 from .table import decode_item
 
 logger = logging.getLogger(__name__)
@@ -188,7 +188,7 @@ def serve(stop, *, interval=5, cron_window=timedelta(minutes=15), connect=connec
 
 def until_stopped(run):
     """Run a service loop until SIGTERM or SIGINT."""
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    log_to_stderr()
     stop = threading.Event()
     for name in (signal.SIGTERM, signal.SIGINT):
         signal.signal(name, lambda *_: stop.set())

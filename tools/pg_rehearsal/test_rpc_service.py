@@ -20,7 +20,8 @@ from src.dapier import store
 from src.dapier.connections import credentials
 from src.dapier.connectors import ai
 from src.dapier.engine import rpc_socket, runtime_rpc
-from tools.pg_rehearsal import rpc_service, worker_service
+from src.dapier.postgres import worker, worker_calls
+from tools.pg_rehearsal import staging
 from tools.pg_rehearsal.scratch import install_access
 from src.dapier.postgres.credentials import CredentialDynamo, create_key_file, load_codec
 
@@ -67,9 +68,9 @@ def codec(tmp_path, monkeypatch):
         pytest.skip("load the dedicated service rehearsal database environment")
     create_key_file(tmp_path / "keys", "k1")
     codec = load_codec(tmp_path / "keys")
-    with worker_service.connect() as connection:
+    with worker.connect() as connection:
         connection.execute("DELETE FROM dapier_v1.items")
-    dynamo = CredentialDynamo(worker_service.connect, codec)
+    dynamo = CredentialDynamo(worker.connect, codec)
     monkeypatch.setenv("DAPIER_STORE", "postgres")
     monkeypatch.setattr(store, "_factory", None)
     store.use(dynamo)
@@ -92,12 +93,12 @@ def start(codec, tmp_path, monkeypatch):
     pids = []
 
     def run(**options):
-        listener = rpc_service.listen(path)
+        listener = worker_calls.listen(path)
         options = {"allowed_uids": [os.getuid()], "adapter": ADAPTER, "codec": codec, **options}
         pid = os.fork()
         if pid == 0:
             try:
-                rpc_service.RpcService(listener, **options).run()
+                staging.calls(listener, **options).run()
             except BaseException:
                 os._exit(1)
             os._exit(0)
@@ -134,7 +135,7 @@ def test_the_api_reaches_the_worker_for_all_three_operations(start):
     assert result["ok"] and result["reply"].startswith("echo")
     token, info = plugin.issue_token(connection, CONFIG)
     assert token == BEARER and info["provider_account_id"] == "workspace"
-    with worker_service.connect() as database:
+    with worker.connect() as database:
         stored, = database.execute("SELECT string_agg(item::text, '') FROM dapier_v1.items").fetchone()
     assert JWT not in stored and BEARER not in stored and "federation_rule_id" not in stored
 
@@ -146,7 +147,7 @@ def test_the_api_reaches_the_worker_for_all_three_operations(start):
 ])
 def test_only_the_three_operations_are_accepted(start, event):
     start()
-    assert raw(event) == rpc_service.UNKNOWN
+    assert raw(event) == worker_calls.UNKNOWN
 
 
 def test_another_user_gets_no_answer(start):
@@ -182,16 +183,16 @@ def test_requests_wait_for_a_free_slot_and_a_stop_drains(start):
 
 def test_the_socket_is_private_and_never_taken_from_a_live_service(tmp_path):
     path = tmp_path / "rpc"
-    first = rpc_service.listen(path)
+    first = worker_calls.listen(path)
     assert path.stat().st_mode & 0o777 == 0o660
     with pytest.raises(RuntimeError, match="running"):
-        rpc_service.listen(path)
+        worker_calls.listen(path)
     first.close()
-    rpc_service.listen(path).close()
+    worker_calls.listen(path).close()
     path.unlink()
     path.write_text("a file")
     with pytest.raises(RuntimeError, match="not a socket"):
-        rpc_service.listen(path)
+        worker_calls.listen(path)
     assert path.read_text() == "a file"
 
 
@@ -201,16 +202,16 @@ def test_an_oversized_request_is_refused_before_it_is_read(start):
         connection.settimeout(10)
         connection.connect(os.environ["WORKER_RPC_SOCKET"])
         connection.sendall(rpc_socket.LENGTH.pack(rpc_socket.MAX_BYTES + 1))
-        assert json.loads(rpc_socket.receive(connection)) == rpc_service.FAILED
+        assert json.loads(rpc_socket.receive(connection)) == worker_calls.FAILED
 
 
 def command(module, *options, **environment):
-    return subprocess.Popen([sys.executable, "-m", f"tools.pg_rehearsal.{module}", *map(str, options)],
+    return subprocess.Popen([sys.executable, "-m", "tools.pg_rehearsal.staging", module, "--adapter", ADAPTER, *map(str, options)],
                             env={**os.environ, **environment}, stderr=subprocess.PIPE, text=True)
 
 
 def test_the_real_command_serves_under_the_restricted_database_role(codec, tmp_path, monkeypatch):
-    with worker_service.connect() as database:
+    with worker.connect() as database:
         if database.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (WORKER,)).fetchone() is None:
             pytest.skip("requires the worker rehearsal role")
         for name in ("service.sql", "expiry.sql"):
@@ -218,8 +219,8 @@ def test_the_real_command_serves_under_the_restricted_database_role(codec, tmp_p
         install_access(database, "worker")
     path = tmp_path / "rpc"
     monkeypatch.setenv("WORKER_RPC_SOCKET", str(path))
-    process = command("rpc_service", "--socket", path, "--allow-uid", os.getuid(), "--key-file", tmp_path / "keys",
-                      "--adapter", ADAPTER, PGOPTIONS=f"-c role={WORKER}")
+    process = command("worker_calls", "--socket", path, "--allow-uid", os.getuid(), "--key-file", tmp_path / "keys",
+                      PGOPTIONS=f"-c role={WORKER}")
     try:
         deadline = time.monotonic() + 20
         while not path.exists() and process.poll() is None and time.monotonic() < deadline:
@@ -233,11 +234,11 @@ def test_the_real_command_serves_under_the_restricted_database_role(codec, tmp_p
         process.communicate()
 
 
-@pytest.mark.parametrize("module", ["rpc_service", "worker_service"])
+@pytest.mark.parametrize("module", ["worker_calls", "worker"])
 def test_a_wrong_key_stops_the_service_at_start(codec, tmp_path, module):
     create_key_file(tmp_path / "other", "k1")
-    options = {"rpc_service": ["--socket", tmp_path / "rpc", "--allow-uid", os.getuid()],
-               "worker_service": ["--health-file", tmp_path / "health.json"]}[module]
+    options = {"worker_calls": ["--socket", tmp_path / "rpc", "--allow-uid", os.getuid()],
+               "worker": ["--health-file", tmp_path / "health.json"]}[module]
     process = command(module, "--key-file", tmp_path / "other", *options)
     try:
         _, errors = process.communicate(timeout=30)

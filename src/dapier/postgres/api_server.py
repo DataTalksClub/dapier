@@ -1,11 +1,10 @@
 """The API service of a host: ``api.server`` with the tables and queue in PostgreSQL."""
 
 import argparse
-import logging
 from pathlib import Path
 
 from ..api import server
-from . import install, open_key_file, pool
+from . import install, log_to_stderr, open_key_file, pool
 from .credentials import KeyFileError
 
 
@@ -29,7 +28,7 @@ def main():
     parser.add_argument("--processes", type=int, default=8)
     parser.add_argument("--seconds", type=float, default=30, help="time limit of one request, 30 on Lambda")
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    log_to_stderr()
     try:
         codec = open_key_file(args.key_file)
     except KeyFileError as error:

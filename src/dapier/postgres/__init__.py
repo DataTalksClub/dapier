@@ -4,10 +4,14 @@ A service calls ``install`` before it serves anything. The Lambda functions neve
 import this package and do not ship its driver (extra ``postgres``).
 """
 
+from contextlib import contextmanager
+import logging
 import os
 import re
+import time
 
 import psycopg
+from psycopg.pq import TransactionStatus
 
 from .. import store
 from .credentials import CredentialDynamo, check, load_codec
@@ -33,6 +37,37 @@ def pool(size):
     # The check costs one round trip and replaces a connection the server has dropped.
     return ConnectionPool(kwargs=_settings(), min_size=1, max_size=size, timeout=5, open=True,
                           check=ConnectionPool.check_connection)
+
+
+class Steady:
+    """One connection for the whole of a job, opened again if the database dropped it."""
+
+    def __init__(self, connect, idle=15):
+        self.connect, self.idle = connect, idle
+        self.opened, self.used = None, 0
+
+    @contextmanager
+    def connection(self):
+        held = self.opened
+        if held and not held.closed and time.monotonic() - self.used > self.idle \
+                and held.info.transaction_status == TransactionStatus.IDLE:
+            try:
+                held.execute("SELECT 1")
+            except psycopg.Error:
+                held.close()
+        if held is None or held.closed:
+            self.opened = self.connect()
+        try:
+            yield self.opened
+        finally:
+            self.used = time.monotonic()
+
+
+def log_to_stderr():
+    """The services' own lines, and the application's from WARNING up, as on Lambda."""
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(message)s")
+    for name in (__name__, "__main__", "src.dapier.api.server"):
+        logging.getLogger(name).setLevel(logging.INFO)
 
 
 def setting(source):

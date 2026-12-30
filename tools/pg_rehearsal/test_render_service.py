@@ -24,7 +24,9 @@ from src.dapier.connectors import ingress
 from src.dapier.engine import rpc_socket
 from src.dapier.engine.actions.render import run_render_job
 from src.dapier.postgres.queue import PgQueue
-from tools.pg_rehearsal import render_box, render_service, worker_service
+from src.dapier import render_box
+from src.dapier.postgres import render_worker, worker as service
+from tools.pg_rehearsal import staging
 from tools.pg_rehearsal.scratch import allow_owner_to_send
 
 ADAPTER = "tools.pg_rehearsal.test_render_service"
@@ -68,7 +70,7 @@ def install(_connection):
 
 
 def query(statement, *params):
-    with worker_service.connect() as connection:
+    with service.connect() as connection:
         cursor = connection.execute(statement, params or None)
         return cursor.fetchall() if cursor.description else None
 
@@ -80,7 +82,7 @@ def files(tmp_path, monkeypatch):
         pytest.skip("load the dedicated service rehearsal database environment")
     if not query("SELECT 1 FROM pg_roles WHERE rolname=%s", RENDER):
         pytest.skip("requires the render rehearsal role")
-    with worker_service.connect() as connection:
+    with service.connect() as connection:
         connection.execute(f"SET dapier.render_role = '{RENDER}'")
         for name in ("service", "render"):
             connection.execute((HERE / f"{name}.sql").read_text())
@@ -118,7 +120,7 @@ def pdf(options, html):
 
 def submit(monkeypatch, files, event_id="evt:1", html="<p>Receipt 42</p>"):
     """Dapier's real action, with the queue in PostgreSQL."""
-    with worker_service.connect() as connection:
+    with service.connect() as connection:
         allow_owner_to_send(connection)
         with monkeypatch.context() as patch:
             patch.setattr(boto3, "client", lambda name: {"s3": files}[name])
@@ -131,28 +133,28 @@ def submit(monkeypatch, files, event_id="evt:1", html="<p>Receipt 42</p>"):
 
 def supervisor(tmp_path, box, monkeypatch, **options):
     # Every connection of the supervisor and its jobs uses the restricted role.
-    real = worker_service.connect
+    real = service.connect
 
     def restricted():
         connection = real()
         connection.execute(f"SET ROLE {RENDER}")
         return connection
 
-    monkeypatch.setattr(worker_service, "connect", restricted)
-    monkeypatch.setattr(render_service, "connect", restricted)
-    result = render_service.RenderSupervisor(box=box, adapter=ADAPTER, health_file=tmp_path / "health.json", **options)
-    monkeypatch.setattr(worker_service, "connect", real)
+    monkeypatch.setattr(service, "connect", restricted)
+    monkeypatch.setattr(render_worker, "connect", restricted)
+    result = staging.renderer(box=box, adapter=ADAPTER, health_file=tmp_path / "health.json", **options)
+    monkeypatch.setattr(service, "connect", real)
     result.restricted = restricted
     return result
 
 
 def run_until(worker, monkeypatch, done, timeout=15):
-    real = worker_service.connect
+    real = service.connect
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        monkeypatch.setattr(worker_service, "connect", worker.restricted)
+        monkeypatch.setattr(service, "connect", worker.restricted)
         worker.step()
-        monkeypatch.setattr(worker_service, "connect", real)
+        monkeypatch.setattr(service, "connect", real)
         if done():
             return
         time.sleep(0.02)
@@ -262,7 +264,7 @@ def test_the_render_role_sees_no_table_and_no_other_queue(files, monkeypatch):
     query("SELECT dapier_v1.queue_send('EventQueue','{}','{}',0,NULL,'{}')")
     event_id, token = query("SELECT id, lease_token FROM dapier_v1.queue_claim('EventQueue', 1)")[0]
     done = json.dumps({"schema": "html-renderer.completed.v1"})
-    with worker_service.connect() as connection:
+    with service.connect() as connection:
         connection.execute(f"SET ROLE {RENDER}")
         for statement in ("SELECT * FROM dapier_v1.items", "SELECT * FROM dapier_v1.queue_messages",
                           "SELECT * FROM dapier_v1.queue_claim('EventQueue', 1)",
@@ -303,7 +305,7 @@ def real_box(tmp_path):
 def test_the_real_box_renders_without_network_or_credentials(files, tmp_path, monkeypatch, real_box):
     html = ('<p>Receipt 42 – Grüße</p><img src="http://169.254.169.254/latest/meta-data/">'
             '<img src="file:///etc/passwd"><script>document.body.innerHTML="script ran"</script>')
-    render = render_service.boxed(real_box.path, 60)
+    render = render_worker.boxed(real_box.path, 60)
     job = SimpleNamespace(format="pdf", viewport={"width": 1200, "height": 630}, image={},
                           pdf={"page_format": "A4", "print_background": True})
     render(html, job, tmp_path / "direct.pdf")

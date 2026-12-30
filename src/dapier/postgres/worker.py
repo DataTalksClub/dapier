@@ -1,12 +1,14 @@
-"""Linux staging supervisor for the real Dapier EventQueue handler."""
+"""Run the queue handlers on a Linux host: EventQueue or DropboxQueue, one per process.
+
+Each message gets its own process with a time limit. The supervisor claims, settles and
+reports. A crash or a kill leaves the message to its lease, as on SQS.
+"""
 
 import argparse
 from collections import Counter
-from contextlib import contextmanager
 import ctypes
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import errno
 import importlib
 import json
 import logging
@@ -16,19 +18,17 @@ import signal
 import tempfile
 import time
 
-import boto3
+import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from src.dapier import postgres
-from src.dapier.postgres import connect
-from src.dapier.postgres.credentials import KeyFileError
+from . import Steady, connect, install, log_to_stderr, open_key_file
+from .credentials import KeyFileError
 
-
+logger = logging.getLogger(__name__)
 LEASE_SECONDS = 900
 HANDLERS = {"EventQueue": ("src.dapier.engine.worker", 900),
             "DropboxQueue": ("src.dapier.triggers.intake.dropbox_resolver", 600)}
-QUEUE_ARN = "arn:aws:sqs:eu-west-1:000000000000:staging-events"
 ATTRIBUTE_NAMES = {
     "StringValue": "stringValue",
     "DataType": "dataType",
@@ -85,72 +85,15 @@ def event_for(row, *, queue_arn):
     }]}
 
 
-def install_aws(connection, adapter, queue_arn, codec=None):
-    from botocore.session import Session
-
-    os.environ["DAPIER_SKIP_CONFIG_DB"] = "1"
-    os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
-    os.environ["INBOUND_EMAIL_QUEUE_ARN"] = queue_arn
-    # This process is the worker. With either switch set it would call itself.
+def serve_from_postgres(codec, connect):
+    """Tables and queue in PostgreSQL, for a process that is the worker itself."""
+    # With either switch set it would call itself.
     os.environ.pop("WORKER_FUNCTION_ARN", None)
     os.environ.pop("WORKER_RPC_SOCKET", None)
-
-    @contextmanager
-    def reuse_connection():
-        yield connection
-
-    postgres.install(codec, reuse_connection)
-    clients = {}
-
-    def client(service_name, *args, **kwargs):
-        try:
-            return clients[service_name]
-        except KeyError:
-            raise RuntimeError(f"Unconfigured staging AWS client: {service_name}") from None
-
-    def resource(service_name, *args, **kwargs):
-        raise RuntimeError(f"Unconfigured staging AWS resource: {service_name}")
-
-    boto3.client = client
-    boto3.resource = resource
-    # Session methods need to consume self. Direct botocore construction is
-    # rejected so it cannot load credentials or build a real AWS client.
-    boto3.Session.client = lambda _, service_name, *a, **kw: client(service_name, *a, **kw)
-    boto3.Session.resource = lambda _, service_name, *a, **kw: resource(service_name, *a, **kw)
-
-    def reject_botocore(*args, **kwargs):
-        raise RuntimeError("Direct botocore client construction is blocked in staging")
-
-    Session.create_client = reject_botocore
-    if adapter:
-        clients.update(importlib.import_module(adapter).install(connection))
+    install(codec, connect)
 
 
-def isolate_network():
-    """Only the already-open PostgreSQL socket remains usable in a job."""
-    seccomp = ctypes.CDLL("libseccomp.so.2", use_errno=True)
-    seccomp.seccomp_init.argtypes = [ctypes.c_uint32]
-    seccomp.seccomp_init.restype = ctypes.c_void_p
-    seccomp.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
-    seccomp.seccomp_rule_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint]
-    seccomp.seccomp_load.argtypes = [ctypes.c_void_p]
-    seccomp.seccomp_release.argtypes = [ctypes.c_void_p]
-    context = seccomp.seccomp_init(0x7FFF0000)  # SCMP_ACT_ALLOW
-    if not context:
-        raise RuntimeError("Could not initialize staging seccomp")
-    try:
-        deny = 0x00050000 | errno.EPERM  # SCMP_ACT_ERRNO
-        for name in (b"socket", b"connect", b"io_uring_setup"):
-            syscall = seccomp.seccomp_syscall_resolve_name(name)
-            if seccomp.seccomp_rule_add(context, deny, syscall, 0) != 0:
-                raise RuntimeError("Could not configure staging seccomp")
-        if seccomp.seccomp_load(context) != 0:
-            raise RuntimeError("Could not apply staging seccomp")
-    finally:
-        seccomp.seccomp_release(context)
-
-
-def run_job(row, parent, deadline, adapter, queue_arn, codec=None, queue="EventQueue"):
+def run_job(row, parent, deadline, prepare, queue_arn, codec=None, queue="EventQueue"):
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     libc = ctypes.CDLL(None, use_errno=True)
@@ -159,7 +102,8 @@ def run_job(row, parent, deadline, adapter, queue_arn, codec=None, queue="EventQ
     signal.setitimer(signal.ITIMER_REAL, max(0.000001, deadline - time.monotonic()))
     try:
         event = event_for(row, queue_arn=queue_arn)
-        with connect() as connection:
+        steady = Steady(connect)
+        with steady.connection() as connection:
             if "Records" not in event:
                 kind = event["trigger"]
                 rule = f"dapier-{kind}-{event[f'{kind}_id']}"
@@ -172,14 +116,16 @@ def run_job(row, parent, deadline, adapter, queue_arn, codec=None, queue="EventQ
                     "WHERE rule = %s AND due_at = %s AND state = 'done'", (rule, due),
                 ).fetchone() is None:
                     raise RefusedTick("No committed scheduler occurrence")
-            isolate_network()
-            logging.disable(logging.CRITICAL)
-            install_aws(connection, adapter, queue_arn, codec)
+            serve_from_postgres(codec, steady.connection)
+            if prepare:
+                prepare(connection)
             result = importlib.import_module(HANDLERS[queue][0]).handler(event, None)
         code = BATCH_FAILURE if result.get("batchItemFailures") else 0
     except RefusedTick:
         code = REFUSED_TICK
-    except BaseException:
+    except BaseException as error:
+        # The text of an error can hold a token or an address.
+        logger.error("%s job failed: %s", queue, type(error).__name__)
         code = HANDLER_EXCEPTION
     os._exit(code)
 
@@ -191,6 +137,8 @@ class Job:
 
 
 class Supervisor:
+    """``prepare(connection)`` runs in each job before the handler. Staging replaces AWS there."""
+
     LEASE = LEASE_SECONDS
     ACK = "SELECT dapier_v1.queue_ack(%s,%s)"
     NACK = "SELECT dapier_v1.queue_nack(%s,%s,%s,%s)"
@@ -202,7 +150,7 @@ class Supervisor:
     """
 
     def __init__(self, *, health_file, jobs=4, source_slots=None, timeout=300, grace=30,
-                 adapter=None, interval=0.1, queue_arn=QUEUE_ARN, codec=None, queue="EventQueue"):
+                 prepare=None, interval=0.1, queue_arn="", codec=None, queue="EventQueue"):
         self.queue = queue
         if queue != "EventQueue":
             self.LEASE = HANDLERS[queue][1]
@@ -221,10 +169,11 @@ class Supervisor:
         self.timeout = timeout
         self.grace = grace
         self.interval = interval
-        self.adapter = adapter
+        self.prepare = prepare
         self.codec = codec
         self.queue_arn = queue_arn
         self.active = {}
+        self.finished = []  # Kept until PostgreSQL has them.
         self.last_claim = None
         self.stopping = None
         self.next_health = 0
@@ -244,7 +193,7 @@ class Supervisor:
         ).fetchall()
 
     def _run_job(self, row, parent, deadline):
-        run_job(row, parent, deadline, self.adapter, self.queue_arn, self.codec, self.queue)
+        run_job(row, parent, deadline, self.prepare, self.queue_arn, self.codec, self.queue)
 
     def _claim(self):
         used = Counter(job.row["source"] for job in self.active.values())
@@ -328,7 +277,9 @@ class Supervisor:
 
     def step(self):
         now = time.monotonic()
-        self._settle(self._reap(now))
+        self.finished += self._reap(now)
+        self._settle(self.finished)
+        self.finished = []
         if self.stopping is None and len(self.active) < self.jobs:
             self._settle(self._claim())
         if now >= self.next_health:
@@ -338,7 +289,12 @@ class Supervisor:
         handlers = {sig: signal.signal(sig, self.stop) for sig in (signal.SIGTERM, signal.SIGINT)}
         try:
             while self.stopping is None or self.active:
-                self.step()
+                try:
+                    self.step()
+                except psycopg.Error as error:
+                    # Running jobs go on. What cannot be settled in time comes back by its lease.
+                    logger.warning("worker retries after %s", type(error).__name__)
+                    time.sleep(1)
                 if self.stopping is None or self.active:
                     time.sleep(self.interval)
             self._health(time.monotonic())
@@ -354,23 +310,24 @@ class Supervisor:
                 signal.signal(sig, previous)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None, **options):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--health-file", required=True, type=Path)
     parser.add_argument("--queue", choices=list(HANDLERS), default="EventQueue")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--timeout", type=float, default=300)
     parser.add_argument("--grace", type=float, default=30)
-    parser.add_argument("--adapter", help="trusted Python module exposing install(connection) -> AWS client fakes")
     parser.add_argument("--source-slots", type=json.loads, help='JSON object such as {"bridge": 2}')
-    parser.add_argument("--key-file", type=Path, help="credential key file; every stored credential must open")
-    args = vars(parser.parse_args())
-    key_file = args.pop("key_file")
-    queue_arn = os.environ.get("INBOUND_EMAIL_QUEUE_ARN", QUEUE_ARN)
-    os.environ.setdefault("INBOUND_EMAIL_QUEUE_ARN", queue_arn)
+    parser.add_argument("--key-file", required=True, type=Path, help="every stored credential must open with it")
+    args = vars(parser.parse_args(argv))
+    # Inbound mail is trusted only from this queue. Bridged messages carry its ARN.
+    queue_arn = os.environ.get("INBOUND_EMAIL_QUEUE_ARN", "")
+    if args["queue"] == "EventQueue" and not queue_arn:
+        parser.error("INBOUND_EMAIL_QUEUE_ARN is not set")
+    log_to_stderr()
     try:
-        codec = postgres.open_key_file(key_file) if key_file else None
-        Supervisor(**args, codec=codec, queue_arn=queue_arn).run()
+        codec = open_key_file(args.pop("key_file"))
+        Supervisor(**args, codec=codec, queue_arn=queue_arn, **options).run()
     except KeyFileError as error:
         parser.exit(1, f"{error}\n")
     except Exception as error:

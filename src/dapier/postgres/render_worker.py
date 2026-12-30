@@ -1,13 +1,13 @@
-"""Staging worker for RenderQueue: files and queue here, the browser in the render box.
+"""The worker for RenderQueue: files and queue here, the browser in the render box.
 
 ``process_job`` from banner-generator keeps its rules for sizes, reuse and never
-overwriting another job's output. Only its rendering step is replaced.
+overwriting another job's output. Only its rendering step is replaced. The package must be
+installed next to Dapier, from the same commit as the render box's image.
 """
 
 import argparse
 import ctypes
 import hashlib
-import importlib
 import json
 import logging
 import os
@@ -17,11 +17,12 @@ import signal
 import socket
 import time
 
-from src.dapier.engine import rpc_socket
+from ..engine import rpc_socket
+from ..render_box import MAX_HTML, MAX_OUTPUT, OPTIONS
+from . import connect, log_to_stderr
+from .worker import BATCH_FAILURE, HANDLER_EXCEPTION, Supervisor
 
-from .render_box import MAX_HTML, MAX_OUTPUT, OPTIONS
-from .worker_service import BATCH_FAILURE, HANDLER_EXCEPTION, Supervisor, connect
-
+logger = logging.getLogger(__name__)
 SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
@@ -72,21 +73,26 @@ def process(payload, s3, render_document):
     return {**renderer.process_job({**payload, "job_id": safe}, s3=NamedJob(s3, real, safe)), "job_id": real}
 
 
-def run_render(row, parent, deadline, adapter, box, box_timeout):
+def s3_client():
+    import boto3
+
+    return boto3.client("s3")
+
+
+def run_render(row, parent, deadline, files, box, box_timeout):
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     if ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
         os._exit(HANDLER_EXCEPTION)
     signal.setitimer(signal.ITIMER_REAL, max(0.000001, deadline - time.monotonic()))
     try:
-        logging.disable(logging.CRITICAL)
-        s3 = importlib.import_module(adapter).install(None)["s3"]
-        completion = process(json.loads(row["body"]), s3, boxed(box, box_timeout))
+        completion = process(json.loads(row["body"]), files(), boxed(box, box_timeout))
         with connect() as connection:
             finished, = connection.execute("SELECT dapier_v1.render_finish(%s,%s,%s)",
                                            (row["id"], row["lease_token"], json.dumps(completion))).fetchone()
         code = 0 if finished else BATCH_FAILURE
-    except BaseException:
+    except BaseException as error:
+        logger.error("render job failed: %s", type(error).__name__)
         code = HANDLER_EXCEPTION
     os._exit(code)
 
@@ -97,9 +103,10 @@ class RenderSupervisor(Supervisor):
     NACK = "SELECT dapier_v1.render_fail(%s,%s,%s,%s)"
     HEALTH = "SELECT * FROM dapier_v1.render_health()"
 
-    def __init__(self, *, box, adapter, jobs=1, timeout=180, box_timeout=170, **options):
-        super().__init__(adapter=adapter, jobs=jobs, timeout=timeout, **options)
+    def __init__(self, *, box, files=s3_client, jobs=1, timeout=180, box_timeout=170, **options):
+        super().__init__(jobs=jobs, timeout=timeout, **options)
         self.box = box
+        self.files = files
         self.box_timeout = box_timeout
 
     def _messages(self, cursor, slots):
@@ -107,18 +114,18 @@ class RenderSupervisor(Supervisor):
                               (self.jobs - len(self.active),)).fetchall()
 
     def _run_job(self, row, parent, deadline):
-        run_render(row, parent, deadline, self.adapter, self.box, self.box_timeout)
+        run_render(row, parent, deadline, self.files, self.box, self.box_timeout)
 
 
-def main():
+def main(argv=None, **options):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--health-file", required=True, type=Path)
     parser.add_argument("--box", required=True, type=Path, help="socket of the render box")
-    parser.add_argument("--adapter", required=True, help="trusted staging module that supplies S3")
     parser.add_argument("--jobs", type=int, default=1)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    log_to_stderr()
     try:
-        RenderSupervisor(**vars(args)).run()
+        RenderSupervisor(**vars(args), **options).run()
     except Exception as error:
         parser.exit(1, f"Render worker stopped ({type(error).__name__}).\n")
 

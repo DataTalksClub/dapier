@@ -21,8 +21,9 @@ moto = pytest.importorskip("moto")
 
 from src.dapier import store
 from src.dapier.connections import credentials
-from tools.pg_rehearsal import credentials_copy, cutover_check, final_delta, worker_service
-from tools.pg_rehearsal.bridge import SqsBridge
+from tools.pg_rehearsal import credentials_copy, cutover_check, final_delta, staging
+from src.dapier.postgres import worker
+from src.dapier.postgres.bridge import SqsBridge
 from src.dapier.postgres.expire import sweep
 from src.dapier.postgres.credentials import CredentialDynamo, create_key_file, load_codec
 from tools.pg_rehearsal.delta_apply import change
@@ -49,7 +50,7 @@ def database(monkeypatch):
     if (os.getenv("PGDATABASE") != DATABASE or os.getenv("PGHOST") != "127.0.0.1" or os.getenv("PGPORT") != "55605"):
         pytest.skip("load the dedicated dress rehearsal database environment")
     monkeypatch.setattr(credentials_copy, "DB_NAME", DATABASE)
-    with worker_service.connect() as connection:
+    with worker.connect() as connection:
         connection.execute("DROP SCHEMA IF EXISTS dapier_v1 CASCADE")
         connection.execute("DROP TABLE IF EXISTS service_effects, service_attempts")
         connection.execute(f"SET dapier.render_role = '{RENDER}'")
@@ -61,7 +62,7 @@ def database(monkeypatch):
             CREATE TABLE service_attempts (effect text NOT NULL, pid integer NOT NULL);
             CREATE TABLE dapier_v1.snapshot_baseline (snapshot_time timestamptz, state text)""")
         connection.execute(f"GRANT SELECT, INSERT ON service_effects, service_attempts TO {WORKER}")
-    return worker_service.connect
+    return worker.connect
 
 
 @pytest.fixture
@@ -192,7 +193,7 @@ def restricted(monkeypatch):
 def work(tmp_path, codec, done, monkeypatch):
     """The real worker, under the restricted database role."""
     with restricted(monkeypatch):
-        supervisor = worker_service.Supervisor(health_file=tmp_path / "health.json", codec=codec,
+        supervisor = staging.supervisor(health_file=tmp_path / "health.json", codec=codec,
                                                adapter="tools.pg_rehearsal.test_worker_service")
         try:
             deadline = time.monotonic() + 20
@@ -335,14 +336,15 @@ def test_the_runbook_in_order(database, aws, freeze_fixture, tmp_path, monkeypat
     with connect() as connection:
         for body, delay, key, system in (
                 (webhook("unfinished"), 600, None, {"SenderId": "x"}), (webhook("dead"), 0, None, {"SenderId": "x"}),
-                (mail, 0, "sqs:forged", {"SenderId": "AIDASTRANGER"}),
-                (mail.replace("forged", "genuine"), 0, "sqs:genuine", {"SenderId": "AROATRUSTED:intake"}),
+                (mail, 0, "sqs:forged", {"SenderId": "AIDASTRANGER", "eventSourceARN": staging.QUEUE_ARN}),
+                (mail.replace("forged", "genuine"), 0, "sqs:genuine", {"SenderId": "AROATRUSTED:intake", "eventSourceARN": staging.QUEUE_ARN}),
                 ('{"trigger": "poll"}', 0, "tick:rule:time", {})):
             connection.execute("SELECT dapier_v1.queue_send('EventQueue',%s,'{}',%s,%s,%s)",
                                (body, delay, key, json.dumps(system)))
         connection.execute("""UPDATE dapier_v1.queue_messages SET state = 'dead', finished_at = now()
                               WHERE body LIKE '%"dead"%'""")
         monkeypatch.setenv("EMAIL_PUBLISHER_ROLE_IDS", "AROATRUSTED")
+        monkeypatch.setenv("INBOUND_EMAIL_QUEUE_ARN", staging.QUEUE_ARN)
         assert set(gate("rollback", connect)) == {"every change replayed", "no message left in PostgreSQL"}
         applied, _ = replay(connection, dynamo, TABLES, image=credentials_copy.rollback_image(codec))
         assert applied == scalar(connect, "SELECT count(*) FROM dapier_v1.reverse_journal")

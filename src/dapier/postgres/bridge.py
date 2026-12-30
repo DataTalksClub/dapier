@@ -1,10 +1,19 @@
-"""Rehearsal SQS poller. Run it only against a queue authorized for consumption."""
+"""Move messages from one SQS queue to its PostgreSQL queue, one process per queue.
+
+It deletes a message from SQS only after PostgreSQL has it, and a message that comes
+twice is stored once. Run it only against a queue whose Lambda consumer is off.
+"""
 
 import argparse
 import base64
 import json
+import logging
 from contextlib import closing
 
+from . import connect, log_to_stderr
+from .scheduler import until_stopped
+
+logger = logging.getLogger(__name__)
 QUEUES = ("EventQueue", "RenderQueue", "DropboxQueue")
 
 
@@ -51,33 +60,44 @@ class SqsBridge:
         return len(received.get("Messages", []))
 
 
+def serve(open_bridge, stop, *, pause=5, longest=60):
+    """Poll until ``stop`` is set. SQS keeps the messages while either side is away."""
+    bridge, wait = None, pause
+    while not stop.is_set():
+        try:
+            bridge = bridge or open_bridge()
+            bridge.poll_once()
+            wait = pause
+        except Exception as error:
+            logger.warning("bridge retries after %s", type(error).__name__)
+            stop.wait(wait)
+            wait = min(wait * 2, longest)
+
+
 def encode_binary(value):
     if isinstance(value, bytes):
         return base64.b64encode(value).decode("ascii")
     raise TypeError("Unsupported SQS attribute type")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None, *, sqs=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--queue-url", required=True)
     parser.add_argument("--queue", choices=QUEUES, default="EventQueue", help="destination in PostgreSQL")
     parser.add_argument("--allow-consume", required=True, action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not args.queue_url:
         parser.error("--queue-url must be nonempty")
 
-    import boto3
-    import psycopg
+    def open_bridge():
+        import boto3
 
-    try:
-        bridge = SqsBridge(
-            boto3.client("sqs"), psycopg.connect, args.queue_url,
-            allow_consume=args.allow_consume, queue=args.queue,
-        )
-        while True:
-            bridge.poll_once()
-    except Exception as error:
-        parser.exit(1, f"Queue bridge stopped ({type(error).__name__}).\n")
+        return SqsBridge(sqs or boto3.client("sqs"), connect, args.queue_url,
+                         allow_consume=args.allow_consume, queue=args.queue)
+
+    log_to_stderr()
+    # A stop waits for the running poll, 20 seconds at most.
+    until_stopped(lambda stop: serve(open_bridge, stop))
 
 
 if __name__ == "__main__":

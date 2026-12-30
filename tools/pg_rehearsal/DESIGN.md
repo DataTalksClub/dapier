@@ -247,14 +247,14 @@ PostgreSQL and its backups, and old keys are kept as long as backups that need
 them. Rollback decrypts in memory (`rollback_image`), so the journal holds only
 ciphertext. The other two tables hold token digests, not usable tokens.
 
-**Workers off Lambda.** `worker_service.py` runs the real EventQueue handler in
+**Workers off Lambda.** `src/dapier/postgres/worker.py` runs the real EventQueue handler in
 one process per job: 300 s limit, 900 s lease, source limits so that one source
 cannot take every slot, and a drain on SIGTERM. A tick is accepted only from the
 scheduler: a trigger checks a permission that only the scheduler role may hold.
 Delivery stays at least once: a crash after an outside effect and before
-completion can repeat it, as on Lambda. The service is a staging harness with fake
-AWS clients. Production still needs a real AWS identity (section 6), the
-synchronous RPC path and the render worker.
+completion can repeat it, as on Lambda. A lost database does not stop
+it: running jobs go on and are settled later. It has only run with fake AWS clients.
+Production still needs a real AWS identity (section 6).
 
 ## 6. AWS dependencies that a database move does not remove
 
@@ -272,4 +272,5 @@ synchronous RPC path and the render worker.
 - **Buckets.** Raw mail in `dapier-main-387546586013-inbound-mail` (main
   account, written by the SES receipt path, stays), DataOps email documents, staged attachments, render artifacts and Zoom transcripts.
 - **Alarms.** Thirteen CloudWatch alarms cover refusals, quiet mail, DLQs,
-  queue age and depth, and job errors. Each needs an equivalent.
+  queue age and depth, and job errors. `src/dapier/postgres/alarms.py` replaces
+  them on a host (ACCESS.md), except the backup alarm.

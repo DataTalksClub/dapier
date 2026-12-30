@@ -13,7 +13,7 @@ import signal
 import tempfile
 import time
 
-from src.dapier.engine import rpc_socket
+from .engine import rpc_socket
 
 MAX_HTML = 8 * 1024 * 1024  # The renderer's own input limit.
 MAX_OUTPUT = 64 * 1024 * 1024

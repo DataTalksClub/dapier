@@ -589,7 +589,7 @@ def signed_notification(topic, body):
 
 def inbound_bridge(s):
     from src.dapier.triggers import email_provenance
-    from tools.pg_rehearsal.bridge import SqsBridge
+    from src.dapier.postgres.bridge import SqsBridge
 
     def bridge(client):
         return SqsBridge(client, lambda: psycopg.connect(connect_timeout=10), QUEUE, allow_consume=True)

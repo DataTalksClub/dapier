@@ -13,10 +13,11 @@ import base64
 from collections import Counter
 import json
 import math
+import os
 
 from psycopg.rows import dict_row
 
-from .worker_service import QUEUE_ARN, event_for
+from src.dapier.postgres.worker import event_for
 
 MAX_DELAY = 900  # SQS allows no longer delay.
 
@@ -45,7 +46,7 @@ def problem(row):
         return "tick"  # EventBridge makes its own when its rules are enabled again.
     try:
         payload = json.loads(row["body"])
-        record, = event_for({**row, "lease_token": None}, queue_arn=QUEUE_ARN)["Records"]
+        record, = event_for({**row, "lease_token": None}, queue_arn=os.environ["INBOUND_EMAIL_QUEUE_ARN"])["Records"]
         trusted = not isinstance(payload, dict) or has_valid_provenance(payload, record)
     except Exception:
         return "unreadable"
@@ -94,6 +95,8 @@ def main():
     parser.add_argument("--url", action="append", required=True, metavar="QUEUE=URL")
     parser.add_argument("--execute", action="store_true", help="without it, only count")
     args = parser.parse_args()
+    if not os.environ.get("INBOUND_EMAIL_QUEUE_ARN"):
+        parser.error("INBOUND_EMAIL_QUEUE_ARN is not set. Without it, trusted mail would be kept back")
     import boto3
     import psycopg
 

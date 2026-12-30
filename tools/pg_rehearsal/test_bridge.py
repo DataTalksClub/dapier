@@ -4,7 +4,9 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from tools.pg_rehearsal.bridge import SqsBridge, main
+pytest.importorskip("psycopg")
+
+from src.dapier.postgres.bridge import SqsBridge, main
 
 QUEUE_URL = "https://sqs.example.invalid/fixture"
 QUEUE_ARN = "arn:aws:sqs:us-east-1:000000000000:fixture"
