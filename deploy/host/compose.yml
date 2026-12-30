@@ -82,13 +82,12 @@ services:
       start_period: 60s
       start_interval: 2s
 
-  # Only while switch.sh replaces dapier-api. Both have the proxy's name for the API. It takes no
-  # more than 8 connections, so that both stay within the 40 of the database role.
+  # Only while switch.sh replaces dapier-api. It takes no more than 8 connections, so that both
+  # stay within the 40 of the database role.
   dapier-api-next:
     <<: *api
     profiles: [switch]
     command: [python, -m, src.dapier.postgres.api_server, --key-file, /etc/dapier/credentials.json, --address, 0.0.0.0, --port, "8080", --processes, "4", --connections, "2"]
-    networks: {host: {aliases: [dapier-api]}}
 
   dapier-worker:
     <<: *service

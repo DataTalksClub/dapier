@@ -23,6 +23,8 @@ An environment file for `docker compose --env-file`:
 | `DAPIER_DB_HOST`, `DAPIER_DB_PORT` (5432), `DAPIER_DB_NAME` | PostgreSQL itself, not PgBouncer: the services set their time limits with start-up options, which PgBouncer refuses |
 | `DAPIER_SECRETS` | Absolute path of the folders below |
 | `DAPIER_SETTINGS` | Absolute path of a filled `dapier.env.example` |
+| `DAPIER_ROUTE_FILE` | The filled `traefik-dapier.yml`, in the folder that Traefik watches. A deploy changes the API's name in it |
+| `DAPIER_PROXY` (127.0.0.1:443) | Where the host reaches Traefik's HTTPS entry point |
 | `DAPIER_BRIDGE_EVENT_URL`, `_RENDER_URL`, `_DROPBOX_URL` | The live SQS queues. A bridge without one does not start |
 
 One folder per service in `DAPIER_SECRETS`, mounted read-only at `/etc/dapier`. Folder (0500)
@@ -66,8 +68,9 @@ have none: Docker restarts them if they stop, and the database alarms notice sil
 ## Deploy
 
 `deploy.sh SSH_HOST COMMIT` builds the image and runs `switch.sh` on the host. That starts
-`dapier-api-next` with the new version, replaces `dapier-api` and then every other service, and
-removes `dapier-api-next`. A stopping API answers whoever has connected. A stopping worker-calls
+`dapier-api-next` with the new version, points the proxy's route at it and waits until a request
+arrives there. It replaces `dapier-api`, points the route back in the same way, replaces every
+other service and removes `dapier-api-next`. A stopping API answers whoever has connected. A stopping worker-calls
 service does too, and new callers wait up to 10 seconds for the next one. If the new API does
 not start, nothing changes.
 
