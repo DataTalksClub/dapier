@@ -12,6 +12,7 @@ outputs of everything before it.
 
 Content search answers "which run carried X": the ``q`` filter matches the
 recorded step input/output/error in the workflow history or global scan window.
+PostgreSQL picks the steps that can match, so only those are read whole.
 
 Failure resolution tracks what still needs action. A failed run is
 *resolved* two ways: the operator says so (the Fixed button / ``runs
@@ -28,9 +29,11 @@ import csv
 import io
 import json
 import os
+import re
 import time
 import uuid
-from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 
 from boto3.dynamodb.conditions import Attr, Key
 
@@ -121,6 +124,11 @@ MAX_FILTERED_SCAN_PAGES = 20
 NEWEST_STEPS = 300
 NEWEST_FILTERED_STEPS = 1000
 NEWEST_OVERVIEW_STEPS = 150
+# One workflow alone. A few have hundreds of thousands of steps, too many for one request.
+NEWEST_WORKFLOW_STEPS = 5000
+NEWEST_FILTERED_WORKFLOW_STEPS = 10000
+# A run is listed at its first step. This much later it has recorded the others.
+RUN_TIME = timedelta(hours=1)
 
 # The delayed-run gate on workflow delete walks more pages than a list (a
 # parked run can sit up to 90 days back), but still never reads the whole
@@ -174,6 +182,13 @@ def delayed_runs(workflow_id, limit=25):
 # this cap keeps one oversized (or truncated-preview) step from dominating
 # the work, while leaving plenty for a needle like an order id.
 SEARCH_BLOB_CAP = 20000
+# How many steps a search looks at before it returns what it has.
+SEARCH_STEPS = 1000
+# Text that a recorded step and its match blob write in the same way.
+PLAIN_TEXT = re.compile(r"[a-z0-9 !#$%&()*+./;<=>?@^_`|~-]+")
+# Text that a blob has and a stored step may lack: field names, empty values and redaction.
+BLOB_WORDS = ("workflow_id", "action_id", "connector", "event_type", "error", "input", "output",
+              "null", "none", "true", "false", "<redacted len=")
 
 
 def _table():
@@ -444,8 +459,9 @@ def _newest_items(per_workflow, *, workflow_id=None, since=None, before=None):
     values = getattr(table, "index_values", None)
     if values is None:
         return None
-    items, bounded = [], False
-    for name in [workflow_id] if workflow_id else values(WORKFLOW_INDEX):
+
+    def read(name):
+        items = []
         condition = Key("workflow_id").eq(name)
         if before:
             condition &= Key("started_at").lt(str(before))
@@ -458,10 +474,32 @@ def _newest_items(per_workflow, *, workflow_id=None, since=None, before=None):
             items += wanted
             left -= len(found)
             if len(wanted) < len(found) or not page.get("LastEvaluatedKey"):
-                break
+                return items, False
             kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
-        else:
-            bounded = True
+        return items, True
+
+    if workflow_id:
+        return read(workflow_id)
+    with ThreadPoolExecutor(max_workers=3) as threads:  # A process of the API has four connections.
+        parts = list(threads.map(read, values(WORKFLOW_INDEX)))
+    return [item for items, _ in parts for item in items], any(bounded for _, bounded in parts)
+
+
+def _workflow_window(workflow_id, filtered=False, until=None):
+    """The steps of one workflow without payloads: ``(items, bounded)``. ``items`` is None without the index.
+
+    All of them on DynamoDB. On PostgreSQL the newest, and where that is not the whole history also
+    the newest before ``until``, so that every page and every date can be reached.
+    """
+    limit = NEWEST_FILTERED_WORKFLOW_STEPS if filtered else NEWEST_WORKFLOW_STEPS
+    newest = _newest_items(limit, workflow_id=workflow_id)
+    if newest is None:
+        return _workflow_items(workflow_id), False
+    items, bounded = newest
+    if bounded and until:
+        older, bounded = _newest_items(limit, workflow_id=workflow_id, before=(until + RUN_TIME).isoformat())
+        # The first part stays: a later success there settles an older failure.
+        items = list({item["execution_id"]: item for item in [*items, *older]}.values())
     return items, bounded
 
 
@@ -597,6 +635,38 @@ def _step_payloads(steps, whole=False):
         else:
             raise RuntimeError("Run history payload read did not complete")
     return payloads
+
+
+def _stored_text(query):
+    """The longest part of a search that every matching step has in the store, or ""."""
+    parts = [part.strip() for part in PLAIN_TEXT.findall(query)]
+    return max((part for part in parts if BLOB_WORDS[-1][1:-1] not in part
+                and not any(part in word for word in BLOB_WORDS)), key=len, default="")
+
+
+def _search_runs(rows, grouped, query, limit):
+    """The first ``limit`` + 1 rows whose recorded data has the query, in order.
+
+    The store says which steps can match, where it is able to (PostgreSQL), so only
+    those runs are read whole. _search_blob has the last word.
+    """
+    text, containing = _stored_text(query), getattr(_table(), "containing", None)
+    if not text or containing is None:
+        return _hydrate_workflow_runs(rows, grouped, query, limit)
+    matches, part, steps = [], [], []
+    for position, row in enumerate(rows, 1):
+        part.append(row)
+        steps += [step["execution_id"] for step in grouped[row["run_id"]]]
+        if len(steps) < SEARCH_STEPS and position < len(rows):
+            continue
+        found = containing(steps, text)
+        possible = [row for row in part if text in row["run_id"].lower()
+                    or any(step["execution_id"] in found for step in grouped[row["run_id"]])]
+        matches += _hydrate_workflow_runs(possible, grouped, query, limit - len(matches))
+        if len(matches) > limit:
+            break
+        part, steps = [], []
+    return matches
 
 
 def _hydrate_workflow_runs(rows, grouped, query, limit):
@@ -839,9 +909,16 @@ def api_list(limit=25, workflow_id=None, status=None, since=None, before=None,
         return 400, {"error": "Invalid page token"}
     query = str(q or "").strip().lower()
     narrowed = bool(workflow_id or status or since or before or query)
-    items = _workflow_items(workflow_id) if workflow_id else None
+    items, clipped = None, False
+    if workflow_id:
+        until = min(filter(None, map(parse_ts, (before, token_key and token_key[0]))), default=None)
+        items, clipped = _workflow_window(workflow_id, bool(status or since or query), until)
+    if query and items is None and not window:
+        # Without payloads: _search_runs reads those of the runs that can match.
+        newest = _newest_items(NEWEST_FILTERED_STEPS, since=since, before=before)
+        if newest:
+            items, clipped = newest
     indexed = items is not None
-    clipped = False
     if not indexed:
         # Keep the bounded global path, also used during index creation.
         # Workflow date filters must still be applied after grouping.
@@ -859,8 +936,8 @@ def api_list(limit=25, workflow_id=None, status=None, since=None, before=None,
             and (token_key is None or _sort_key(run) < token_key)]
     runs.sort(key=_sort_key, reverse=True)
     if indexed and (query or not lean):
-        candidates = runs if query else runs[:limit + 1]
-        runs = _hydrate_workflow_runs(candidates, grouped, query, limit)
+        runs = (_search_runs(runs, grouped, query, limit) if query
+                else _hydrate_workflow_runs(runs[:limit + 1], grouped, query, limit))
     elif query:
         runs = [run for run in runs
                 if query in _search_blob(run["run_id"], grouped[run["run_id"]])]
@@ -1067,8 +1144,6 @@ def _bare_matches(raw):
     workflow's history is walked. Falls back to the scan window when the
     workflow store or the index is unavailable.
     """
-    from concurrent.futures import ThreadPoolExecutor
-
     try:
         workflow_ids = sorted({str(workflow.get("id") or "")
                                for workflow in _workflows_now()})
@@ -1103,14 +1178,14 @@ def _bare_matches(raw):
 def _resolution_pool(workflow_hint):
     """Distinct run ids to match a short/event-form lookup against.
 
-    A workflow-qualified lookup reads that workflow's whole indexed
-    partition (the same unclipped source the workflow list uses); anything
+    A workflow-qualified lookup reads that workflow's indexed
+    partition (the same source the workflow list uses); anything
     else searches the bounded scan window the filtered list walks, so an
     old run outside the window still reads as not found rather than as a
     wrong run.
     """
     if workflow_hint:
-        items = _workflow_items(workflow_hint)
+        items, _ = _workflow_window(workflow_hint, filtered=True)
         if items is not None:
             return sorted({run_id_of(item) for item in items
                            if item.get("kind") != "failure-notice" and run_id_of(item)})
@@ -1128,7 +1203,7 @@ _AMBIGUOUS_MATCHES_SHOWN = 10
 # fits the API response budget. Two 1 MB pages of lean index rows cover
 # weeks of history for even the busiest workflows; older runs stay
 # reachable through their full id (exact GSI hit) or a workflow:prefix
-# form (one full partition read).
+# form (which reads more of one partition).
 _BARE_PREFIX_PAGES = 2
 
 
@@ -1138,7 +1213,7 @@ def _resolve_run(raw):
     Returns ``(200, {"run_id": canonical, "items": steps})``. An exact
     ``workflow:event`` hit answers from the GSI; a full bare event id
     answers from its inbox row; a short prefix matches newest-first
-    against the workflow partitions (bounded per workflow, one full
+    against the workflow partitions (bounded per workflow, more of the
     partition for a ``workflow:prefix`` form) when it names exactly one
     run. Several matches are a 409 naming them instead of a 404 hiding
     them; no match stays a 404.

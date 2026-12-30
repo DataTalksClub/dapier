@@ -184,6 +184,104 @@ def test_run_history_sees_the_newest_steps_of_every_workflow(database, monkeypat
     assert runs.api_list(5)[1]["paging"]["bounded"] is True
 
 
+def test_run_search_finds_what_a_search_of_every_whole_step_finds(database, monkeypatch):
+    from decimal import Decimal
+
+    from src.dapier.api import runs
+
+    table = PgTable("ExecutionsTable", lambda: nullcontext(database))
+    monkeypatch.setenv("EXECUTIONS_TABLE", "ExecutionsTable")
+    monkeypatch.setattr(runs.store, "database", lambda: PgDynamo(lambda: nullcontext(database)))
+    monkeypatch.setattr(runs.store, "table", lambda name: table)
+    inputs = [{"subject": "Order #1234 for Ada"}, {"note": 'She said "yes, now" \\ C:\\temp\nnext line'},
+              {"total": Decimal("5.50"), "tags": ["a", "b c"], "paid": True, "gone": None}, {"api_token": "hidden-value"},
+              {"name": "M\u00fcnchen caf\u00e9"}, {"odd": "with\0nul Order"}, {"empty": {}, "url": "https://x.example/a?b=1&c=2"}]
+    items = []
+    for number, data in enumerate(inputs * 3):
+        for action in ("first", "last"):
+            items.append({
+                "execution_id": f"w{number % 2}:{action}:{number}", "run_id": f"w{number % 2}:{number}", "workflow_id": f"w{number % 2}",
+                "action_id": action, "status": "failed" if number % 3 == 0 else "completed",
+                "started_at": f"2026-12-30T10:{number:02}:00", "error": "Boom 42: bad gateway" if number == 4 else None,
+                "input": data, "output": {"ok": number} if action == "last" else None})
+            table.put_item(Item=items[-1])
+    grouped = runs._grouped(items)
+    whole = lambda query: [run for run in sorted(grouped, key=lambda run: -int(run.split(":")[1]))
+                           if query.lower() in runs._search_blob(run, grouped[run])]
+    seen = lambda query, **filters: [run["run_id"] for run in runs.api_list(100, q=query, **filters)[1]["runs"]]
+    read = []
+    payloads = runs._step_payloads
+    monkeypatch.setattr(runs, "_step_payloads", lambda steps, **kwargs: read.extend(steps) or payloads(steps, **kwargs))
+    queries = ["order #1234", "ORDER", "ada", "5.50", "b c", "she said", "yes, now", '"yes', "temp", "c:", "next line", "hidden-value",
+               "redacted", "redacted len=12", "api_token", "m\u00fcnchen", "caf", "nul", "x.example/a?b=1&c=2", "boom 42: bad", "gateway",
+               "w1:3", "w0", "input", "null", "true", "error", "ok", "a", "zz-nothing", "\\", "_", "%"]
+    for step_limit in (1000, 3):  # In one part, and across the borders of many.
+        monkeypatch.setattr(runs, "SEARCH_STEPS", step_limit)
+        for query in queries:
+            assert seen(query) == whole(query), query
+            assert seen(query, workflow_id="w1") == [run for run in whole(query) if run[:3] == "w1:"], query
+            assert seen(query, status="problems") == [run["run_id"] for run in runs.api_list(100, status="problems")[1]["runs"]
+                                                      if run["run_id"] in whole(query)], query
+        pages, token = [], None
+        while True:
+            _, page = runs.api_list(2, q="order", next_token=token)
+            pages += [run["run_id"] for run in page["runs"]]
+            token = page["paging"]["next"]
+            if not token:
+                break
+        assert pages == whole("order") and len(pages) == 6
+    assert not seen("hidden-value") and seen("gateway") == ["w0:4"]
+    read.clear()
+    # Only the odd rows are read, whose stored text differs from the recorded one.
+    assert seen("zz-nothing") == [] and {int(step["run_id"][3:]) % 7 for step in read} == {5}
+    assert runs.api_list(100, q="order #1234")[1]["runs"][0]["event_summary"] == "Order #1234 for Ada"
+
+
+def test_a_workflow_with_a_long_history_is_listed_in_parts(database, monkeypatch):
+    """Three workflows had up to 400,000 steps, and their lists ran into the time limit."""
+    from src.dapier.api import runs
+
+    table = PgTable("ExecutionsTable", lambda: nullcontext(database))
+    monkeypatch.setenv("EXECUTIONS_TABLE", "ExecutionsTable")
+    monkeypatch.setattr(runs.store, "database", lambda: PgDynamo(lambda: nullcontext(database)))
+    monkeypatch.setattr(runs.store, "table", lambda name: table)
+    for number in range(40):  # A run every 15 minutes. Its second step comes a minute after the first.
+        for action, minute in (("first", 0), ("last", 1)):
+            table.put_item(Item={
+                "execution_id": f"busy:{action}:{number:02}", "run_id": f"busy:{number:02}", "workflow_id": "busy", "action_id": action,
+                "started_at": f"2026-12-30T{number // 4:02}:{number % 4 * 15 + minute:02}:00+00:00", "input": {"subject": f"mail {number}"},
+                "status": "failed" if action == "last" and number in (3, 39) else "completed"})
+    read = []
+    query = table.query
+    monkeypatch.setattr(table, "query", lambda **kwargs: read.append(1) or query(**kwargs))
+
+    def pages(**filters):
+        found, token = [], None
+        while True:
+            _, page = runs.api_list(3, workflow_id="busy", next_token=token, **filters)
+            found += page["runs"]
+            token = page["paging"]["next"]
+            if not token:
+                return found, page["paging"]["bounded"]
+
+    whole, bounded = pages()
+    assert [run["run_id"] for run in whole] == [f"busy:{number:02}" for number in range(39, -1, -1)] and not bounded
+    assert {run["steps"] for run in whole} == {2} and whole[0]["event_summary"] == "mail 39"
+    assert whole[36]["resolved_reason"] == "recovered" and not whole[0]["resolved"]
+    monkeypatch.setattr(runs, "NEWEST_WORKFLOW_STEPS", 20)
+    monkeypatch.setattr(runs, "NEWEST_FILTERED_WORKFLOW_STEPS", 20)
+    assert pages() == (whole, False)  # The last page has reached the start.
+    read.clear()
+    status, first = runs.api_list(3, workflow_id="busy")
+    assert first["runs"] == whole[:3] and first["paging"]["bounded"] and len(read) == 1
+    listed = lambda **filters: [run["run_id"] for run in runs.api_list(3, workflow_id="busy", **filters)[1]["runs"]]
+    assert listed(before="2026-12-30T01:00") == ["busy:03", "busy:02", "busy:01"]
+    assert listed(before="2026-12-30T01:00", status="failed") == ["busy:03"]
+    assert listed(before="2026-12-30T01:00", q="mail 2") == ["busy:02"] and listed(q="mail 2") == []
+    assert runs.api_list(3, workflow_id="busy", q="mail 2")[1]["paging"]["bounded"] is True  # It says that it is not proof.
+    assert runs._resolve_run("busy:38")[1]["run_id"] == "busy:38" and runs._resolve_run("busy:02")[0] == 200
+
+
 def test_the_audit_list_walks_back_in_time(database, monkeypatch):
     """Keys start with the connection, so a bounded scan showed only the first ones of the alphabet."""
     from src.dapier import audit

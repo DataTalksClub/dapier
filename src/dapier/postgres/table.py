@@ -492,6 +492,21 @@ class PgTable:
             params.append(text)
         return self._page(index=index, forward=False, extra=(where, params), **kwargs)
 
+    def containing(self, keys, text):
+        """Which of these partition keys have the text in their item, whatever the case of A to Z.
+
+        It compares the stored JSON, so ``text`` must be plain: no quotes, separators or accents. The
+        database reads the items and sends only keys. DynamoDB has no such read.
+        """
+        statement = """SELECT pk FROM dapier_v1.items WHERE source = %s AND pk = ANY(%s)
+            AND (nul_escaped OR strpos(lower(item::text COLLATE "C"), lower(%s)) > 0)"""
+        found = set()
+        with self.connect() as conn:
+            for start in range(0, len(keys), 1000):  # A third of a second each, far from the time limit.
+                part = [_escape(key) for key in keys[start:start + 1000]]
+                found.update(_unescape(key) for key, in conn.execute(statement, (self.source, part, text)))
+        return found
+
     def oldest(self, index):
         """The first entry of the index, or None."""
         return next(iter(self._page(index=index, Limit=1)["Items"]), None)
