@@ -428,8 +428,9 @@ Resources:
               - Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:Scan]
                 Resource: !GetAtt CredentialsTable.Arn
+              # A deleted connection takes its stored credential with it.
               - Effect: Allow
-                Action: [dynamodb:UpdateItem]
+                Action: [dynamodb:UpdateItem, dynamodb:DeleteItem]
                 Resource: !GetAtt CredentialsTable.Arn
                 Condition:
                   ForAllValues:StringLike:

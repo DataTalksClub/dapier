@@ -4,6 +4,7 @@ that still use it."""
 
 import json
 
+from botocore.exceptions import ClientError
 import pytest
 
 from src.dapier.connections import records as connections
@@ -255,6 +256,85 @@ def test_api_delete_connection_removes_unused_stub_without_revoke(monkeypatch):
     assert "google-calendar-2" not in table.items
 
 
+class _Undeletable:
+    """A credentials table that refuses deletes, as IAM does without the permission."""
+
+    def __init__(self, items):
+        self.items = items
+        self.refuse = True
+
+    def get_item(self, Key):
+        return {"Item": self.items[Key["credential_id"]]} if Key["credential_id"] in self.items else {}
+
+    def delete_item(self, Key):
+        if self.refuse:
+            raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": "secret-arn"}}, "DeleteItem")
+        self.items.pop(Key["credential_id"], None)
+
+
+@pytest.fixture
+def undeletable(monkeypatch):
+    """A connection with a pasted token: (its tables, the credentials table)."""
+    vault = _Undeletable({"oauth#bot": {"credential_id": "oauth#bot", "value": {"token": "pasted"}}})
+    tables = {"connections": _AgentTable({"bot": _connection("bot", "connected", "telegram")}),
+              "grants": _AgentTable({("bot", "agent-1#a"): {
+                  "connection_id": "bot", "grantee": "agent-1#a", "subject": "agent-1", "agent": "a",
+                  "operations": ["use"]}}),
+              "api-tokens": _AgentTable()}
+    monkeypatch.setattr("src.dapier.connections.credentials._table", lambda: vault)
+    monkeypatch.setattr("boto3.resource", lambda service: type("Dynamo", (), {"Table": lambda _, name: tables[name]})())
+    monkeypatch.setattr(connection_usage, "collect", dict)
+    for name, value in (("CONNECTIONS_TABLE", "connections"), ("GRANTS_TABLE", "grants"),
+                        ("API_TOKENS_TABLE", "api-tokens"), ("AUTH_CLI_CLIENT_ID", "cli-client")):
+        monkeypatch.setenv(name, value)
+    return tables, vault
+
+
+def test_a_credential_that_cannot_be_deleted_keeps_the_connection(undeletable, caplog):
+    tables, vault = undeletable
+    status, payload = connections.api_delete_connection(
+        tables["connections"], "bot", grants_table_ref=tables["grants"], usage={})
+    assert status == 500 and "could not be deleted" in payload["error"] and "deleted" not in payload
+    assert "bot" in tables["connections"].items and tables["grants"].items and vault.items
+    assert "AccessDenied" not in payload["error"] and "secret-arn" not in caplog.text + payload["error"]
+    assert "credential of connection bot was not deleted: ClientError" in caplog.text
+
+    vault.refuse = False  # the same call again finishes the job
+    status, payload = connections.api_delete_connection(
+        tables["connections"], "bot", grants_table_ref=tables["grants"], usage={})
+    assert (status, payload["grants_removed"]) == (200, 1)
+    assert not tables["connections"].items and not tables["grants"].items and not vault.items
+
+
+@pytest.mark.parametrize("surface", ["console", "agent"])
+def test_both_surfaces_report_and_audit_a_failed_credential_delete(undeletable, monkeypatch, surface):
+    from src.dapier import audit
+    from src.dapier.api import agent as agent_api
+    from src.dapier.api.admin import connections as admin_connections
+    from src.dapier.auth import session
+
+    events = []
+    monkeypatch.setattr(audit, "emit", lambda *args, **fields: events.append((args, fields)))
+    monkeypatch.setattr(session, "_audit_event", lambda *args, **fields: events.append((args, fields)))
+    monkeypatch.setattr(agent_api, "verify_id_token",
+                        lambda token, audience=None: {"sub": "op-1", "email": "op@datatalks.club"})
+
+    def delete():
+        if surface == "console":
+            return admin_connections.delete_connection({}, "bot", "op-1")
+        return agent_api.route(_bearer_event(), "DELETE", "/api/agent/connections/bot")
+
+    answer = delete()
+    assert answer["statusCode"] == 500 and "could not be deleted" in json.loads(answer["body"])["error"]
+    (args, fields), = events
+    assert args == ("bot", "connections.delete", "op-1")
+    assert fields["outcome"] == "error" and "could not be deleted" in fields["error"]
+
+    undeletable[1].refuse = False
+    assert delete()["statusCode"] == 200
+    assert events[-1][1] == {"outcome": "ok"}
+
+
 # --- agent API route: operator-gated delete + usage-stamped list ---
 
 def test_agent_delete_route_and_list_usage(monkeypatch):
@@ -443,6 +523,19 @@ def test_cli_delete_reports_and_forces(monkeypatch, capsys):
     out, _ = capsys.readouterr()
     assert "Deleted google-sheets" in out and "2 grants removed" in out
     assert calls[-1] == ("DELETE", "/api/agent/connections/google-sheets?force=true")
+
+
+def test_cli_does_not_claim_a_delete_that_failed(monkeypatch, capsys):
+    from dapier_cli import api as cli_api
+    from dapier_cli import commands
+
+    def fake_call(*args, **kwargs):
+        raise cli_api.ApiError("The stored credential of bot could not be deleted", status=500)
+
+    monkeypatch.setattr(commands.api, "call", fake_call)
+    with pytest.raises(cli_api.ApiError, match="could not be deleted"):
+        commands.connections_delete("https://api.example.test", "bot")
+    assert "Deleted" not in capsys.readouterr().out
 
 
 def test_cli_list_prints_usage_column(monkeypatch, capsys):
