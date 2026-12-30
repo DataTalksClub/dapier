@@ -179,10 +179,12 @@ the inbound queue. The API and daily jobs get their own as well.
   change. Create a **second** rule for the new role and keep the Lambda rule until
   the rollback window closes. The connection stores the rule ID, so it changes at
   cutover and changes back on rollback.
-- **The role in the main account** must trust the new role as well. Keep its external
-  ID requirement.
-- **Bucket and KMS key policies** may name the Lambda role. Check them when AWS access
-  is open.
+- **The role in the main account** trusts Dapier's roles by name pattern. The new role's
+  name must be added there, a change in that account.
+- **Bucket and KMS key policies** need no change: checked on 30 December 2026, Dapier's four
+  own buckets have no policy, the DataOps documents bucket only refuses plain HTTP, and the
+  team secrets key trusts the account, so the role's own policy decides. The inbound mail
+  bucket in the main account was not checked.
 - **Trusted mail publishers.** `EMAIL_PUBLISHER_ROLE_IDS` holds Lambda role IDs. The
   PostgreSQL service supplies its own sender ID instead.
 
@@ -243,9 +245,9 @@ banner-generator `b9b53cb` (5 November 2026), so a newly built image fails every
 job. The worker gives the renderer a hash and keeps the real ID in the file metadata and
 the completion.
 
-Before production: run it with a real S3 session, and compare
-documents from the new image with those from the live one, whose source is not in the
-repository's history.
+Checked on 30 December 2026: it runs with a real S3 session (`test_live_aws.py`), and seven
+synthetic documents came out identical, to the pixel, from the new image and the live one.
+Repeat the comparison if the image is built again.
 
 ### Risk that stays
 

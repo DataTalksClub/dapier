@@ -12,8 +12,10 @@ export API that writes the real file layout. It has not run against live AWS.
 
 These block a real cutover.
 
-- Every part is application code now, but has only run with a blocked network and fake AWS
-  clients.
+- Bridge, worker and render worker have run with a real AWS session on a staging queue and
+  prefix (`test_live_aws.py`): real SQS and S3, nothing else. Not yet with real AWS: the
+  Dropbox resolver, the backup job, SES, the team secrets, the role in the other account and
+  the Anthropic login.
 - The public address has a tested proxy file and a plan ([ADDRESS.md](ADDRESS.md)). The host,
   the certificate and the DNS change are missing.
 - **Alarm mail goes through Dapier itself.** The operator address is a Dapier mailbox, so a
@@ -22,8 +24,9 @@ These block a real cutover.
 - No service has a real AWS identity yet ([ACCESS.md](ACCESS.md), section 3).
 - The credential key and its escrow copy do not exist. `credentials_copy.py` refuses a
   live client until this is settled, so step 6 below has no live command.
-- `freeze.py` has only planned against live AWS. `final_delta.py`, `queue_return.py`
-  and the `reverse_apply.py` command are new and have never met it.
+- `freeze.py` has only planned against live AWS. `final_delta.py` has read real exports
+  (`status`, manifests, changes) but not requested any. `queue_return.py` and the
+  `reverse_apply.py` command have never met it.
 - The SQS queue policy accepts only Dapier's producer roles. Which role
   `queue_return.py` may use for a rollback is not settled.
 
@@ -75,7 +78,8 @@ Services, all `python -m src.dapier.postgres.<name>`, each with its own database
 4. `api_server`.
 
 The host's service manager must restart them and wait 60 seconds for a stop. A worker
-finishes or returns its messages in 30 seconds, a bridge ends its poll in 20.
+finishes or returns its messages in 30 seconds, a bridge ends its poll in 20, or 25 if
+the answer is lost.
 
 **Stop rule.** If a step before 9 fails and a repeat does not fix it, run
 `freeze unfreeze --stack <stack> --state STATE --execute --confirm-stack <stack>` and
