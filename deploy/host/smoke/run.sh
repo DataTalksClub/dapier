@@ -5,7 +5,7 @@
 set -euo pipefail
 version=$1; folder=$2; here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/../../.." && pwd)
 mkdir "$folder"
-docker network create --internal dapier-smoke >/dev/null
+docker network create --internal --ipv6 dapier-smoke >/dev/null
 docker build -q -t dapier-smoke-aws - >/dev/null <<'IMAGE'
 FROM python:3.12-slim-bookworm
 RUN pip install --no-cache-dir "moto[server,s3,sqs,ses,sts,dynamodb]==5.*"
