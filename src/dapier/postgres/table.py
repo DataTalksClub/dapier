@@ -57,6 +57,8 @@ INDEX_PROJECTIONS = {
 }
 # What an index does not project and is most of a row. The database leaves it out.
 UNPROJECTED = {"runs-by-workflow-started": ["input", "output"]}
+TEXTS = {"equals": "lower({}) = lower(%s)", "starts": "starts_with(lower({}), lower(%s))",
+         "contains": "strpos(lower({}), lower(%s)) > 0"}
 MISSING = object()
 SERIALIZER = TypeSerializer()
 DESERIALIZER = TypeDeserializer()
@@ -470,9 +472,19 @@ class PgTable:
     def scan(self, **kwargs):
         return self._page(**kwargs)
 
-    def newest(self, index, **kwargs):
-        """One page of the whole index, last entry first. DynamoDB has no such read."""
-        return self._page(index=index, forward=False, **kwargs)
+    def newest(self, index, texts=(), **kwargs):
+        """One page of the whole index, last entry first. DynamoDB has no such read.
+
+        ``texts`` are ``(attributes, comparison, text)``: the attributes, joined by spaces, are
+        equal to, start with or contain the text, whatever the case. The page has only such rows.
+        """
+        where, params = [], []
+        for attributes, comparison, text in texts:
+            joined = sql.SQL(" || ' ' || ").join(sql.SQL("coalesce(dapier_v1.item_key(item, {}, nul_escaped), '')").format(
+                sql.Literal(name)) for name in attributes)
+            where.append(sql.SQL(TEXTS[comparison]).format(joined))
+            params.append(_escape(text))
+        return self._page(index=index, forward=False, extra=(where, params), **kwargs)
 
     def index_values(self, index):
         """Every partition key in the index, in order. It reads one index entry for each."""
@@ -493,7 +505,7 @@ class PgTable:
     def _page(self, *, key_expression=None, index=None, forward=True, Limit=None,
               ExclusiveStartKey=None, FilterExpression=None, ProjectionExpression=None,
               ExpressionAttributeNames=None, ExpressionAttributeValues=None, Select=None,
-              ConsistentRead=False):
+              ConsistentRead=False, extra=((), ())):
         if Limit is not None and (not isinstance(Limit, int) or Limit < 1):
             raise ValueError("Limit must be positive")
         if Select not in {None, "COUNT"}:
@@ -535,6 +547,8 @@ class PgTable:
                 params.append(value)
             if valid_keys[0] not in compared:
                 raise ValueError("Query requires the partition key")
+        where.extend(extra[0])
+        params.extend(extra[1])
         direction = sql.SQL("ASC" if forward else "DESC")
         order = sql.SQL(", ").join(columns[name] for name in order_keys)
         if ExclusiveStartKey is not None:

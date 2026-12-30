@@ -183,7 +183,7 @@ def test_run_history_sees_the_newest_steps_of_every_workflow(database, monkeypat
     assert runs.api_list(5)[1]["paging"]["bounded"] is True
 
 
-def test_the_audit_list_walks_back_in_time(database):
+def test_the_audit_list_walks_back_in_time(database, monkeypatch):
     """Keys start with the connection, so a bounded scan showed only the first ones of the alphabet."""
     from src.dapier import audit
 
@@ -210,7 +210,12 @@ def test_the_audit_list_walks_back_in_time(database):
             break
     assert listed == expected
     assert seen(outcome="error") == ["a#03#1", "a#03#0"]
+    monkeypatch.setattr(audit, "NEWEST_PAGE", 4)  # The filters reach events far behind the first page.
     assert seen(connection_id="a", limit=2) == ["a#29#1", "a#29#0"]
+    assert seen(connection_id="A") == [] and seen(actor="nobody") == []
+    assert seen(action="CONN", limit=1) == [] and seen(action="Connect", limit=1) == expected[:1]
+    assert seen(outcome="error", action="conn", query="ERR") == [] and seen(query="op  ERR") == ["a#03#1", "a#03#0"]
+    assert seen(connection_id="a", limit=100) == expected[60:]
     assert seen(since="2026-12-30T10:58", before="2026-12-30T12:59+02:00") == ["z#58#1", "z#58#0"]
     status, export = audit.api_export(max_rows=5, table=table)
     assert (status, export["count"], export["truncated"]) == (200, 5, True) and expected[4] in export["csv"]

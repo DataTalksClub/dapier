@@ -80,9 +80,8 @@ DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
 MAX_SCAN_PAGES = 4
 TIME_INDEX = "by-time"
-# How far back a filtered read looks in the time index: 10,000 events.
 NEWEST_PAGE = 500
-MAX_NEWEST_PAGES = 20
+SEARCH_FIELDS = ("action", "connection_id", "actor_subject", "agent", "outcome", "error")
 EXPORT_DEFAULT_ROWS = 1000
 EXPORT_MAX_ROWS = 5000
 
@@ -162,8 +161,7 @@ def _matches(item, *, connection_id=None, action=None, actor=None, agent=None,
                 return False
     if query:
         haystack = " ".join(
-            str(item.get(field) or "") for field in
-            ("action", "connection_id", "actor_subject", "agent", "outcome", "error")
+            str(item.get(field) or "") for field in SEARCH_FIELDS
         ).lower()
         if str(query).strip().lower() not in haystack:
             return False
@@ -206,17 +204,30 @@ def _scan_window(table, page_size, max_pages):
     return items
 
 
-def _newest(table, filters, wanted, token_key, max_pages):
+def _texts(filters):
+    """The filters for the store, which then skips everything else. _matches has the last word."""
+    for name, field in (("connection_id", "connection_id"), ("actor", "actor_subject"),
+                        ("agent", "agent"), ("outcome", "outcome")):
+        if filters.get(name):
+            yield (field,), "equals", filters[name]
+    action = str(filters.get("action") or "").strip()
+    if action:
+        yield ("action",), "starts" if action.endswith(".") else "equals", action
+    if filters.get("query"):
+        yield SEARCH_FIELDS, "contains", str(filters["query"]).strip()
+
+
+def _newest(table, filters, wanted, token_key):
     """The first ``wanted`` matches of a walk back in time from the page token or ``before``."""
     since, before = parse_ts(filters.get("since")), parse_ts(filters.get("before"))
     starts = [token_key] if token_key else []
     if before:
         starts.append((before.astimezone(timezone.utc).isoformat(), ""))
-    kwargs, found = {"Limit": NEWEST_PAGE if any(filters.values()) else min(wanted, NEWEST_PAGE)}, []
+    kwargs, found = {"Limit": min(wanted, NEWEST_PAGE), "texts": list(_texts(filters))}, []
     if starts:
         stamp, audit_id = min(starts)
         kwargs["ExclusiveStartKey"] = {"timestamp": stamp, "audit_id": audit_id}
-    for _ in range(max_pages):
+    while True:
         page = table.newest(TIME_INDEX, **kwargs)
         items = page.get("Items", [])
         found += [item for item in items if _matches(item, **filters)]
@@ -241,8 +252,7 @@ def _collect(table, filters, *, page_size, max_pages, wanted, token_key=None):
         return []
     try:
         if hasattr(table, "newest"):
-            items = _newest(table, filters, wanted, token_key,
-                            max(MAX_NEWEST_PAGES, -(-wanted // NEWEST_PAGE) + 1))
+            items = _newest(table, filters, wanted, token_key)
         else:
             items = _scan_window(table, page_size, max_pages)
     except Exception:  # noqa: BLE001 — audit reads degrade, never block
