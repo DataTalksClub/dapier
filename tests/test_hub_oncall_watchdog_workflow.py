@@ -34,7 +34,7 @@ STALLED = {"healthy": False, "problems": ["poller_stale", "backlog_stale"], "pen
            "oldest_pending_ms": 900000, "poll_age_ms": 1200000}
 
 
-def test_watchdog_definition_runs_on_its_schedule_and_mails_dev_and_alexey():
+def test_watchdog_definition_runs_on_its_schedule_and_mails_dev_only():
     wf = _wf("hub-oncall-watchdog")
     assert wf["triggers"] == [{"connector": "schedule", "event": "schedule.triggered",
                                "filters": {"schedule": {"equals": "hub-oncall-watchdog"}}}]
@@ -48,7 +48,8 @@ def test_watchdog_definition_runs_on_its_schedule_and_mails_dev_and_alexey():
                     if a["id"] == step)
         assert send["type"] == "email_send"
         assert send["sender"] == "alerts@dtcdev.click"
-        assert [a.strip() for a in send["to"].split(",")] == ["dev@dtcdev.click", "alexey.s.grigoriev@gmail.com"]
+        assert [a.strip() for a in send["to"].split(",")] == ["dev@dtcdev.click"]
+        assert "alexey" not in send["to"].lower()
 
 
 def test_watchdog_alerts_on_stalled_drain_and_wakes_developer():

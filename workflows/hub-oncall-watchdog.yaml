@@ -3,7 +3,7 @@
 # poller or host is down, ingest still returns 202 and every Dapier run stays
 # green, so nobody hears about it. This schedule runs in AWS, independent of
 # Hub and Hetzner: every 5 minutes it reads Hub2's drain health (counts and
-# ages only) and mails dev@ and Alexey when the backlog is older than
+# ages only) and mails dev@ when the backlog is older than
 # 10 minutes, the poller heartbeat is older than 5 minutes or missing, Hub is
 # unreachable, the oldest unprocessed oncall item is older than 30 minutes, or
 # ops-watchdog has failed 3+ times in a row. One incident = one mail, however
@@ -11,7 +11,7 @@
 # after 5 minutes (300s) of continuous green. Drill bodies mail dev@ only.
 id: hub-oncall-watchdog
 enabled: true
-description: Every 5 minutes, alert dev@ and Alexey once per incident when the Hub2 oncall drain is stalled, the oncall backlog is older than 30m, ops-watchdog keeps failing, the poller heartbeat is stale or missing, or Hub is unreachable; mail again after 5m of green
+description: Every 5 minutes, alert dev@ once per incident when the Hub2 oncall drain is stalled, the oncall backlog is older than 30m, ops-watchdog keeps failing, the poller heartbeat is stale or missing, or Hub is unreachable; mail again after 5m of green
 triggers:
   - connector: schedule
     event: schedule.triggered
@@ -155,7 +155,7 @@ actions:
       - id: send-alert
         type: email_send
         sender: alerts@dtcdev.click
-        to: dev@dtcdev.click, alexey.s.grigoriev@gmail.com
+        to: dev@dtcdev.click
         subject: "{steps.decide.output.result.subject}"
         text: "{steps.decide.output.result.text}"
       - id: set-alerted
@@ -210,7 +210,7 @@ actions:
       - id: send-recovered
         type: email_send
         sender: alerts@dtcdev.click
-        to: dev@dtcdev.click, alexey.s.grigoriev@gmail.com
+        to: dev@dtcdev.click
         subject: "[hub-drain-recovered] Hub2 oncall drain is healthy again"
         text: "{steps.decide.output.result.text}"
       - id: clear-alerted
