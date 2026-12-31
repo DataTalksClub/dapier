@@ -107,7 +107,12 @@ and change back on rollback).
 | Trust anchor | `arn:aws:rolesanywhere:eu-west-1:817685572750:trust-anchor/2dc29fa7-ae19-48f1-87eb-ea0a9b53fc83` |
 | Profile | `arn:aws:rolesanywhere:eu-west-1:817685572750:profile/030ca4a1-4c03-44fc-8141-ad471fd2f04a` |
 | STS issuer / audience | Same account issuer as above; `https://api.anthropic.com` |
-| Federation rule / service account | **Not yet created** (see the incident below) |
+| Federation rule ID | `fdrl_018U4fefCYUeN4NE1yt9ikTg` (`dapier-host-worker`) |
+| Service account ID | `svac_01AT1wcQXR3mBkfncKgj8M7X` (`dapier-host-worker`) |
+
+The live `llm` connection has used these IDs since 2026-12-31 15:53 UTC, and
+`dapier connections test llm` passed on the host worker. A rollback to Lambda
+needs the Lambda IDs from the first table again.
 
 Incident, 2026-12-30: after the cutover, `newsletter-sponsors` runs failed at
 the first `ai_complete` step with `Anthropic OIDC authentication failed`
@@ -121,11 +126,11 @@ completed on Lambda the day before. Verified on the host worker at the time:
 - Exchanging that token with the stored (Lambda) rule and service-account
   IDs returns HTTP 401 `authentication_error` from Anthropic: the rule
   matches only the Lambda worker role ARN.
-- The live `llm` connection still stores the Lambda IDs
+- The live `llm` connection still stored the Lambda IDs
   (`fdrl_01JT2rGCPQUmBh6M7gBntwxS`, `svac_01PPpcCtmeRMQzJwHDA3stzC`,
   unchanged since 2026-10-13).
 
-Fix (Claude Console → Workload identity → Connect workload → AWS, by an
+Fix, done 2026-12-31 (Claude Console → Workload identity → Connect workload → AWS, by an
 operator with an organization-admin login; creating the rule in the Console
 is a deliberate human action and cannot be bootstrapped from a workload):
 
@@ -162,8 +167,8 @@ is a deliberate human action and cannot be bootstrapped from a workload):
    newsletter-sponsors:ad83d02c…36236`). It failed at the first step, so it
    never forwarded anything to DataOps; the replay is its first completion.
 
-Until step 3 exists, `dapier connections test llm` fails and every
-`ai_complete` step fails the same way. Do not work around this by trusting
+Without the rule from step 3, `dapier connections test llm` and every
+`ai_complete` step fail. Do not work around this by trusting
 the Lambda role from the host worker or by storing a long-lived API key:
 the host role must stay confined to its own permissions, and the keyed
 fallback is a fallback only (`tools/pg_rehearsal/ACCESS.md` section 3).
