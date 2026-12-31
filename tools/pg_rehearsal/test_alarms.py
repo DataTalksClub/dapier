@@ -42,9 +42,9 @@ def message(database, queue="EventQueue", *, minutes=0, state="ready", error=Non
     database.execute("""
         INSERT INTO dapier_v1.queue_messages (queue, body, message_attributes, system_attributes, state, visible_at,
             enqueued_at, finished_at, last_error)
-        SELECT %s, 'private text', '{}', '{}', %s, now(), now() - make_interval(mins => %s),
+        SELECT %s, 'private text', '{}', '{}', %s, now() - make_interval(mins => %s), now() - make_interval(mins => %s),
             CASE WHEN %s IN ('done', 'dead') THEN clock_timestamp() END, %s FROM generate_series(1, %s)""",
-        (queue, state, minutes, state, error, count))
+        (queue, state, minutes, minutes, state, error, count))
 
 
 def test_queue_alarms_are_mailed_once_and_end(database, check):  # noqa: F811
@@ -71,6 +71,42 @@ def test_queue_alarms_are_mailed_once_and_end(database, check):  # noqa: F811
     database.execute("DELETE FROM dapier_v1.queue_messages")
     assert check() == set()
     assert "private text" not in json.dumps(check.mails)
+
+
+def test_only_a_message_that_no_worker_takes_is_late(database, check):  # noqa: F811
+    def later(minutes):
+        database.execute("""UPDATE dapier_v1.queue_messages SET enqueued_at = enqueued_at - make_interval(mins => %s),
+            visible_at = visible_at - make_interval(mins => %s),
+            lease_until = lease_until - make_interval(mins => %s)""", (minutes,) * 3)
+
+    def claim(seconds):
+        return database.execute("SELECT id, lease_token FROM dapier_v1.queue_claim('EventQueue', 1, %s)", (seconds,)).fetchone()
+
+    runner_works(database)
+    check()
+    message(database, minutes=29)
+    # Fails and waits 15 minutes for each next try, for over an hour in all.
+    for _ in range(3):
+        assert database.execute("SELECT dapier_v1.queue_nack(%s, %s, 900, 'handler batch failure')", claim(900)).fetchone()[0]
+        assert check() == set()
+        later(16)
+        assert check() == set()
+    # A worker holds it. Then that worker stops and no other one takes it.
+    claim(900)
+    later(14)
+    assert check() == set()
+    later(30)
+    assert check() == set()
+    later(2)
+    assert check() == {"EventQueue-age"} and "ready for 31 minutes" in check.mails[-1][1]
+    claim(900)
+    assert check() == {"EventQueue-age"} and check.mails[-1][1].startswith("OK EventQueue-age")
+    # An old dead letter that is put back starts to wait now.
+    database.execute("""UPDATE dapier_v1.queue_messages SET state = 'dead', lease_token = NULL, lease_until = NULL,
+        finished_at = now()""")
+    assert check() == {"EventQueue-dead-letters"}
+    database.execute("SELECT dapier_v1.queue_redrive(id) FROM dapier_v1.queue_messages")
+    assert check() == set()
 
 
 def test_a_mail_that_failed_is_sent_by_the_next_check(database, check, monkeypatch):  # noqa: F811

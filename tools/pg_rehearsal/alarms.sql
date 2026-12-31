@@ -34,9 +34,10 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT jsonb_build_object(
         'queues', (SELECT jsonb_object_agg(config.queue, (
             SELECT jsonb_build_object(
-                -- SQS counts a message that is being retried as well.
-                'oldest_seconds', extract(epoch FROM clock_timestamp() - min(enqueued_at)
-                    FILTER (WHERE state IN ('ready', 'leased'))),
+                -- How long a worker could have taken a message and did not. One that waits for its
+                -- next try, or that a worker holds, is not late. An expired lease is.
+                'oldest_seconds', extract(epoch FROM clock_timestamp() - min(visible_at)
+                    FILTER (WHERE state IN ('ready', 'leased') AND visible_at <= clock_timestamp())),
                 'waiting', count(*) FILTER (WHERE state = 'ready' AND visible_at <= clock_timestamp()),
                 'broken', count(*) FILTER (WHERE state IN ('ready', 'leased') AND last_error IN
                     ('handler exception', 'job crashed', 'job timed out', 'refused tick')),

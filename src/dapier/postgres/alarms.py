@@ -62,7 +62,7 @@ def evaluate(readings, missed):
     for queue, found in sorted(readings["queues"].items()):
         oldest = found["oldest_seconds"] or 0
         yield Alarm(f"{queue}-age", oldest >= OLDEST_SECONDS,
-                    f"The oldest unfinished message in {queue} is {oldest / 60:.0f} minutes old. "
+                    f"A message in {queue} is ready for {oldest / 60:.0f} minutes and no worker took it. "
                     "Is the worker for this queue running?")
         yield Alarm(f"{queue}-depth", found["waiting"] >= WAITING, f"{found['waiting']} messages wait in {queue}.")
         yield Alarm(f"{queue}-dead-letters", found["dead"] > 0,

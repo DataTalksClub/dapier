@@ -78,7 +78,7 @@ mails a change once, through SES, to the same operator addresses.
 
 | Alarm | On AWS today |
 |---|---|
-| Oldest message 30 minutes, 100 waiting | EventQueue only. On the host all three queues, because a stopped worker is possible there |
+| Oldest message 30 minutes, 100 waiting | EventQueue only. On the host all three queues, because a stopped worker is possible there. The 30 minutes count from when a worker could take the message, so one that waits for its next try is no alarm. SQS counts from its arrival |
 | Dead letters, worker errors | Same. A further dead letter is mailed again, where AWS stays silent |
 | Clock jobs | On the first error. Here after the third attempt |
 | No mail for 12 hours, refused senders, Telegram | Same |
