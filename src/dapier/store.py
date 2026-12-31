@@ -66,6 +66,13 @@ def metrics():
     return _metrics
 
 
+def workflow_pause():
+    """The database's own ``pause(workflow_id, reason)``, or None where the caller publishes the pause.
+
+    On PostgreSQL the worker may only read workflow definitions, and one function pauses them."""
+    return database().pause_workflow if _kind() == "postgres" else None
+
+
 def owns_schedules():
     """Whether the scheduler reads the trigger tables itself, so no EventBridge rule exists."""
     return _kind() == "postgres"

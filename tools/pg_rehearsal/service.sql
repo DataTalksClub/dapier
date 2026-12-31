@@ -139,6 +139,47 @@ AS $$
     FOR UPDATE
 $$;
 
-REVOKE ALL ON FUNCTION dapier_v1.service_send(text, text, jsonb, integer), dapier_v1.schedule_rules() FROM PUBLIC;
+-- The worker pauses a workflow that keeps failing. It may only read definitions, so this
+-- sets the pause and nothing else: no step, owner or on/off switch changes. It writes what
+-- published_workflows.publish writes. NULL: no such live workflow, or it is paused already.
+CREATE OR REPLACE FUNCTION dapier_v1.pause_workflow(workflow_id text, reason text) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    stamp jsonb := jsonb_build_object('S', to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"'));
+    live jsonb;
+    escaped boolean;
+    revision integer;
+BEGIN
+    SELECT row.item, row.nul_escaped INTO live, escaped FROM dapier_v1.items AS row
+    WHERE row.source = 'PublishedWorkflowsTable' AND row.pk = $1 AND row.sk = ''
+        AND NOT row.item ?| ARRAY['version_of', 'draft_of'] AND row.item #> '{workflow,M,id}' IS NOT NULL
+        AND (row.item #>> '{workflow,M,auto_paused,BOOL}') IS DISTINCT FROM 'true'
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+    revision := coalesce((live #>> '{revision,N}')::integer, 0) + 1;
+    live := jsonb_set(live, '{workflow,M}', (live #> '{workflow,M}') || jsonb_build_object(
+            'auto_paused', '{"BOOL": true}'::jsonb, 'auto_paused_at', stamp,
+            'auto_paused_reason', jsonb_build_object('S', left($2, 500))))
+        || jsonb_build_object('revision', jsonb_build_object('N', revision::text), 'updated_at', stamp,
+            'published_by', '{"S": "auto-pause"}'::jsonb);
+    UPDATE dapier_v1.items AS row SET item = live
+    WHERE row.source = 'PublishedWorkflowsTable' AND row.pk = $1 AND row.sk = '';
+    INSERT INTO dapier_v1.items (source, pk, sk, item, nul_escaped)
+    VALUES ('PublishedWorkflowsTable', $1 || '#v' || revision, '', jsonb_build_object(
+        'workflow_id', jsonb_build_object('S', $1 || '#v' || revision), 'version_of', jsonb_build_object('S', $1),
+        'revision', live -> 'revision', 'workflow', live -> 'workflow',
+        'enabled', coalesce(live -> 'enabled', '{"BOOL": true}'::jsonb), 'published_by', live -> 'published_by',
+        'owner', coalesce(live -> 'owner', '{"S": ""}'::jsonb), 'published_at', stamp, 'cause', '{"S": "auto-pause"}'::jsonb), escaped)
+    ON CONFLICT (source, pk, sk) DO UPDATE SET item = EXCLUDED.item, nul_escaped = EXCLUDED.nul_escaped;
+    RETURN revision;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION dapier_v1.service_send(text, text, jsonb, integer), dapier_v1.schedule_rules(),
+    dapier_v1.pause_workflow(text, text) FROM PUBLIC;
 
 COMMIT;

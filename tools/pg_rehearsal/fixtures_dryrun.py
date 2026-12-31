@@ -140,6 +140,7 @@ def apply_schema(database):
             conn.execute((HERE / "schema.sql").read_text())
         if conn.execute("SELECT to_regclass('dapier_v1.queue_messages')").fetchone()[0] is None:
             conn.execute((HERE / "queue.sql").read_text())
+        conn.execute((HERE / "service.sql").read_text())
 
 
 def reset():

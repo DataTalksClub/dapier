@@ -623,6 +623,13 @@ class PgDynamo:
     def Table(self, name):
         return PgTable(name, self.connect)
 
+    def pause_workflow(self, workflow_id, reason):
+        """Pause one live workflow; its new revision, or None when there is nothing to pause."""
+        # Neither character can go into the row as it is, see encode_item.
+        reason = reason.replace("\x00", "").replace("\ue000", "")
+        with self.connect() as conn:
+            return conn.execute("SELECT dapier_v1.pause_workflow(%s,%s)", (workflow_id, reason)).fetchone()[0]
+
     def batch_get_item(self, *, RequestItems):
         responses = {}
         for name, request in RequestItems.items():

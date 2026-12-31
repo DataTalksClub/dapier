@@ -21,10 +21,11 @@ yaml = pytest.importorskip("yaml")
 
 from src.dapier import jobs as clock_jobs, postgres, store
 from src.dapier.auth import device_sessions
+from src.dapier.engine import worker as engine_worker
 from src.dapier.postgres.credentials import CredentialDynamo, create_key_file, load_codec
 from src.dapier.postgres.jobs import CleanUp, Runner
 from src.dapier.postgres.table import KEYS, PgDynamo
-from src.dapier.triggers import hook_triggers
+from src.dapier.triggers import hook_triggers, published_workflows
 from src.dapier.triggers.published_workflows import publish
 from src.dapier.postgres import worker
 from tools.pg_rehearsal import staging
@@ -291,6 +292,38 @@ def refused(connect, statement, *params):
             return connection.execute(statement, params).fetchone() in (None, (0,))
         except psycopg.errors.InsufficientPrivilege:
             return True
+
+
+def test_only_the_worker_may_pause_a_workflow_and_only_pause_it(database, monkeypatch):
+    workflow = {"id": "flaky", "enabled": True, "auto_pause_after": 2, "notify": [],
+                "trigger": {"connector": "webhook", "event": "request"}, "actions": [{"id": "a", "type": "service_fake"}]}
+    first = published_workflows.publish(workflow, operator="person")
+    published_workflows.publish({**workflow, "id": "other"}, operator="person")
+    published_workflows.save_draft(workflow, base_revision=1)
+    monkeypatch.setattr(store, "_factory", PgDynamo(as_role("worker")))
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        published_workflows.publish(workflow, previous=first)
+
+    failure = ValueError("boom\x00")
+    failure.dapier_workflow = "flaky"
+    assert [engine_worker._auto_pause_on_failure(failure, {"id": event}) for event in ("1", "1", "2", "3")] == [
+        False, False, True, False]
+    live = published_workflows.get_item("flaky")
+    extra = {key: live["workflow"].pop(key) for key in ("auto_paused", "auto_paused_at", "auto_paused_reason")}
+    assert extra["auto_paused"] is True and extra["auto_paused_reason"] == "boom"
+    assert datetime.fromisoformat(extra["auto_paused_at"]).utcoffset() == timedelta(0)
+    assert live["workflow"] == workflow and live["enabled"] is True
+    assert (live["revision"], live["owner"], live["published_by"]) == (2, "person", "auto-pause")
+    version = published_workflows.list_versions("flaky")[0]
+    assert (version["revision"], version["owner"], version["cause"]) == (2, "person", "auto-pause")
+    assert version["workflow"]["auto_paused"] is True and version["published_at"] == live["updated_at"]
+    assert not published_workflows.get_item("other")["workflow"].get("auto_paused")
+
+    pause = PgDynamo(as_role("worker")).pause_workflow
+    assert [pause(name, "again") for name in ("flaky", "missing", "flaky#v1", "flaky#draft")] == [None] * 4
+    for service in ("api", "dropbox", "jobs", "scheduler", "bridge"):
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            PgDynamo(as_role(service)).pause_workflow("other", "no")
 
 
 def test_each_service_reaches_only_its_own_queue(database):

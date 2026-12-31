@@ -1,13 +1,17 @@
 """Enable/disable, auto-pause, and deletion — plus the YouTube playlist
 resync the save, publish and delete paths share."""
+import logging
 import os
 import re
 from datetime import datetime, timezone
 
+from ... import store
 from ...triggers import failure_counts, published_workflows
 from .github import SyncConfigError, SyncError, TOKEN_SECRET_ENV
 from .validation import AUTO_PAUSE_KEYS, FILE_PATTERN, _LateBinding
 from .listing import api_get, workflow_yaml_text
+
+logger = logging.getLogger(__name__)
 
 
 def _sync_youtube(*, previous=None, workflow=None):
@@ -91,7 +95,8 @@ def api_auto_pause(workflow_id, *, error="", operator=None):
     store is unconfigured, the id is not a managed workflow (a stored
     trigger's synthetic definition lives in its own table), or the flag is
     already set — the pause is stamped once, not re-stamped on every
-    past-threshold failure. Runtime state, not an operator edit: no git
+    past-threshold failure — or the pause could not be stored, which is logged:
+    the workflow then stays on. The owner stays the owner. Runtime state, not an operator edit: no git
     commit — the re-enable toggle (api_toggle) is what writes YAML again,
     and its commit carries the cleared keys.
     """
@@ -103,15 +108,20 @@ def api_auto_pause(workflow_id, *, error="", operator=None):
         return None
     if workflow.get("auto_paused") is True:
         return None
+    error = str(error or "")[:500]
     paused = {**workflow,
               "auto_paused": True,
               "auto_paused_at": datetime.now(timezone.utc).isoformat(),
-              "auto_paused_reason": str(error or "")[:500]}
+              "auto_paused_reason": error}
     try:
+        pause = store.workflow_pause()
+        if pause is not None:
+            return published_workflows.get_item(str(workflow_id)) if pause(str(workflow_id), error) else None
         return published_workflows.publish(
-            paused, operator=str(operator or "auto-pause"),
+            paused, operator=str(operator or "auto-pause"), owner=item.get("owner"),
             previous=item, cause="auto-pause")
     except Exception:
+        logger.exception("workflow could not be paused and stays on", extra={"workflow_id": str(workflow_id)})
         return None
 
 

@@ -130,6 +130,9 @@ BEGIN
                             dapier_v1.delete_old_metrics() TO %I', role);
             EXECUTE format('GRANT SELECT, INSERT, UPDATE ON dapier_v1.alarms, dapier_v1.alarm_check TO %I', role);
         END IF;
+        IF service = 'worker' THEN
+            EXECUTE format('GRANT EXECUTE ON FUNCTION dapier_v1.pause_workflow(text, text) TO %I', role);
+        END IF;
         IF service IN ('worker', 'jobs') THEN
             EXECUTE format('GRANT EXECUTE ON FUNCTION dapier_v1.record_metric(text, double precision) TO %I', role);
         END IF;

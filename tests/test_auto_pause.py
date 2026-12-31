@@ -302,6 +302,20 @@ def test_streak_trips_the_pause_at_the_default_threshold(counter, live, monkeypa
     assert published_workflows.list_versions("flaky-flow")[0]["cause"] == "auto-pause"
 
 
+def test_a_pause_keeps_the_owner_and_a_refused_one_is_logged(live, monkeypatch, caplog):
+    item = published_workflows.get_item("flaky-flow")
+    published_workflows.publish(item["workflow"], operator="person", previous=item)
+    with monkeypatch.context() as patch:
+        patch.setattr(published_workflows, "publish", lambda *_, **__: 1 / 0)
+        assert designer_store.api_auto_pause("flaky-flow", error="boom") is None
+    assert "could not be paused" in caplog.text
+    assert live_workflow().get("auto_paused") is None
+
+    assert designer_store.api_auto_pause("flaky-flow", error="boom")["owner"] == "person"
+    version = published_workflows.list_versions("flaky-flow")[0]
+    assert (version["owner"], version["published_by"], version["cause"]) == ("person", "auto-pause", "auto-pause")
+
+
 def test_an_override_threshold_trips_earlier(counter, live, monkeypatch):
     monkeypatch.setattr(worker, "all_workflows",
                         lambda: [{**WORKFLOW, "auto_pause_after": 2}])

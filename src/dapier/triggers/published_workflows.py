@@ -78,7 +78,7 @@ def _decode_item(item):
 
 
 def publish(workflow, *, operator=None, previous=None, cause="save", table_ref=None,
-            only_if_absent=False, expected_revision=None):
+            only_if_absent=False, expected_revision=None, owner=None):
     """Store one parsed workflow definition; the engine reads it on the next event.
 
     Also appends a version record (the definition exactly as published, with
@@ -86,7 +86,8 @@ def publish(workflow, *, operator=None, previous=None, cause="save", table_ref=N
     The item is stamped with ``owner`` — the publishing operator's subject,
     preserved from the previous revision when the operator is unknown and
     falling back to the previous item's ``published_by`` (G17 Phase 1:
-    informational for now; Phase 2 filters reads by it). Version records
+    informational for now; Phase 2 filters reads by it). ``owner`` overrides
+    it when no person publishes, as in an auto-pause. Version records
     carry the same owner for the same reason they carry published_by.
     """
     now = datetime.now(timezone.utc).isoformat()
@@ -98,7 +99,7 @@ def publish(workflow, *, operator=None, previous=None, cause="save", table_ref=N
         "workflow": _scrub(workflow),
         "enabled": bool(workflow.get("enabled", True)),
         "published_by": str(operator or "") or previous.get("published_by") or "",
-        "owner": str(operator or "") or previous.get("owner")
+        "owner": str(owner or "") or str(operator or "") or previous.get("owner")
                  or previous.get("published_by") or "",
         "created_at": previous.get("created_at") or now,
         "updated_at": now,
@@ -119,7 +120,7 @@ def publish(workflow, *, operator=None, previous=None, cause="save", table_ref=N
         "workflow": item["workflow"],
         "enabled": item["enabled"],
         "published_by": str(operator or ""),
-        "owner": str(operator or ""),
+        "owner": str(owner or "") or str(operator or ""),
         "published_at": now,
         "cause": cause,
     })

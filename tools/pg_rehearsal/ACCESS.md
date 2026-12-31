@@ -116,6 +116,10 @@ Queues follow the same rule. The database stamps the sender of each message from
 and mail is trusted only from the worker and the API. The bridge and the scheduler can add
 messages of their own kind only, and the scheduler reads no rows except enabled triggers.
 
+The worker pauses a workflow after repeated failures, but may only read definitions, as in
+`template.yaml`. On AWS that write is refused and the workflow stays on. Here the function
+`pause_workflow` sets the pause for it and can change nothing else in a definition.
+
 A forbidden `DELETE` affects no row instead of raising an error. No service may log in as
 the table owner.
 
