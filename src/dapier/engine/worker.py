@@ -1134,9 +1134,14 @@ def handler(event, _context):
             # When an explicit retry policy is exhausted, finalize and notify
             # now rather than returning batchItemFailures into the 900s SQS
             # visibility-timeout redrive loop.
-            if exhausted or _notification_attempt(record) >= 3:
+            failed_attempts = _notification_attempt(record)
+            if exhausted or failed_attempts >= 3:
+                # The streak counts events, not deliveries: only the first
+                # delivery that gets here counts. The counter knows just its
+                # last event, so events retried in turn would count again.
+                first = exhausted or failed_attempts == 3 or failed_attempts == _message_attempt(record) + 1
                 _emit_failure_notice(exc, payload,
-                                     paused=_auto_pause_on_failure(exc, payload))
+                                     paused=first and _auto_pause_on_failure(exc, payload))
             if not exhausted:
                 failures.append({"itemIdentifier": record.get("messageId")})
         else:

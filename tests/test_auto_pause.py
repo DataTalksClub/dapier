@@ -487,6 +487,29 @@ def test_handler_stays_quiet_about_the_pause_below_the_threshold(counter, live,
     assert notified == [("failure", EVENT)]
 
 
+def test_events_retried_in_turn_count_once_each(counter, live, monkeypatch):
+    _handler_env(counter, live, monkeypatch, [], streak=0)
+
+    def deliver(event_id, receive, attempt=0):
+        worker.handler({"Records": [{
+            "messageId": event_id, "body": json.dumps(dict(EVENT, id=event_id)),
+            "attributes": {"SenderId": "AROAINTAKE:test", "ApproximateReceiveCount": str(receive)},
+            "messageAttributes": {"retry_attempt": {"stringValue": str(attempt), "dataType": "Number"}},
+        }]}, None)
+
+    for receive in range(1, 6):
+        for event_id in ("evt-a", "evt-b"):
+            deliver(event_id, receive)
+    assert failure_counts.count("flaky-flow") == 2
+    assert live_workflow().get("auto_paused") is None
+
+    # Past three attempts already when its message arrives for the first time.
+    for receive in (1, 2):
+        deliver("evt-c", receive, attempt=3)
+        deliver("evt-d", receive, attempt=3)
+    assert failure_counts.count("flaky-flow") == 4
+
+
 def test_handler_sends_the_pause_notice_for_failed_schedule_triggers(
         counter, live, monkeypatch):
     notified = []
