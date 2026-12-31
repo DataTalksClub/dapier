@@ -70,7 +70,8 @@ have none: Docker restarts them if they stop, and the database alarms notice sil
 `deploy.sh SSH_HOST COMMIT` builds the image and runs `switch.sh` on the host. That starts
 `dapier-api-next` with the new version, points the proxy's route at it and waits until a request
 arrives there. It replaces `dapier-api`, points the route back in the same way, replaces every
-other service and removes `dapier-api-next`. A stopping API answers whoever has connected. A stopping worker-calls
+other service and removes `dapier-api-next`. The render box keeps the image it runs
+from, also if a clean-up on the host removed that image's name. A stopping API answers whoever has connected. A stopping worker-calls
 service does too, and new callers wait up to 10 seconds for the next one. If the new API does
 not start, nothing changes.
 

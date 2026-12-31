@@ -6,7 +6,11 @@
 set -euo pipefail
 cd "$1"; version=$2
 old=$(sed -n 's/^DAPIER_VERSION=//p' host.env)
-[ "$old" = "$version" ] || docker tag "dapier-render-box:$old" "dapier-render-box:$version"
+# By its container, not by its name: a clean-up of unused images may leave the image only one of its names, any one.
+box=$(docker compose --env-file host.env ps -aq dapier-render-box)
+box=$(docker inspect -f '{{.Image}}' "$box")
+docker tag "$box" "dapier-render-box:$old"  # For the way back.
+docker tag "$box" "dapier-render-box:$version"
 
 setting() { sed -n "s/^$1=//p" host.env; }
 route_file=$(setting DAPIER_ROUTE_FILE); proxy=$(setting DAPIER_PROXY); proxy=${proxy:-127.0.0.1:443}

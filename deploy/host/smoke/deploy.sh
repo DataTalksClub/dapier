@@ -19,6 +19,8 @@ load() { docker run --rm --name dapier-smoke-load --user 0 --network dapier-smok
     "dapier-host:$version" python /smoke/load.py "$1"; }
 under_load() { name=$1; shift; load "$name" & sleep 4; "$@"; sleep 2; touch "$folder/stop-$name"; wait $!; }
 docker tag "dapier-host:$version" "dapier-host:$version-new"
+# The running render box has lost the name it was started with.
+docker tag "dapier-render-box:$version" "dapier-render-box:$version-other"; docker rmi "dapier-render-box:$version" >/dev/null
 cp "$here/../compose.yml" "$folder/compose.yml"; cp "$here/../compose.yml" "$folder/compose.new"
 status=0; under_load switch "$here/../switch.sh" "$folder" "$version-new" || status=$?
 compose() { docker compose --env-file "$folder/host.env" -f "$folder/compose.yml" "$@"; }
