@@ -74,6 +74,9 @@ def run_http_request(action, event, *, steps=None, transport=None):
         str(name): render(str(value), event, steps)
         for name, value in (action.get("headers") or {}).items()
     }
+    # urllib's own Python-urllib agent is banned by some edges (Cloudflare 1010).
+    if not any(name.lower() == "user-agent" for name in headers):
+        headers["user-agent"] = "dapier/0.1"
     auth_type = str(action.get("auth_type") or "none").lower()
     if auth_type not in AUTH_TYPES:
         raise ValueError(f"http_request auth_type must be one of: {', '.join(AUTH_TYPES)}")

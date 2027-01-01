@@ -35,13 +35,13 @@ class NoAuthTests(unittest.TestCase):
     def test_no_auth_fields_add_no_authorization_header(self):
         transport = recording_transport()
         run({"type": "http_request", "url": "https://example.test"}, transport=transport)
-        self.assertEqual(transport.calls[0]["headers"], {})
+        self.assertNotIn("authorization", transport.calls[0]["headers"])
 
     def test_explicit_none_also_sends_no_header(self):
         transport = recording_transport()
         run({"type": "http_request", "url": "https://example.test",
              "auth_type": "none"}, transport=transport)
-        self.assertEqual(transport.calls[0]["headers"], {})
+        self.assertNotIn("authorization", transport.calls[0]["headers"])
 
 
 class BearerAuthTests(unittest.TestCase):

@@ -28,6 +28,19 @@ def run(action, event=None, transport=None):
     return webhook_connector.run_http_request(action, event or {}, transport=transport)
 
 
+class UserAgentTests(unittest.TestCase):
+    def test_default_agent_replaces_urllibs(self):
+        transport = recording_transport()
+        run({"url": "https://example.test"}, transport=transport)
+        self.assertEqual(transport.calls[0]["headers"], {"user-agent": "dapier/0.1"})
+
+    def test_workflow_agent_wins_in_any_casing(self):
+        transport = recording_transport()
+        run({"url": "https://example.test", "headers": {"User-Agent": "mine/1"}},
+            transport=transport)
+        self.assertEqual(transport.calls[0]["headers"], {"User-Agent": "mine/1"})
+
+
 class BasicAuthTests(unittest.TestCase):
     def test_username_and_password_become_a_basic_header(self):
         transport = recording_transport()
